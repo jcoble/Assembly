@@ -47,7 +47,32 @@ public sealed class ProcessesSocketTests
 
             using var socket = await ApiTests.OpenOwnerSocketAsync(backend.Address, token);
 
-            // 1. processes/listRuntimeContexts discovers the exact child PID and listening port.
+            // 0. Unregistered folder is filtered out of listRuntimeContexts and NEVER authorizes processes/kill.
+            var unregisteredList = await CallAsync(socket, 10, "processes", "listRuntimeContexts", new
+            {
+                projects = new[] { new { id = "unregistered", name = "unregistered", path = workspace } }
+            });
+            Assert.Equal("result", unregisteredList.GetProperty("t").GetString());
+            Assert.Empty(unregisteredList.GetProperty("result").EnumerateArray().ToArray());
+
+            var unregisteredKill = await CallAsync(socket, 11, "processes", "kill", new
+            {
+                pid = server.Id
+            });
+            Assert.Equal("result", unregisteredKill.GetProperty("t").GetString());
+            Assert.False(unregisteredKill.GetProperty("result").GetProperty("ok").GetBoolean());
+            Assert.False(server.HasExited);
+
+            // Register the workspace as a local Assembly project (exact real user flow).
+            var addedProject = await CallAsync(socket, 12, "projects", "add", new
+            {
+                machine = "local",
+                path = workspace
+            });
+            Assert.Equal("result", addedProject.GetProperty("t").GetString());
+            var localProjectId = addedProject.GetProperty("result").GetProperty("project").GetProperty("id").GetString()!;
+
+            // 1. processes/listRuntimeContexts discovers the exact child PID and listening port inside the registered workspace.
             var listed = await CallAsync(socket, 1, "processes", "listRuntimeContexts", new
             {
                 projects = new[] { new { id = "demo", name = "demo", path = workspace } }
@@ -89,19 +114,62 @@ public sealed class ProcessesSocketTests
             Assert.DoesNotContain(afterKill.GetProperty("result").EnumerateArray(),
                 item => item.GetProperty("pid").GetInt32() == server.Id);
 
-            // 4. sessions/createRunSession creates a real Engine session usable in the rail, open_target, and /socket/terminal.
+            // 4. sessions/createRunSession rejects traversal segments and invalid titles, and creates a real Engine session usable in rail/open_target/terminal.
+            var badTraversal = await CallAsync(socket, 13, "sessions", "createRunSession", new
+            {
+                cwd = Path.Combine(workspace, "..", "escape"),
+                title = "Escape"
+            });
+            Assert.Equal("error", badTraversal.GetProperty("t").GetString());
+            Assert.Equal("bad_args", badTraversal.GetProperty("code").GetString());
+
+            var badMultiline = await CallAsync(socket, 14, "sessions", "createRunSession", new
+            {
+                cwd = workspace,
+                title = "Line 1\nLine 2"
+            });
+            Assert.Equal("error", badMultiline.GetProperty("t").GetString());
+            Assert.Equal("bad_args", badMultiline.GetProperty("code").GetString());
+
+            var badLongTitle = await CallAsync(socket, 15, "sessions", "createRunSession", new
+            {
+                cwd = workspace,
+                title = new string('x', 201)
+            });
+            Assert.Equal("error", badLongTitle.GetProperty("t").GetString());
+            Assert.Equal("bad_args", badLongTitle.GetProperty("code").GetString());
+
             var created = await CallAsync(socket, 5, "sessions", "createRunSession", new
             {
                 stackId = "stack-dev",
                 cwd = workspace,
                 script = "echo run-ok",
-                title = "Dev server"
+                title = "Dev server",
+                projectId = localProjectId
             });
             Assert.Equal("result", created.GetProperty("t").GetString());
             var sessionId = created.GetProperty("result").GetProperty("sessionId").GetString()!;
             Assert.False(string.IsNullOrWhiteSpace(sessionId));
             Assert.Equal(workspace, created.GetProperty("result").GetProperty("folder").GetString());
             Assert.Equal("Dev server", created.GetProperty("result").GetProperty("title").GetString());
+
+            // Subfolder inside a registered local project also retains its projectId.
+            var subWorkspace = Directory.CreateDirectory(Path.Combine(workspace, "app")).FullName;
+            var subCreated = await CallAsync(socket, 16, "sessions", "createRunSession", new
+            {
+                stackId = "stack-sub",
+                cwd = subWorkspace,
+                title = "Subfolder Dev",
+                projectId = localProjectId
+            });
+            Assert.Equal("result", subCreated.GetProperty("t").GetString());
+            var subSessionId = subCreated.GetProperty("result").GetProperty("sessionId").GetString()!;
+            Assert.Equal(localProjectId, subCreated.GetProperty("result").GetProperty("projectId").GetString());
+
+            var sessionsState = await SubscribeStateAsync(socket, 17, "sessions");
+            Assert.Contains(sessionsState.GetProperty("items").EnumerateArray(),
+                entry => entry.GetProperty("item").GetProperty("sessionId").GetString() == subSessionId &&
+                         entry.GetProperty("item").GetProperty("projectId").GetString() == localProjectId);
 
             var rail = await CallAsync(socket, 6, "sessions", "rail", new { limit = 50 });
             Assert.Contains(rail.GetProperty("result").GetProperty("sessions").EnumerateArray(),
@@ -214,11 +282,40 @@ public sealed class ProcessesSocketTests
             Assert.Equal("error", stale.GetProperty("t").GetString());
             Assert.Equal("source_changed", stale.GetProperty("code").GetString());
 
-            // Valid remote forwarding discovers and kills the remote listener process.
+            // Unregistered remote folder is filtered out by Desktop before forwarding to ServeRun and never authorizes kill.
             (server, var port) = await StartTcpListenerChildAsync(remoteWorkspace);
-            var remoteListed = await CallAsync(socket, 3, "processes", "listRuntimeContexts", new
+            var unregisteredRemoteList = await CallAsync(socket, 30, "processes", "listRuntimeContexts", new
             {
                 projects = new[] { new { id = "r1", name = "remote-workspace", path = remoteWorkspace } },
+                machine = route,
+                expectedSource = source
+            });
+            Assert.Equal("result", unregisteredRemoteList.GetProperty("t").GetString());
+            Assert.Empty(unregisteredRemoteList.GetProperty("result").EnumerateArray().ToArray());
+
+            var unregisteredRemoteKill = await CallAsync(socket, 31, "processes", "kill", new
+            {
+                pid = server.Id,
+                machine = route,
+                expectedSource = source
+            });
+            Assert.Equal("result", unregisteredRemoteKill.GetProperty("t").GetString());
+            Assert.False(unregisteredRemoteKill.GetProperty("result").GetProperty("ok").GetBoolean());
+            Assert.False(server.HasExited);
+
+            // Register the remote folder on Desktop so forwarding authorizes scanning and killing its listener.
+            var addedRemoteProject = await CallAsync(socket, 32, "projects", "add", new
+            {
+                machine = route,
+                path = remoteWorkspace
+            });
+            Assert.Equal("result", addedRemoteProject.GetProperty("t").GetString());
+            var remoteProjectId = addedRemoteProject.GetProperty("result").GetProperty("project").GetProperty("id").GetString()!;
+
+            // Valid remote forwarding discovers and kills the remote listener process.
+            var remoteListed = await CallAsync(socket, 3, "processes", "listRuntimeContexts", new
+            {
+                projects = new[] { new { id = remoteProjectId, name = "remote-workspace", path = remoteWorkspace } },
                 machine = route,
                 expectedSource = source
             });
@@ -238,7 +335,7 @@ public sealed class ProcessesSocketTests
             using (var exitLimit = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
                 await server.WaitForExitAsync(exitLimit.Token);
 
-            // Creating a remote Run session records Desktop's facade so RoutedTerminals immediately routes to workbox-test.
+            // Creating a remote Run session records Desktop's facade (preserving projectId) so RoutedTerminals routes to workbox-test.
             var created = await CallAsync(socket, 5, "sessions", "createRunSession", new
             {
                 stackId = "remote-stack",
@@ -246,11 +343,17 @@ public sealed class ProcessesSocketTests
                 script = "echo remote-run",
                 title = "Remote Dev",
                 machine = route,
+                projectId = remoteProjectId,
                 expectedSource = source
             });
             Assert.Equal("result", created.GetProperty("t").GetString());
             var runSessionId = created.GetProperty("result").GetProperty("sessionId").GetString()!;
             Assert.Equal(route, created.GetProperty("result").GetProperty("machine").GetString());
+
+            var remoteSessions = await SubscribeStateAsync(socket, 33, "sessions");
+            Assert.Contains(remoteSessions.GetProperty("items").EnumerateArray(),
+                entry => entry.GetProperty("item").GetProperty("sessionId").GetString() == runSessionId &&
+                         entry.GetProperty("item").GetProperty("projectId").GetString() == remoteProjectId);
 
             using var terminalSocket = await OpenTerminalSocketAsync(desktop.Address, token);
             var started = await CallAsync(terminalSocket, 6, "terminal", "start", new
@@ -371,6 +474,18 @@ public sealed class ProcessesSocketTests
         {
             var frame = await ReadAsync(socket);
             if (frame.TryGetProperty("id", out var frameId) && frameId.GetInt32() == id)
+                return frame;
+        }
+    }
+
+    private static async Task<JsonElement> SubscribeStateAsync(ClientWebSocket socket, int id, string topic)
+    {
+        await SendAsync(socket, new { t = "sub", id, topic });
+        while (true)
+        {
+            var frame = await ReadAsync(socket);
+            if (frame.GetProperty("t").GetString() == "state" &&
+                frame.TryGetProperty("sub", out var subId) && subId.GetInt32() == id)
                 return frame;
         }
     }

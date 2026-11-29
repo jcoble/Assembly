@@ -151,8 +151,13 @@ public sealed class ProcessRuntimeTests
         });
         Assert.Equal([5173, 24678], discovered.Select(item => item.Port).ToArray());
 
-        // Kill discovered listening PID (matches argv[0] "node" even though comm is "MainThread").
-        var killedListener = await runtime.KillProcessAsync(1200, "node", () => [], () => [], CancellationToken.None);
+        // Scanning a folder does NOT authorize killing its listener unless that folder is an authorized workspace root.
+        var unauthorizedAfterScan = await runtime.KillProcessAsync(1200, "node", () => [], () => [], CancellationToken.None);
+        Assert.False(unauthorizedAfterScan.Ok);
+        Assert.Empty(system.Signaled);
+
+        // Kill verified listening PID inside an authorized workspace root (matches argv[0] "node" even though comm is "MainThread").
+        var killedListener = await runtime.KillProcessAsync(1200, "node", () => ["/tmp/demo-app"], () => [], CancellationToken.None);
         Assert.True(killedListener.Ok);
 
         // Kill descendant of an active TerminalHost PTY even when not listening on a port.

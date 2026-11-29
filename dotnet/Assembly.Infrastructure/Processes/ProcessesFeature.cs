@@ -28,11 +28,15 @@ internal sealed class ProcessesFeature(
     TimeProvider time,
     IProcessRuntime? runtime = null,
     MachineForward? forward = null,
-    RemoteConnections? connections = null) : IFeature
+    RemoteConnections? connections = null,
+    bool trustedRemoteHost = false) : IFeature
 {
     private const string RunAgentId = "run";
+    private const int MaxRunSessionTitleLength = 200;
 
-    private readonly IProcessRuntime _runtime = runtime ?? new UnixProcessRuntime(time: time);
+    private readonly IProcessRuntime _runtime = runtime ?? new UnixProcessRuntime(
+        time: time,
+        trustDiscoveredForKill: trustedRemoteHost);
 
     public void Register(ICallRegistry calls)
     {
@@ -61,10 +65,18 @@ internal sealed class ProcessesFeature(
         if (route.RemoteMachine is { } remoteName)
         {
             var target = await CaptureRemoteAsync(remoteName, route.SessionId, expected, call);
+            var authorizedRemoteRoots = AuthorizedRemoteWorkspaceRoots(remoteName, target.Owner.Engine, call.Cancellation);
+            var allowedProjects = FilterAuthorizedProjects(args.Projects, authorizedRemoteRoots);
+            if (allowedProjects.Count == 0)
+            {
+                target.EnsureCurrent();
+                return [];
+            }
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(
                 call.Cancellation, call.SourceGuard?.Changed ?? CancellationToken.None);
             var forwarded = args with
             {
+                Projects = allowedProjects,
                 Machine = null,
                 Session = null,
                 ExpectedSource = new ExpectedSource(target.Owner.Engine, 0, null)
@@ -84,10 +96,10 @@ internal sealed class ProcessesFeature(
         }
 
         BindLocalGuard(route.SessionId, expected, call);
-        var scanTargets = args.Projects is { Count: > 0 } supplied
-            ? supplied.Where(project => !string.IsNullOrWhiteSpace(project.Path)).ToArray()
-            : [];
-        if (scanTargets.Length == 0) return [];
+        var scanTargets = trustedRemoteHost
+            ? FilterValidScanProjects(args.Projects)
+            : FilterAuthorizedProjects(args.Projects, AuthorizedLocalWorkspaceRoots(call.Cancellation));
+        if (scanTargets.Count == 0) return [];
         var result = await _runtime.ListRuntimeContextsAsync(scanTargets, call.Cancellation);
         call.SourceGuard?.EnsureCurrent();
         return result;
@@ -147,9 +159,18 @@ internal sealed class ProcessesFeature(
         var route = await ResolveRouteAsync(args.Machine, args.Session, call.Cancellation);
 
         var rawCwd = args.Cwd?.Trim() ?? "";
-        if (string.IsNullOrWhiteSpace(rawCwd) || !Path.IsPathFullyQualified(rawCwd))
-            throw new CallBadArguments("A full working folder path is required to create a run session.");
-        var title = string.IsNullOrWhiteSpace(args.Title) ? "Run" : args.Title.Trim();
+        if (string.IsNullOrWhiteSpace(rawCwd) ||
+            rawCwd.Contains('\0') ||
+            !Path.IsPathFullyQualified(rawCwd) ||
+            HasParentTraversalSegment(rawCwd))
+            throw new CallBadArguments("A full working folder path without '..' segments is required to create a run session.");
+        var rawTitle = args.Title ?? "";
+        if (rawTitle.IndexOfAny(['\r', '\n', '\0']) >= 0)
+            throw new CallBadArguments("A run session title must be a single line.");
+        var title = rawTitle.Trim();
+        if (title.Length > MaxRunSessionTitleLength)
+            throw new CallBadArguments($"A run session title must be {MaxRunSessionTitleLength} characters or fewer.");
+        if (title.Length == 0) title = "Run";
         var stackId = string.IsNullOrWhiteSpace(args.StackId) ? null : args.StackId.Trim();
 
         if (route.RemoteMachine is { } remoteName)
@@ -161,7 +182,9 @@ internal sealed class ProcessesFeature(
             if (!string.IsNullOrWhiteSpace(args.ProjectId))
             {
                 var savedProject = projects.Get(args.ProjectId.Trim());
-                if (savedProject is { RemovedAt: null } && savedProject.Machine == remoteName)
+                if (savedProject is { RemovedAt: null } &&
+                    savedProject.Machine == remoteName &&
+                    IsPathAuthorizedByRoots(ProcessListenersParser.NormalizePath(rawCwd), [savedProject.RootPath]))
                     remoteProjectId = savedProject.Id;
             }
             var forwarded = args with
@@ -191,7 +214,7 @@ internal sealed class ProcessesFeature(
             await target.Owner.Machine.AcceptCreatedRunSessionAsync(
                 remoteCreated.SessionId,
                 facts,
-                remoteCreated.ProjectId,
+                remoteCreated.ProjectId ?? remoteProjectId,
                 target.Owner.Binding,
                 target.Owner.Socket,
                 target.Live,
@@ -219,7 +242,7 @@ internal sealed class ProcessesFeature(
         {
             var project = projects.Get(args.ProjectId.Trim());
             if (project is { RemovedAt: null, Machine: "local" } &&
-                string.Equals(ProcessListenersParser.NormalizePath(project.RootPath), canonicalCwd, StringComparison.Ordinal))
+                IsPathAuthorizedByRoots(canonicalCwd, [project.RootPath]))
             {
                 matchedProjectId = project.Id;
             }
@@ -320,6 +343,89 @@ internal sealed class ProcessesFeature(
         }
         return [.. roots];
     }
+
+    private IReadOnlyList<string> AuthorizedRemoteWorkspaceRoots(
+        string remoteName,
+        string remoteEngine,
+        CancellationToken ct)
+    {
+        var roots = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var path in db.Query(
+            "SELECT root_path FROM projects WHERE machine=$machine AND removed_at IS NULL",
+            row => row.Text(0),
+            ct,
+            new SqlArg("$machine", remoteName)))
+        {
+            var normalized = ProcessListenersParser.NormalizePath(path);
+            if (normalized.Length > 0) roots.Add(normalized);
+        }
+        foreach (var path in db.Query("""
+            SELECT json_extract(r.row_json,'$.folder') FROM engine_mirror_row r JOIN engine_mirror m
+              ON m.machine=r.machine AND m.generation=r.generation
+            WHERE r.machine=$engine AND r.entity_kind='session' AND m.state='live'
+              AND json_extract(r.row_json,'$.holder')='local' AND json_extract(r.row_json,'$.state')<>'foreign'
+            """,
+            row => row.IsNull(0) ? null : row.Text(0),
+            ct,
+            new SqlArg("$engine", remoteEngine)))
+        {
+            if (string.IsNullOrWhiteSpace(path)) continue;
+            var normalized = ProcessListenersParser.NormalizePath(path);
+            if (normalized.Length > 0) roots.Add(normalized);
+        }
+        return [.. roots];
+    }
+
+    private static IReadOnlyList<RuntimeContextProject> FilterValidScanProjects(
+        IReadOnlyList<RuntimeContextProject>? supplied)
+    {
+        if (supplied is not { Count: > 0 }) return [];
+        var valid = new List<RuntimeContextProject>(supplied.Count);
+        foreach (var project in supplied)
+        {
+            var rawPath = project.Path?.Trim() ?? "";
+            if (rawPath.Length == 0 || rawPath.Contains('\0') || HasParentTraversalSegment(rawPath)) continue;
+            valid.Add(project);
+        }
+        return valid;
+    }
+
+    private static IReadOnlyList<RuntimeContextProject> FilterAuthorizedProjects(
+        IReadOnlyList<RuntimeContextProject>? supplied,
+        IReadOnlyList<string> authorizedRoots)
+    {
+        if (supplied is not { Count: > 0 } || authorizedRoots.Count == 0) return [];
+        var filtered = new List<RuntimeContextProject>(supplied.Count);
+        foreach (var project in supplied)
+        {
+            var rawPath = project.Path?.Trim() ?? "";
+            if (rawPath.Length == 0 || rawPath.Contains('\0') || HasParentTraversalSegment(rawPath)) continue;
+            var normalized = ProcessListenersParser.NormalizePath(rawPath);
+            if (IsPathAuthorizedByRoots(normalized, authorizedRoots))
+                filtered.Add(project);
+        }
+        return filtered;
+    }
+
+    private static bool IsPathAuthorizedByRoots(string normalizedPath, IReadOnlyList<string> authorizedRoots)
+    {
+        if (string.IsNullOrWhiteSpace(normalizedPath) || normalizedPath == "/") return false;
+        foreach (var root in authorizedRoots)
+        {
+            var normalizedRoot = ProcessListenersParser.NormalizePath(root);
+            if (string.IsNullOrWhiteSpace(normalizedRoot) || normalizedRoot == "/") continue;
+            if (ProcessListenersParser.IsPathWithin(normalizedPath, normalizedRoot)) return true;
+            var worktreeMatch = ProcessListenersParser.MatchProjectForCwd(
+                normalizedPath,
+                [new RuntimeContextProject(normalizedRoot, Path.GetFileName(normalizedRoot), normalizedRoot)]);
+            if (worktreeMatch is not null) return true;
+        }
+        return false;
+    }
+
+    private static bool HasParentTraversalSegment(string path) =>
+        path.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries)
+            .Any(segment => segment == "..");
 
     private IReadOnlyList<int> LocalTerminalPids() =>
         localTerminals.List().Where(info => info.ExitCode is null && info.Pid > 1).Select(info => info.Pid).ToArray();

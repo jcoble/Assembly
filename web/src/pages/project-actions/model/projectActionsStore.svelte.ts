@@ -26,7 +26,6 @@ import {
   type ProjectScanTarget
 } from '../api/projectActionsSocket';
 import {
-  STORAGE_WRITE_FAILED_MESSAGE,
   buildProjectActionFromDraft,
   buildProjectActionRows,
   commandWithEnv,
@@ -44,6 +43,7 @@ import {
   type ProjectActionRow,
   type ProjectActionRunRecord
 } from './projectActionDefinitions';
+import { persistProjectActionPreference } from './projectActionPersistence';
 import {
   startOrReplaceProjectAction,
   stopLiveRunsForAction
@@ -152,30 +152,29 @@ class ProjectActionsStore {
     }
   }
 
-  async #persistDefinitions(): Promise<boolean> {
-    try {
-      await preferencesStore.set(
-        PREFERENCE_KEYS.projectActions,
-        toPersistedDefinitions(this.definitions)
-      );
-      return true;
-    } catch {
-      this.notice = STORAGE_WRITE_FAILED_MESSAGE;
-      return false;
-    }
+  #persist(key: (typeof PREFERENCE_KEYS)[keyof typeof PREFERENCE_KEYS], value: unknown): Promise<boolean> {
+    return persistProjectActionPreference({
+      write: () => preferencesStore.set(key, value),
+      isAbortError: isSocketAbort,
+      getNotice: () => this.notice,
+      setNotice: (next) => {
+        this.notice = next;
+      }
+    });
   }
 
-  async #persistRuns(): Promise<boolean> {
-    try {
-      await preferencesStore.set(
-        PREFERENCE_KEYS.projectActionRuns,
-        toPersistedRuns(Object.values(this.runs))
-      );
-      return true;
-    } catch {
-      this.notice = STORAGE_WRITE_FAILED_MESSAGE;
-      return false;
-    }
+  #persistDefinitions(): Promise<boolean> {
+    return this.#persist(PREFERENCE_KEYS.projectActions, toPersistedDefinitions(this.definitions));
+  }
+
+  #persistRuns(): Promise<boolean> {
+    return this.#persist(PREFERENCE_KEYS.projectActionRuns, toPersistedRuns(Object.values(this.runs)));
+  }
+
+  #projectIdFor(cwd: string, targetMachine: string | null): string | null {
+    if (!this.activeProjectId || !this.activeRoot) return null;
+    if (targetMachine !== this.activeMachine) return null;
+    return isInsideRoot(cwd, this.activeRoot) ? this.activeProjectId : null;
   }
 
   #machineForDefinition(definition: ProjectActionDefinition): string | null {
@@ -406,12 +405,7 @@ class ProjectActionsStore {
             title: definition.name,
             machine: targetMachine,
             session: targetMachine && targetMachine === this.activeMachine ? this.activeSessionId : null,
-            projectId:
-              this.activeProjectId &&
-              this.activeRoot &&
-              cwd.replace(/\/+$/, '') === this.activeRoot.replace(/\/+$/, '')
-                ? this.activeProjectId
-                : null
+            projectId: this.#projectIdFor(cwd, targetMachine)
           });
           const terminal = await startProjectActionTerminal(cwd, cmd, {
             owner: created.sessionId
@@ -524,7 +518,8 @@ class ProjectActionsStore {
         script: definition ? commandWithEnv(definition.script, definition.env) : '',
         title: definition?.name ?? 'Run',
         machine: targetMachine,
-        session: targetMachine && targetMachine === this.activeMachine ? this.activeSessionId : null
+        session: targetMachine && targetMachine === this.activeMachine ? this.activeSessionId : null,
+        projectId: this.#projectIdFor(cwd, targetMachine)
       });
       if (this.#disposed) return;
       if (run) {

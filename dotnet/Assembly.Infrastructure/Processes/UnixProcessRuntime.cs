@@ -51,14 +51,20 @@ internal sealed class UnixProcessRuntime : IProcessRuntime
     private readonly IProcessSystem _system;
     private readonly TimeProvider _time;
     private readonly string _userHome;
+    private readonly bool _trustDiscoveredForKill;
     private readonly ConcurrentDictionary<int, string> _discoveredByPid = new();
 
-    public UnixProcessRuntime(IProcessSystem? system = null, TimeProvider? time = null, string? userHome = null)
+    public UnixProcessRuntime(
+        IProcessSystem? system = null,
+        TimeProvider? time = null,
+        string? userHome = null,
+        bool trustDiscoveredForKill = false)
     {
         _system = system ?? new UnixProcessSystem();
         _time = time ?? TimeProvider.System;
         _userHome = ProcessListenersParser.NormalizePath(
             userHome ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+        _trustDiscoveredForKill = trustDiscoveredForKill;
     }
 
     public async Task<IReadOnlyList<RuntimeContext>> ListRuntimeContextsAsync(
@@ -95,7 +101,7 @@ internal sealed class UnixProcessRuntime : IProcessRuntime
             }
 
             var normalizedCwd = ProcessListenersParser.NormalizePath(cwd);
-            if (IsSafeWorkspacePath(normalizedCwd))
+            if (_trustDiscoveredForKill && IsSafeWorkspacePath(normalizedCwd))
                 RememberDiscovered(listener.Pid, normalizedCwd);
 
             contexts.Add(new RuntimeContext(
@@ -245,16 +251,21 @@ internal sealed class UnixProcessRuntime : IProcessRuntime
         var listeners = await _system.ListListenersAsync(ct);
         if (!listeners.Any(listener => listener.Pid == pid)) return false;
 
-        if (_discoveredByPid.TryGetValue(pid, out var discoveredCwd) &&
-            string.Equals(discoveredCwd, cwd, StringComparison.Ordinal))
-            return true;
-
         foreach (var root in authorizedWorkspaceRoots())
         {
             var normalizedRoot = ProcessListenersParser.NormalizePath(root);
             if (!IsSafeWorkspacePath(normalizedRoot)) continue;
             if (ProcessListenersParser.IsPathWithin(cwd, normalizedRoot)) return true;
+            var worktreeMatch = ProcessListenersParser.MatchProjectForCwd(
+                cwd,
+                [new RuntimeContextProject(normalizedRoot, Path.GetFileName(normalizedRoot), normalizedRoot)]);
+            if (worktreeMatch is not null) return true;
         }
+
+        if (_trustDiscoveredForKill &&
+            _discoveredByPid.TryGetValue(pid, out var discoveredCwd) &&
+            string.Equals(discoveredCwd, cwd, StringComparison.Ordinal))
+            return true;
 
         return false;
     }

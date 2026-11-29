@@ -57,15 +57,20 @@
   );
 </script>
 
-<div class="flex items-center gap-1">
-  <ListRow class="min-w-0 flex-1" actionsLabel={`Settings for ${row.definition.name}`}>
+<div class="flex min-w-0 items-center gap-1">
+  <ListRow class="min-w-0 flex-1 overflow-hidden" actionsLabel={`Settings for ${row.definition.name}`}>
     <span class="flex min-w-0 flex-1 flex-col gap-0.5 py-0.5">
       <span class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-        <span class="min-w-0 truncate">{row.definition.name}</span>
+        <span class="min-w-0 max-w-full truncate">{row.definition.name}</span>
         {#if row.definition.keybinding}
-          <Chip class="font-mono">{row.definition.keybinding}</Chip>
+          <Chip class="max-w-full shrink font-mono">{row.definition.keybinding}</Chip>
         {/if}
-        <Chip {tone}>{row.statusLabel}</Chip>
+        <Chip
+          {tone}
+          class="h-auto min-h-5 max-w-full shrink justify-start rounded-xl py-0.5 text-left leading-snug whitespace-normal break-words"
+        >
+          {row.statusLabel}
+        </Chip>
       </span>
       <span class="min-w-0 truncate font-mono text-sm text-muted-foreground">
         {row.definition.script}
@@ -87,13 +92,15 @@
     {/snippet}
   </ListRow>
 
-  {#if live}
-    <IconButton label={`Stop ${row.definition.name}`} disabled={busy} onclick={onStop}>
-      <Square />
-    </IconButton>
-  {:else}
-    <IconButton label={`Run ${row.definition.name}`} disabled={busy || !canStart} onclick={onRun}>
-      <Play />
-    </IconButton>
-  {/if}
+  <div class="shrink-0">
+    {#if live}
+      <IconButton label={`Stop ${row.definition.name}`} disabled={busy} onclick={onStop}>
+        <Square />
+      </IconButton>
+    {:else}
+      <IconButton label={`Run ${row.definition.name}`} disabled={busy || !canStart} onclick={onRun}>
+        <Play />
+      </IconButton>
+    {/if}
+  </div>
 </div>
