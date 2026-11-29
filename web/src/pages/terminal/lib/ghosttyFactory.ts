@@ -2,6 +2,7 @@
 import type { ITheme, Terminal } from 'ghostty-web';
 import ghosttyWasmUrl from 'ghostty-web/ghostty-vt.wasm?url';
 import { terminalThemeForMode, type ThemeMode } from '@/shared/theme';
+import { TERMINAL_BACKTAB_SEQ, isTerminalBacktabKey } from './terminalBacktabKey';
 
 export interface TerminalView {
   write(data: string | Uint8Array): void;
@@ -119,18 +120,12 @@ export function makeTerminalView(
   let disposed = false;
 
   // ghostty-web@0.4.0 maps both Tab and Shift+Tab to plain "\t".
-  // Intercept plain Shift+Tab and send standard backtab CSI Z (\x1b[Z]) to match GPUI.
+  // Intercept plain Shift+Tab (including Linux WebKitGTK ISO_Left_Tab where key is
+  // "Unidentified" with code "Tab") and send standard backtab CSI Z (\x1b[Z]) to match GPUI.
   // Returning true tells ghostty-web to preventDefault() and skip its default handler.
   terminal.attachCustomKeyEventHandler((event) => {
-    if (
-      event.type === 'keydown' &&
-      event.key === 'Tab' &&
-      event.shiftKey &&
-      !event.ctrlKey &&
-      !event.metaKey &&
-      !event.altKey
-    ) {
-      if (!disposed) hooks.onData('\x1b[Z');
+    if (isTerminalBacktabKey(event)) {
+      if (!disposed) hooks.onData(TERMINAL_BACKTAB_SEQ);
       return true;
     }
     return false;
