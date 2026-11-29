@@ -10,12 +10,14 @@ import { workbenchTargetKey, type WorkbenchTarget } from '@/shared/routing';
 import { sourceRecordFromPath } from './codeEditorLanguage';
 import {
   activeKeyAfterClose,
+  clearPendingOpenFileOperations,
   closeOpenFile,
   editorFileKey,
   findOpenFile,
   openEditorFileFromRecord,
   patchOpenFile,
   revealLineInOpenFile,
+  unlockOpenFile,
   upsertOpenFile,
   type OpenEditorFile,
   type OpenEditorFileOptions
@@ -231,6 +233,14 @@ export function clearCodeEditorFileLoading(keyOrPath: string): void {
   codeEditorState.openFiles = patchOpenFile(codeEditorState.openFiles, keyOrPath, {
     loading: false
   });
+}
+
+export function clearPendingCodeEditorOperations(): void {
+  codeEditorState.openFiles = clearPendingOpenFileOperations(codeEditorState.openFiles);
+}
+
+export function unlockCodeEditorFile(keyOrPath: string): void {
+  codeEditorState.openFiles = unlockOpenFile(codeEditorState.openFiles, keyOrPath);
 }
 
 export function setCodeEditorFileDraft(keyOrPath: string, content: string): void {

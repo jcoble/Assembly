@@ -18,6 +18,8 @@
     Workflow,
     X
   } from '@lucide/svelte';
+  import { sessionSelectionStore } from '@/entities/session';
+  import { BuildBoardButton } from '@/pages/build-board';
   import {
     disposeCodeEditorTab,
     isCodeEditorPathDirty,
@@ -25,11 +27,7 @@
   } from '@/pages/code-editor';
   import { requestFileExplorerFilterFocus } from '@/pages/file-explorer';
   import { engineStreamStore } from '@/shared/api';
-  import { sessionSelectionStore } from '@/entities/session';
   import { workbenchNavigationStore, type SecondaryTab, type SecondaryTabKind } from '@/shared/routing';
-  import { sessionSelectionStore } from '@/entities/session';
-  import { BuildBoardButton } from '@/pages/build-board';
-  import { workbenchNavigationStore, type SecondaryTabKind } from '@/shared/routing';
   import { workbenchLayoutStore } from './workbenchLayoutStore.svelte';
 
   let addMenuOpen = $state(false);

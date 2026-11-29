@@ -46,13 +46,14 @@
   let worktreesByProject = $state.raw<Record<string, readonly WorktreeDto[]>>({});
   const worktreeReads = createAbortScope();
 
+  // Folder-override invalidation on session switch lives in WorkbenchScreen so it runs
+  // even when this picker is unmounted; clear local banner errors when switching sessions.
   let previousSessionId = untrack(() => sessionSelectionStore.selectedId);
   $effect(() => {
     const currentId = sessionSelectionStore.selectedId;
     if (currentId !== previousSessionId) {
       previousSessionId = currentId;
       untrack(() => {
-        sessionInspectedTargetStore.clearFolderOverride();
         actionError = null;
       });
     }

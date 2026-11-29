@@ -1,8 +1,8 @@
 <script lang="ts">
   import { onDestroy, tick, untrack } from 'svelte';
-  import { untrack } from 'svelte';
-  import { sessionSelectionStore } from '@/entities/session';
+  import { sessionInspectedTargetStore, sessionSelectionStore } from '@/entities/session';
   import { workflowRunStore } from '@/entities/workflow-run';
+  import { createSessionOverrideInvalidator } from '@/features/other-project-picker';
   import { ProviderCliUpdateControl, ProviderUpdateControl } from '@/features/provider-updates';
   import { RemoteConnections } from '@/features/remote-connections';
   import { SessionRail } from '@/features/session-rail';
@@ -55,6 +55,18 @@
     workbenchNavigationStore.fullFrameScreen === null &&
       workbenchNavigationStore.bottomDock === 'problems'
   );
+
+  const sessionOverrideInvalidator = createSessionOverrideInvalidator(
+    untrack(() => sessionSelectionStore.selectedId),
+    () => sessionInspectedTargetStore.clearFolderOverride()
+  );
+
+  $effect(() => {
+    const currentSessionId = sessionSelectionStore.selectedId;
+    untrack(() => {
+      sessionOverrideInvalidator.sync(currentSessionId);
+    });
+  });
 
   $effect(() => {
     if (!appSettingsStore.hydrated || syncedInitialProblemsDock) return;

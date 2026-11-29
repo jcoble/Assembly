@@ -3,11 +3,13 @@ import test from 'node:test';
 import type { WorkbenchTarget } from '@/shared/routing';
 import {
   activeKeyAfterClose,
+  clearPendingOpenFileOperations,
   closeOpenFile,
   editorFileKey,
   findOpenFile,
   needsRead,
   patchOpenFile,
+  unlockOpenFile,
   upsertOpenFile,
   type OpenEditorFile
 } from './codeEditorStoreOps.ts';
@@ -158,4 +160,117 @@ test('identical relativePath across different projects stays isolated by target 
   const remaining = findOpenFile(files, 'README.md', LUMEN_KEY);
   assert.equal(remaining?.path, '/work/lumen-ui/README.md');
   assert.equal(remaining?.dirty, true);
+});
+
+test('editor unmount teardown clears pending loading and saving flags so remount can retry IO', () => {
+  const pendingReadRecord = makeRecord('/work/lumen-ui', 'src/tokens.ts', 'typescript');
+  const pendingSaveRecord = makeRecord('/work/lumen-ui', 'src/button.tsx', 'tsx');
+  const readTabId = `code-editor:${LUMEN_KEY}:src/tokens.ts`;
+  const saveTabId = `code-editor:${LUMEN_KEY}:src/button.tsx`;
+
+  let files: OpenEditorFile[] = upsertOpenFile([], pendingReadRecord, {
+    target: LUMEN_TARGET,
+    targetKey: LUMEN_KEY,
+    tabId: readTabId
+  });
+  files = upsertOpenFile(files, pendingSaveRecord, {
+    target: LUMEN_TARGET,
+    targetKey: LUMEN_KEY,
+    tabId: saveTabId
+  });
+
+  const readKey = editorFileKey(LUMEN_KEY, pendingReadRecord.path);
+  const saveKey = editorFileKey(LUMEN_KEY, pendingSaveRecord.path);
+
+  // Simulate an in-flight initial read on tokens.ts and an in-flight save on button.tsx.
+  files = patchOpenFile(files, readKey, { loading: true });
+  files = patchOpenFile(files, saveKey, {
+    preview: {
+      ...pendingSaveRecord,
+      content: 'export const Button = () => null;\n',
+      byteCount: 34,
+      lineCount: 1,
+      revision: 'rev-btn-1'
+    },
+    draftContent: 'export const Button = () => "ok";\n',
+    baseRevision: 'rev-btn-1',
+    dirty: true,
+    saving: true
+  });
+
+  assert.equal(needsRead(findOpenFile(files, readKey)!), false);
+  assert.equal(findOpenFile(files, saveKey)?.saving, true);
+
+  // Switching to a non-editor tab unmounts EditorPanel, cancels IO, and clears pending flags.
+  files = clearPendingOpenFileOperations(files);
+
+  const afterRead = findOpenFile(files, readKey)!;
+  const afterSave = findOpenFile(files, saveKey)!;
+  assert.equal(afterRead.loading, false);
+  assert.equal(needsRead(afterRead), true);
+  assert.equal(afterSave.saving, false);
+  assert.equal(afterSave.dirty, true);
+  assert.equal(afterSave.draftContent, 'export const Button = () => "ok";\n');
+});
+
+test('outside-session read-only state and explicit unlock persist across editor remounts', () => {
+  const harborReadme = makeRecord('/work/harbor-api', 'README.md', 'markdown');
+  const harborTabId = `code-editor:${HARBOR_KEY}:README.md`;
+  const harborFileKey = editorFileKey(HARBOR_KEY, harborReadme.path);
+
+  // Open an outside-session file read-only and load its preview.
+  let files: OpenEditorFile[] = upsertOpenFile([], harborReadme, {
+    target: HARBOR_TARGET,
+    targetKey: HARBOR_KEY,
+    tabId: harborTabId,
+    readOnlyReason: '/work/harbor-api'
+  });
+  files = patchOpenFile(files, harborFileKey, {
+    preview: {
+      ...harborReadme,
+      content: '# Harbor API\n',
+      byteCount: 13,
+      lineCount: 1,
+      revision: 'rev-1'
+    },
+    draftContent: null,
+    dirty: false,
+    loading: false
+  });
+
+  // Remounting EditorPanel (e.g. after visiting Git Changes) re-runs openTargetFile while preview exists:
+  // readOnlyReason must remain set because the user never clicked "Edit anyway".
+  files = upsertOpenFile(files, harborReadme, {
+    target: HARBOR_TARGET,
+    targetKey: HARBOR_KEY,
+    tabId: harborTabId,
+    readOnlyReason: '/work/harbor-api'
+  });
+  const afterRemount = findOpenFile(files, harborFileKey)!;
+  assert.equal(afterRemount.readOnlyReason, '/work/harbor-api');
+  assert.equal(afterRemount.readOnlyUnlocked, false);
+
+  // Explicitly clicking "Edit anyway" unlocks the buffer and survives subsequent remounts.
+  files = unlockOpenFile(files, harborFileKey);
+  files = upsertOpenFile(files, harborReadme, {
+    target: HARBOR_TARGET,
+    targetKey: HARBOR_KEY,
+    tabId: harborTabId,
+    readOnlyReason: '/work/harbor-api'
+  });
+  const afterUnlockRemount = findOpenFile(files, harborFileKey)!;
+  assert.equal(afterUnlockRemount.readOnlyReason, null);
+  assert.equal(afterUnlockRemount.readOnlyUnlocked, true);
+
+  // Closing and reopening fresh starts read-only again.
+  files = closeOpenFile(files, 'README.md', HARBOR_KEY, harborTabId);
+  files = upsertOpenFile(files, harborReadme, {
+    target: HARBOR_TARGET,
+    targetKey: HARBOR_KEY,
+    tabId: harborTabId,
+    readOnlyReason: '/work/harbor-api'
+  });
+  const reopened = findOpenFile(files, harborFileKey)!;
+  assert.equal(reopened.readOnlyReason, '/work/harbor-api');
+  assert.equal(reopened.readOnlyUnlocked, false);
 });

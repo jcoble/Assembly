@@ -31,6 +31,10 @@ export interface OpenEditorFile {
   saving: boolean;
   loading: boolean;
   error: string | null;
+  /** Outside-session inspection read-only reason persisted across editor remounts. */
+  readOnlyReason: string | null;
+  /** True once the user explicitly clicks "Edit anyway" for this open buffer. */
+  readOnlyUnlocked: boolean;
   targetLine: number | null;
   targetLineRequestId: number;
 }
@@ -47,6 +51,8 @@ export interface OpenEditorFilePatch {
   saving?: boolean;
   loading?: boolean;
   error?: string | null;
+  readOnlyReason?: string | null;
+  readOnlyUnlocked?: boolean;
   targetLine?: number | null;
   previewTab?: boolean;
 }
@@ -57,6 +63,7 @@ export interface OpenEditorFileOptions {
   target?: WorkbenchTarget | null;
   targetKey?: string | null;
   tabId?: string | null;
+  readOnlyReason?: string | null;
 }
 
 export function editorFileKey(targetKey: string | null | undefined, path: string): string {
@@ -90,6 +97,8 @@ export function openEditorFileFromRecord(
     saving: false,
     loading: false,
     error: null,
+    readOnlyReason: null,
+    readOnlyUnlocked: false,
     targetLine: null,
     targetLineRequestId: 0
   };
@@ -157,10 +166,19 @@ export function upsertOpenFile(
     if (options.pin || !options.preview) patch.previewTab = false;
     if (options.target !== undefined) patch.target = options.target;
     if (tabId && existing.tabId !== tabId) patch.tabId = tabId;
+    if (
+      options.readOnlyReason &&
+      !existing.readOnlyUnlocked &&
+      !existing.readOnlyReason &&
+      !existing.dirty
+    ) {
+      patch.readOnlyReason = options.readOnlyReason;
+    }
     return Object.keys(patch).length > 0 ? patchOpenFile(files, existing.key, patch) : [...files];
   }
   const entry = {
     ...openEditorFileFromRecord(record, options.target ?? null, targetKey, tabId),
+    readOnlyReason: options.readOnlyReason ?? null,
     previewTab: Boolean(options.preview && !options.pin)
   };
   if (!entry.previewTab) return [...files, entry];
@@ -232,6 +250,37 @@ export function activeKeyAfterClose(
   if (closedIndex < 0) return activeKey;
   const remaining = closeOpenFile(files, closedKey);
   return remaining[closedIndex]?.key ?? remaining[closedIndex - 1]?.key ?? null;
+}
+
+/**
+ * Marks a read-only open file as explicitly unlocked ("Edit anyway") so subsequent
+ * editor remounts keep it editable until the tab is closed.
+ */
+export function unlockOpenFile(
+  files: readonly OpenEditorFile[],
+  keyOrPath: string
+): OpenEditorFile[] {
+  return patchOpenFile(files, keyOrPath, {
+    readOnlyReason: null,
+    readOnlyUnlocked: true
+  });
+}
+
+/**
+ * Clears transient in-flight IO flags (`loading`, `saving`) on retained open files
+ * when an `EditorPanel` unmounts and cancels its local requests, so remounting the
+ * editor can restart reads (`needsRead === true`) and saves cleanly.
+ */
+export function clearPendingOpenFileOperations(
+  files: readonly OpenEditorFile[]
+): OpenEditorFile[] {
+  let changed = false;
+  const next = files.map((file) => {
+    if (!file.loading && !file.saving) return file;
+    changed = true;
+    return { ...file, loading: false, saving: false };
+  });
+  return changed ? next : [...files];
 }
 
 export function needsRead(file: OpenEditorFile): boolean {

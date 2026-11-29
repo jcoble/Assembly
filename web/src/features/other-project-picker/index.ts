@@ -1,3 +1,7 @@
+export {
+  createSessionOverrideInvalidator,
+  type SessionOverrideInvalidator
+} from './model/sessionOverrideInvalidator';
 export { default as OtherProjectPicker } from './ui/OtherProjectPicker.svelte';
 export {
   buildOtherProjectGroups,
