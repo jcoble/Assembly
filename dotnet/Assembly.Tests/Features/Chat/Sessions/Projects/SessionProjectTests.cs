@@ -148,14 +148,34 @@ public sealed class SessionProjectTests : IDisposable
     public void A_conflicting_remote_project_rolls_back_title_time_checkout_summary_and_publication()
     {
         var current = RemoteWithCheckout();
-        var before = _sessions.Get("remote")!; var summary = _summaries.Get("remote");
-        Assert.Equal("kept-run", summary.RunId); Assert.True(summary.PendingAsk); Assert.Equal(2, summary.Background);
+        // Remote owners may now move a session between projects via sessions/moveToProject; ApplyRemote accepts that
+        // move atomically while keeping session_project_once active for direct SQL updates.
+        _sessions.ApplyRemote(current with
+        {
+            ProjectId = "p2",
+            CheckoutRoot = "/remote/moved",
+            Branch = "main",
+            Title = "Moved title",
+            TitleSource = "agent",
+            UpdatedAt = 5000
+        });
+        Assert.Equal("p2", _sessions.Get("remote")!.ProjectId);
+        Assert.Throws<SqliteException>(() => _f.Db.Writer.Write("test.project-guard-after-move", s =>
+            s.Execute("UPDATE session_info SET project_id='p3' WHERE session_id='remote'")));
+
+        var moved = _sessions.Item(_sessions.Get("remote")!);
+        var before = _sessions.Get("remote")!;
+        var summary = _summaries.Get("remote");
         var changes = new List<string>();
         using var sessions = _topics.Subscribe(SessionsFeature.Topic, null, _ => { }, (_, value) => changes.Add(value));
         using var rail = _topics.Subscribe(SessionsFeature.RailTopic, null, _ => { }, (_, value) => changes.Add(value));
-        Assert.Throws<SqliteException>(() => _sessions.ApplyRemote(current with
+        _f.Db.Writer.Write("test.fault-trigger", s => s.Execute("""
+            CREATE TRIGGER reject_remote_update BEFORE UPDATE OF updated_at ON session_info
+            WHEN NEW.updated_at = 9000 BEGIN SELECT RAISE(ABORT, 'injected remote update fault'); END;
+            """));
+        Assert.Throws<SqliteException>(() => _sessions.ApplyRemote(moved with
         {
-            ProjectId = "p2",
+            ProjectId = "p3",
             CheckoutRoot = "/remote/refused",
             Branch = null,
             Title = "Refused title",
@@ -167,7 +187,7 @@ public sealed class SessionProjectTests : IDisposable
             Background = 0
         }));
         Assert.Equal(before, _sessions.Get("remote")); Assert.Equal(summary, _summaries.Get("remote"));
-        Assert.Equal(current, _sessions.Item(_sessions.Get("remote")!)); Assert.Empty(changes);
+        Assert.Equal(moved, _sessions.Item(_sessions.Get("remote")!)); Assert.Empty(changes);
     }
     private SessionItem RemoteWithCheckout()
     {

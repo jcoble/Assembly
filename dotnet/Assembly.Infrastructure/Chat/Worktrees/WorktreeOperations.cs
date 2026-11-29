@@ -21,22 +21,23 @@ internal sealed class WorktreeOperations(IGit git, TimeProvider time)
         var worktree = FindRegistered(worktrees, targetPath)
             ?? throw new CallFailed("Worktree path is not registered for this repository.");
 
-        if (worktree.IsMain || PathsEqual(canonicalRoot, TryResolvePath(worktree.Path)))
+        if (worktree.IsMain)
             throw new CallFailed("Refusing to remove the primary checkout.");
 
         if (!force && worktree.Locked)
             throw new CallFailed("Refusing to remove locked worktree.");
 
+        var primaryRoot = ResolvePrimaryRoot(worktrees, canonicalRoot);
         var branchLabel = BranchLabel(worktree);
 
         if (worktree.Prunable)
         {
             // Clearing a missing folder's `.git/worktrees/<entry>` never deletes the branch or its commits.
-            var cleared = await ClearSingleWorktreeRecordAsync(canonicalRoot, worktree.Path, ct);
+            var cleared = await ClearSingleWorktreeRecordAsync(primaryRoot, worktree.Path, ct);
             var message = cleared
                 ? $"Cleared git's records for {branchLabel}. Its folder was already gone, and nothing on disk was touched."
                 : $"Git had no records left for {branchLabel}, so there was nothing to clear.";
-            var afterClear = (await reader.ReadAsync(canonicalRoot, ct)).ToArray();
+            var afterClear = (await reader.ReadAsync(primaryRoot, ct)).ToArray();
             return new(message, afterClear);
         }
 
@@ -55,15 +56,15 @@ internal sealed class WorktreeOperations(IGit git, TimeProvider time)
         {
             var dirtyCount = await CountDirtyFilesAsync(worktree.Path, ct);
             if (worktree.Locked)
-                await RunCheckedAsync(canonicalRoot, ["worktree", "unlock", worktree.Path], ct);
-            await RunCheckedAsync(canonicalRoot, ["worktree", "remove", "--force", worktree.Path], ct);
+                await RunCheckedAsync(primaryRoot, ["worktree", "unlock", worktree.Path], ct);
+            await RunCheckedAsync(primaryRoot, ["worktree", "remove", "--force", worktree.Path], ct);
             var message = DescribeForcedRemoval(branchLabel, dirtyCount, worktree.IsDirty, worktree.Unpushed > 0, worktree.Locked);
-            var afterForce = (await reader.ReadAsync(canonicalRoot, ct)).ToArray();
+            var afterForce = (await reader.ReadAsync(primaryRoot, ct)).ToArray();
             return new(message, afterForce);
         }
 
-        await RunCheckedAsync(canonicalRoot, ["worktree", "remove", worktree.Path], ct);
-        var updated = (await reader.ReadAsync(canonicalRoot, ct)).ToArray();
+        await RunCheckedAsync(primaryRoot, ["worktree", "remove", worktree.Path], ct);
+        var updated = (await reader.ReadAsync(primaryRoot, ct)).ToArray();
         return new($"Removed worktree {branchLabel}", updated);
     }
 
@@ -78,11 +79,12 @@ internal sealed class WorktreeOperations(IGit git, TimeProvider time)
         var worktree = FindRegistered(worktrees, targetPath)
             ?? throw new CallFailed("Worktree path is not registered for this repository.");
 
-        if (worktree.IsMain || PathsEqual(canonicalRoot, canonicalTarget))
+        if (worktree.IsMain)
             throw new CallFailed("Refusing to archive the primary checkout as a removable worktree.");
 
+        var primaryRoot = ResolvePrimaryRoot(worktrees, canonicalRoot);
         var branchLabel = BranchLabel(worktree);
-        var repoName = Path.GetFileName(canonicalRoot);
+        var repoName = Path.GetFileName(primaryRoot);
         if (string.IsNullOrWhiteSpace(repoName)) repoName = "repository";
         var archivePath = BuildArchivePath(canonicalTarget, repoName, branchLabel, time.GetUtcNow().ToUnixTimeMilliseconds());
         Directory.CreateDirectory(archivePath);
@@ -100,7 +102,7 @@ internal sealed class WorktreeOperations(IGit git, TimeProvider time)
         if (worktree.Head is not null)
             await RunCheckedAsync(canonicalTarget, ["bundle", "create", Path.Combine(archivePath, "head.bundle"), "HEAD"], ct);
 
-        var updated = (await reader.ReadAsync(canonicalRoot, ct)).ToArray();
+        var updated = (await reader.ReadAsync(primaryRoot, ct)).ToArray();
         return new($"Archived worktree {branchLabel}", archivePath, updated);
     }
 
@@ -137,14 +139,34 @@ internal sealed class WorktreeOperations(IGit git, TimeProvider time)
         try
         {
             var count = 0;
+            var skipNext = false;
             await foreach (var record in git.ReadAsync(worktreePath, ["status", "--porcelain=v1", "-z", "--untracked-files=all"], null, ct))
             {
-                if (!string.IsNullOrWhiteSpace(record)) count++;
+                if (skipNext)
+                {
+                    skipNext = false;
+                    continue;
+                }
+                if (string.IsNullOrEmpty(record)) continue;
+                count++;
+                if (record.Length >= 2 && (record[0] is 'R' or 'C' || record[1] is 'R' or 'C'))
+                    skipNext = true;
             }
             return count;
         }
         catch (OperationCanceledException) { throw; }
         catch (CallFailed) { return null; }
+    }
+
+    private static string ResolvePrimaryRoot(IReadOnlyList<Worktree> worktrees, string fallbackRoot)
+    {
+        var mainPath = worktrees.FirstOrDefault(item => item.IsMain)?.Path;
+        if (!string.IsNullOrWhiteSpace(mainPath))
+        {
+            var resolved = TryResolvePath(mainPath);
+            if (Directory.Exists(resolved)) return resolved;
+        }
+        return fallbackRoot;
     }
 
     private async Task<List<string>> ListUntrackedPathsAsync(string worktreePath, CancellationToken ct)

@@ -382,7 +382,7 @@ internal sealed class SessionRailMutations(
         try
         {
             var isBare = projectId is null ? 1 : 0;
-            if (current.Machine is null && !string.IsNullOrWhiteSpace(projectRootPath))
+            if (!string.IsNullOrWhiteSpace(projectRootPath))
             {
                 scope.Execute("""
                     UPDATE session_info SET project_id=$project, is_bare=$bare, repo_url=$repo

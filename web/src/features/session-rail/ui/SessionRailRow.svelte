@@ -157,6 +157,7 @@
     <input
       data-testid="session-rail-rename-input"
       class="rename-input"
+      style:left={`${28 + indentPx}px`}
       aria-label="Session name"
       maxlength="200"
       use:startRename

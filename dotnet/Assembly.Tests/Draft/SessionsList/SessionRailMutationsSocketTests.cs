@@ -234,6 +234,145 @@ public sealed class SessionRailMutationsSocketTests : IDisposable
         Assert.NotNull(hosts.Remote.Sessions.Get(second));
     }
 
+    [Fact]
+    public async Task Remote_moveToProject_survives_remote_push_reconnect_and_regroups_session_rail()
+    {
+        var remoteDirA = Directory.CreateDirectory(Path.Combine(_root, "remote-proj-a")).FullName;
+        var remoteDirB = Directory.CreateDirectory(Path.Combine(_root, "remote-proj-b")).FullName;
+        var checkouts = Directory.CreateDirectory(Path.Combine(_root, "remote-move-checkouts")).FullName;
+        var launcher = new FakeLauncher();
+        await using var hosts = new TwoHosts(windowCalls: true, forwardCommands: true, machineLauncher: launcher, checkouts: checkouts);
+        var projects = new ProjectStore(hosts.Mac.Fixture.Db, hosts.Mac.Fixture.Time);
+        var projectRoots = new ProjectRoots(projects);
+
+        hosts.Remote.SessionFeature = h =>
+        {
+            var machines = new MachineSet(new FakeMachine(null, h.Sessions));
+            var bridge = new SessionRailEngineBridge(h.Runtime, h.Cutover, h.Fixture.Db, h.Fixture.Time);
+            var mutations = new SessionRailMutations(h.Sessions, h.Fixture.Db, h.Fixture.Time,
+                railEngine: bridge, owningMachine: h.Runtime.Machine);
+            return new SessionsFeature(h.Sessions, machines,
+                new SessionRowSources(h.Fixture.Db, h.Sessions, machines),
+                owningMachine: h.Runtime.Machine, owningHome: checkouts,
+                remoteFolders: new Assembly.Infrastructure.Projects.LocalProjectFolders(new Assembly.Infrastructure.Git.GitCli()),
+                mutations: mutations);
+        };
+        ICallRegistry? macCalls = null;
+        hosts.Mac.SessionFeature = _ => new EmptyFeature();
+        hosts.Mac.AdditionalFeatures = calls => macCalls = calls;
+        await hosts.Start();
+        await hosts.StartMirror();
+        {
+            var macMachines = new MachineSet(new FakeMachine(null, hosts.Mac.Sessions));
+            var bridge = new SessionRailEngineBridge(hosts.Mac.Runtime, hosts.Mac.Cutover, hosts.Mac.Fixture.Db, hosts.Mac.Fixture.Time);
+            var remote = new RemoteSessionRail(hosts.Connections, hosts.Mac.Fixture.Db);
+            var mutations = new SessionRailMutations(hosts.Mac.Sessions, hosts.Mac.Fixture.Db, hosts.Mac.Fixture.Time,
+                projects: projectRoots, projectUse: projectRoots, railEngine: bridge, remote: remote,
+                recordFirstUse: (session, ct) => hosts.Connections.RecordFirstUseAsync(hosts.Mac.Fixture.Db, hosts.Mac.Sessions, session, ct),
+                owningMachine: hosts.Mac.Runtime.Machine);
+            new SessionsFeature(hosts.Mac.Sessions, macMachines,
+                new SessionRowSources(hosts.Mac.Fixture.Db, hosts.Mac.Sessions, macMachines, hosts.Connections),
+                projects: projectRoots, owningMachine: hosts.Mac.Runtime.Machine, owningHome: checkouts,
+                remoteCreate: (args, call) => hosts.Connections.CreateSessionAsync(hosts.Mac.Fixture.Db, projects, hosts.Mac.Runtime.Machine, args, call),
+                mutations: mutations).Register(macCalls!);
+        }
+
+        var projA = hosts.Mac.Fixture.Db.Writer.Write("test.projA", s => projects.AddOrRestore(s, "workbox-test", remoteDirA, "Remote Alpha", null).Project);
+        var projB = hosts.Mac.Fixture.Db.Writer.Write("test.projB", s => projects.AddOrRestore(s, "workbox-test", remoteDirB, "Remote Beta", null).Project);
+        var origin = hosts.Mac.Fixture.Db.QueryFirst(
+            "SELECT machine,generation,name FROM engine_mirror WHERE state='live' AND name='workbox-test'",
+            row => new ExpectedSource(row.Text(0), row.Long(1), row.Text(2)), default)!;
+
+        using var client = await Open(hosts.Mac.Address);
+        var created = Result(await Call(client, "create", JsonSerializer.Serialize(
+            new SessionsFeature.CreateArgs("claude", "remote-move-1", projA.Id, "workbox-test", ExpectedSource: origin),
+            SessionsJson.Default.CreateArgs)));
+        var sessionId = created.GetProperty("sessionId").GetString()!;
+        await hosts.Reached(hosts.Remote.Through);
+
+        // Before move, session is grouped under Remote Alpha.
+        var beforeRail = Result(await Call(client, "rail", JsonSerializer.Serialize(
+            new SessionsFeature.RailArgs(Locations: ["remote"], GroupBy: new(false, true)),
+            SessionsJson.Default.RailArgs)));
+        var beforeRow = beforeRail.GetProperty("sessions").EnumerateArray()
+            .Single(row => row.GetProperty("kind").GetString() == "session" && row.GetProperty("sessionId").GetString() == sessionId);
+        Assert.Equal(remoteDirA, beforeRow.GetProperty("repoUrl").GetString());
+
+        // Move remote session from projA -> projB: Remote pushes updated SessionItem; Desktop must NOT drop socket or throw SqliteException.
+        Result(await Call(client, "moveToProject", JsonSerializer.Serialize(
+            new { session = sessionId, projectId = projB.Id, expectedSource = origin }, Camel)));
+        await hosts.Reached(hosts.Remote.Through);
+
+        // A follow-up remote mutation proves RemoteMachine WebSocket stayed connected after receiving Remote's moved SessionItem push.
+        Result(await Call(client, "rename", JsonSerializer.Serialize(
+            new { session = sessionId, title = "Moved Remote Session", expectedSource = origin }, Camel)));
+
+        Assert.Equal(projB.Id, hosts.Remote.Fixture.Text("SELECT project_id FROM engine_session WHERE id=$id", new SqlArg("$id", sessionId)));
+        Assert.Equal(projB.Id, hosts.Remote.Sessions.Get(sessionId)!.ProjectId);
+        Assert.Equal(projB.Id, hosts.Mac.Sessions.Get(sessionId)!.ProjectId);
+        Assert.Equal(remoteDirB, hosts.Mac.Sessions.Get(sessionId)!.RepoUrl);
+        Assert.Equal(1, hosts.Mac.Fixture.Number("SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name='session_project_once'"));
+
+        var afterRail = Result(await Call(client, "rail", JsonSerializer.Serialize(
+            new SessionsFeature.RailArgs(Locations: ["remote"], GroupBy: new(false, true)),
+            SessionsJson.Default.RailArgs)));
+        var afterRow = afterRail.GetProperty("sessions").EnumerateArray()
+            .Single(row => row.GetProperty("kind").GetString() == "session" && row.GetProperty("sessionId").GetString() == sessionId);
+        Assert.Equal(remoteDirB, afterRow.GetProperty("repoUrl").GetString());
+        Assert.Equal("remote-proj-b", afterRow.GetProperty("group").GetString());
+
+        // Full disconnect + reconnect (even if Desktop's local session_info still held the old project_id)
+        // must re-apply Remote's moved SessionItem snapshot cleanly without throwing SqliteException or bricking RemoteMachine.
+        await hosts.DisconnectMirror();
+        hosts.Mac.Fixture.Db.Writer.Write("test.stale-old-project", scope =>
+        {
+            scope.Execute("DROP TRIGGER IF EXISTS session_project_once;");
+            scope.Execute("UPDATE session_info SET project_id=$old, repo_url=$repo WHERE session_id=$id",
+                new SqlArg("$old", projA.Id), new("$repo", remoteDirA), new("$id", sessionId));
+            scope.Execute("""
+                CREATE TRIGGER IF NOT EXISTS session_project_once
+                BEFORE UPDATE OF project_id ON session_info
+                WHEN OLD.project_id IS NOT NULL AND NEW.project_id IS NOT OLD.project_id
+                BEGIN SELECT RAISE(ABORT, 'a session''s project never changes'); END;
+                """);
+            return 0;
+        });
+        var reconciled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var mirrorLive = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void CheckReconciled() { if (hosts.Mac.Sessions.Get(sessionId)?.ProjectId == projB.Id) reconciled.TrySetResult(); }
+        var sub = hosts.Mac.Topics.Subscribe(SessionsFeature.Topic, null, _ => CheckReconciled(), (_, _) => CheckReconciled());
+        var mirrorSub = hosts.Mac.Topics.Subscribe("__engine_mirrored", null, _ => { }, (_, _) => mirrorLive.TrySetResult());
+        try
+        {
+            await hosts.Connections.ConnectionAsync("workbox-test", true, default);
+            await Task.WhenAll(
+                mirrorLive.Task.WaitAsync(TimeSpan.FromSeconds(10)),
+                reconciled.Task.WaitAsync(TimeSpan.FromSeconds(10)));
+            await hosts.Reached(hosts.Remote.Through);
+        }
+        finally
+        {
+            hosts.Mac.Topics.Unsubscribe(mirrorSub);
+            hosts.Mac.Topics.Unsubscribe(sub);
+        }
+        var reconnectedOrigin = hosts.Mac.Fixture.Db.QueryFirst(
+            "SELECT machine,generation,name FROM engine_mirror WHERE state='live' AND name='workbox-test'",
+            row => new ExpectedSource(row.Text(0), row.Long(1), row.Text(2)), default)!;
+        Assert.Equal(projB.Id, hosts.Mac.Sessions.Get(sessionId)!.ProjectId);
+        // Prove the reconnected RemoteMachine socket stayed healthy after applying the moved project_id.
+        Result(await Call(client, "rename", JsonSerializer.Serialize(
+            new { session = sessionId, title = "Reconnected Remote Session", expectedSource = reconnectedOrigin }, Camel)));
+
+        var afterReconnect = Result(await Call(client, "rail", JsonSerializer.Serialize(
+            new SessionsFeature.RailArgs(Locations: ["remote"], GroupBy: new(false, true)),
+            SessionsJson.Default.RailArgs)));
+        var reconnectRow = afterReconnect.GetProperty("sessions").EnumerateArray()
+            .Single(row => row.GetProperty("kind").GetString() == "session" && row.GetProperty("sessionId").GetString() == sessionId);
+        Assert.Equal(remoteDirB, reconnectRow.GetProperty("repoUrl").GetString());
+        Assert.Equal("remote-proj-b", reconnectRow.GetProperty("group").GetString());
+        Assert.Equal(1, hosts.Mac.Fixture.Number("SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name='session_project_once'"));
+    }
+
     private static long? OrchestratorAt(IAppDatabase db, string sessionId) =>
         db.QueryFirst("SELECT orchestrator_at FROM session_info WHERE session_id=$id",
             r => r.IsNull(0) ? (long?)null : r.Long(0), default, new SqlArg("$id", sessionId));

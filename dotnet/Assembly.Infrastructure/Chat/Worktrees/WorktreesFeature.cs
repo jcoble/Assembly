@@ -21,7 +21,8 @@ internal sealed class WorktreesFeature(
     SourceControlFeature? routes = null,
     IUtilityModel? utility = null,
     WorktreeAgentStarter? agentStarter = null,
-    TimeProvider? time = null) : IFeature
+    TimeProvider? time = null,
+    Func<string?>? readDefaultAgent = null) : IFeature
 {
     private const int MaxInspectFactsBytes = 32 * 1024;
 
@@ -97,12 +98,14 @@ internal sealed class WorktreesFeature(
             async (args, call) =>
             {
                 if (call.Peer is not OwnerPeer) throw new CallFailed("Forbidden.", "forbidden");
-                if (routes is not null && await routes.IsRemoteWorktreeTargetAsync(args.Session, args.ProjectId))
+                if (routes is not null && await routes.IsRemoteWorktreeTargetAsync(args.Session, args.ProjectId, call.Cancellation))
                 {
+                    var prepared = routes.PrepareRemoteStartAgentArgs(args, readDefaultAgent, call.Cancellation);
                     var forwarded = await routes.RouteWorktreeAsync("startAgentSession",
                         WorktreesJson.Default.StartAgentSessionArgs, WorktreesJson.Default.StartAgentSessionResult,
-                        args, args.Session, args.ProjectId, args.ProjectPath ?? args.Cwd, args.ExpectedSource, call, isWrite: true,
-                        _ => throw new InvalidOperationException("Remote startAgentSession must forward."));
+                        prepared, prepared.Session, prepared.ProjectId, prepared.ProjectPath ?? prepared.Cwd, prepared.ExpectedSource, call, isWrite: true,
+                        _ => throw new InvalidOperationException("Remote startAgentSession must forward."),
+                        preserveProjectId: true);
                     return _ => forwarded;
                 }
                 if (agentStarter is null)
@@ -111,9 +114,10 @@ internal sealed class WorktreesFeature(
                 Func<IWriteScope, StartAgentSessionResult>? apply = null;
                 if (routes is not null)
                 {
+                    var routeProjectId = routes.HasProjectRegistry ? args.ProjectId : null;
                     await routes.RouteWorktreeAsync("startAgentSession",
                         WorktreesJson.Default.StartAgentSessionArgs, WorktreesJson.Default.StartAgentSessionResult,
-                        args, args.Session, args.ProjectId, args.ProjectPath ?? args.Cwd, args.ExpectedSource, call, isWrite: true,
+                        args, args.Session, routeProjectId, args.ProjectPath ?? args.Cwd, args.ExpectedSource, call, isWrite: true,
                         _ =>
                         {
                             apply = agentStarter.PrepareStart(args, call);
@@ -162,7 +166,8 @@ internal sealed class WorktreesFeature(
         string? Session = null,
         string? ProjectId = null,
         string? Agent = null,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ExpectedSource? ExpectedSource = null);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ExpectedSource? ExpectedSource = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? FromMachine = null);
 
     internal sealed record WorktreeList(Worktree[] Worktrees);
     internal sealed record WorktreeActionResult(string Message, Worktree[] Worktrees);

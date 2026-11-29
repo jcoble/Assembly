@@ -20,7 +20,9 @@ internal sealed class WorktreeAgentStarter(
     IProjectRoots? projects,
     TimeProvider time,
     Func<string?>? readDefaultAgent = null,
-    Func<string, string?>? projectOfSession = null)
+    Func<string, string?>? projectOfSession = null,
+    Func<string, string?>? agentOfSession = null,
+    SessionCutover? cutover = null)
 {
     public Func<IWriteScope, WorktreesFeature.StartAgentSessionResult> PrepareStart(
         WorktreesFeature.StartAgentSessionArgs args, CallContext call)
@@ -43,21 +45,44 @@ internal sealed class WorktreeAgentStarter(
             throw new CallFailed("The worktree folder no longer exists on disk.");
         launcher.ValidateFolder(canonicalCwd);
 
-        var provider = SelectProvider(args.Agent);
+        var sessionAgent = !string.IsNullOrWhiteSpace(args.Session) ? agentOfSession?.Invoke(args.Session) : null;
+        var provider = SelectProvider(args.Agent, sessionAgent, allowRequestedFallback: !string.IsNullOrWhiteSpace(args.FromMachine));
         var sessionId = Guid.NewGuid().ToString();
         var clientId = Guid.NewGuid().ToString("N");
         var messageId = OwnerPromptIdentity.MessageId(sessionId, clientId);
         var promptCommandId = OwnerPromptIdentity.CommandId(engine.Machine, sessionId, clientId);
 
         string? resolvedProjectId = null;
+        string? resolvedRepoUrl = null;
+        Action<IWriteScope, CommandContext, StartSession>? projectStart = null;
         var candidateProjectId = !string.IsNullOrWhiteSpace(args.ProjectId)
-            ? args.ProjectId
+            ? args.ProjectId.Trim()
             : !string.IsNullOrWhiteSpace(args.Session) ? projectOfSession?.Invoke(args.Session) : null;
-        if (!string.IsNullOrWhiteSpace(candidateProjectId) && projects?.Find(candidateProjectId) is { Removed: false, Machine: "local" } localProject)
-            resolvedProjectId = localProject.Id;
+        if (!string.IsNullOrWhiteSpace(candidateProjectId))
+        {
+            if (projects is not null)
+            {
+                if (projects.Find(candidateProjectId) is { Removed: false, Machine: "local" } localProject)
+                {
+                    resolvedProjectId = localProject.Id;
+                    resolvedRepoUrl = localProject.RootPath;
+                }
+            }
+            else if (!string.IsNullOrWhiteSpace(args.FromMachine) && cutover is not null)
+            {
+                resolvedProjectId = candidateProjectId;
+                resolvedRepoUrl = !string.IsNullOrWhiteSpace(args.ProjectPath) && Path.IsPathFullyQualified(args.ProjectPath)
+                    ? Path.TrimEndingDirectorySeparator(Path.GetFullPath(args.ProjectPath))
+                    : null;
+                var fromMachine = args.FromMachine;
+                var remoteProjectId = resolvedProjectId;
+                projectStart = (scope, startContext, start) =>
+                    cutover.ProjectRemoteWorktreeStart(scope, startContext, start, fromMachine, remoteProjectId, canonicalCwd);
+            }
+        }
 
         var startCommand = new StartSession(provider, null, canonicalCwd, title, null, null, null,
-            ManagedCheckout: false, ProjectId: resolvedProjectId);
+            RepoUrl: resolvedRepoUrl, ManagedCheckout: false, ProjectId: resolvedProjectId);
         var preparedTitle = EngineCommands.PrepareSessionTitle(startCommand);
         var preparedPrompt = OwnerPromptFingerprint.Prepare(engine.Machine,
             new SendOwnerPrompt(sessionId, prompt, clientId, [], 0), call.Cancellation);
@@ -71,7 +96,7 @@ internal sealed class WorktreeAgentStarter(
             var origin = new CommandOrigin("desktop", null, "worktrees");
 
             var startContext = new CommandContext(Guid.NewGuid(), engine.Machine, actor, sessionId, 0, 0, now, origin);
-            var started = engine.Commands.ApplyPreparedSessionTitle(scope, startContext, preparedTitle);
+            var started = engine.Commands.ApplyPreparedSessionTitle(scope, startContext, preparedTitle, projectStart: projectStart);
             if (!started.Applied)
                 throw new CallFailed($"Could not start worktree session: {started.Error}.");
 
@@ -84,7 +109,7 @@ internal sealed class WorktreeAgentStarter(
         };
     }
 
-    private string SelectProvider(string? requested)
+    private string SelectProvider(string? requested, string? sessionAgent, bool allowRequestedFallback)
     {
         var configured = launcher.Agents.Where(agent => agent.Invalid() is null).ToArray();
         if (configured.Length == 0)
@@ -92,11 +117,16 @@ internal sealed class WorktreeAgentStarter(
         if (!string.IsNullOrWhiteSpace(requested))
         {
             var match = configured.FirstOrDefault(agent => string.Equals(agent.Id, requested.Trim(), StringComparison.Ordinal));
-            return match is not null ? match.Id : throw new CallBadArguments("The requested agent provider is not configured on this machine.");
+            if (match is not null) return match.Id;
+            if (!allowRequestedFallback)
+                throw new CallBadArguments("The requested agent provider is not configured on this machine.");
         }
+        if (!string.IsNullOrWhiteSpace(sessionAgent) &&
+            configured.FirstOrDefault(agent => string.Equals(agent.Id, sessionAgent.Trim(), StringComparison.Ordinal)) is { } fromSession)
+            return fromSession.Id;
         var preferred = readDefaultAgent?.Invoke();
         if (!string.IsNullOrWhiteSpace(preferred) &&
-            configured.FirstOrDefault(agent => string.Equals(agent.Id, preferred, StringComparison.Ordinal)) is { } chosen)
+            configured.FirstOrDefault(agent => string.Equals(agent.Id, preferred.Trim(), StringComparison.Ordinal)) is { } chosen)
             return chosen.Id;
         return configured[0].Id;
     }
