@@ -71,6 +71,16 @@ export async function checkProviderCli(
   return await socketClient.call<CliCheckResultDto>('updates', 'checkCli', args, options);
 }
 
+export async function checkLocalDesktopUpdate(
+  _options: { signal?: AbortSignal } = {}
+): Promise<never> {
+  return backendGap(
+    'updates',
+    'checkLocal',
+    'mac-command-bar/src/lib/shell/settings/SettingsUpdatesControls.svelte'
+  );
+}
+
 export async function runProviderCliUpdate(
   _provider: string,
   _machine?: string

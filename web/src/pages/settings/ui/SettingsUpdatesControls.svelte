@@ -20,12 +20,12 @@
     ProviderUpdateControl
   } from '@/features/provider-updates';
   import {
-    fetchInstalledTools,
+    checkLocalDesktopUpdate,
     isSocketAbort,
     restartUpdatedProviders,
     startMachineUpdates
   } from '@/shared/api';
-  import { createAbortScope } from '@/shared/lib';
+  import { createAbortScope, presentError } from '@/shared/lib';
   import { Button } from '@/shared/ui/button';
   import { WorkingSpinner } from '@/shared/ui/working-spinner';
 
@@ -77,20 +77,10 @@
     appUpdateUiState.checking = true;
     appUpdateUiState.note = 'Checking for updates…';
     try {
-      await fetchInstalledTools({ signal });
-      if (signal.aborted) return;
-      if (desktopUpdate?.state === 'behind' && desktopUpdate.wanted) {
-        appUpdateUiState.note = `Assembly ${desktopUpdate.wanted} is ready to install.`;
-      } else if (desktopUpdate?.current) {
-        appUpdateUiState.note = `Desktop ${desktopUpdate.current} is up to date.`;
-      } else {
-        appUpdateUiState.note = import.meta.env.DEV
-          ? 'Development build: this checkout supplies the desktop app.'
-          : 'Desktop update status refreshed.';
-      }
+      await checkLocalDesktopUpdate({ signal });
     } catch (error) {
       if (!signal.aborted && !isSocketAbort(error)) {
-        appUpdateUiState.note = error instanceof Error ? error.message : String(error);
+        appUpdateUiState.note = presentError(error).summary;
       }
     } finally {
       appUpdateUiState.checking = false;
@@ -112,7 +102,7 @@
       }
     } catch (error) {
       if (!signal.aborted && !isSocketAbort(error)) {
-        appUpdateUiState.note = error instanceof Error ? error.message : String(error);
+        appUpdateUiState.note = presentError(error).summary;
       }
     } finally {
       appUpdateUiState.installing = false;

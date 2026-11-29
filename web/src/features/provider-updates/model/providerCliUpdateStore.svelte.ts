@@ -13,22 +13,14 @@ import {
   socketConnectionStore
 } from '@/shared/api';
 import { presentError } from '@/shared/lib';
+import {
+  runProviderCliCheck,
+  type CliStatus,
+  type CliUpdateState,
+  type ProviderCliUpdateTransport
+} from './providerCliUpdateCoordinator';
 
-export type CliStatus = {
-  provider: string;
-  label: string;
-  version: string | null;
-  availableVersion: string | null;
-  comparison: string | null;
-  error: string | null;
-};
-
-export type CliUpdateState = {
-  checking: boolean;
-  updating: string | null;
-  statuses: CliStatus[];
-  message: string;
-};
+export type { CliStatus, CliUpdateState };
 
 function findMachine(machineName?: string): MachineSummary | null {
   if (machineName) {
@@ -41,91 +33,22 @@ function findMachine(machineName?: string): MachineSummary | null {
   );
 }
 
+const defaultTransport: ProviderCliUpdateTransport = {
+  findMachine,
+  localEngineMachine: () => socketConnectionStore.localEngineMachine,
+  agentsForCatalog: (catalogKey) => providerDirectoryStore.agentsByMachine[catalogKey] ?? [],
+  resolveLabel: (providerId) => providerDirectoryStore.displayNameFor(providerId),
+  fetchInstalledTools,
+  checkProviderCli,
+  formatError: (error) => presentError(error).summary
+};
+
 export async function checkProviderClis(
   state: CliUpdateState,
   owner: AbortSignal,
   machineName?: string
 ): Promise<void> {
-  if (owner.aborted || state.checking || state.updating) return;
-  state.checking = true;
-  state.message = '';
-  try {
-    const byProvider = new Map<string, CliStatus>();
-    const machine = findMachine(machineName);
-
-    for (const item of machine?.updates ?? []) {
-      if (item.kind !== 'cli') continue;
-      byProvider.set(item.name, {
-        provider: item.name,
-        label: providerDirectoryStore.displayNameFor(item.name),
-        version: item.current ?? null,
-        availableVersion: item.wanted ?? null,
-        comparison: item.state,
-        error: null
-      });
-    }
-
-    if (!machineName) {
-      const installed = await fetchInstalledTools({ signal: owner });
-      if (owner.aborted) return;
-      for (const cli of installed.clis ?? []) {
-        const existing = byProvider.get(cli.family);
-        byProvider.set(cli.family, {
-          provider: cli.family,
-          label: providerDirectoryStore.displayNameFor(cli.family),
-          version: cli.version ?? existing?.version ?? null,
-          availableVersion: existing?.availableVersion ?? null,
-          comparison: existing?.comparison ?? null,
-          error: existing?.error ?? null
-        });
-      }
-    }
-
-    // Enrich with `updates/checkCli` when full provider target metadata is available.
-    const machineId = machine?.engine ?? (!machineName ? socketConnectionStore.localEngineMachine : null);
-    const catalogKey = machineName || 'local';
-    const agents = providerDirectoryStore.agentsByMachine[catalogKey] ?? [];
-    if (machineId && agents.length > 0) {
-      for (const agent of agents) {
-        if (owner.aborted) return;
-        const targetId = agent.providerTargetId ?? agent.targetId;
-        const accountContext = agent.accountContext;
-        if (!targetId || targetId.length !== 64 || !accountContext) continue;
-        try {
-          const check = await checkProviderCli(
-            {
-              machineId,
-              providerId: agent.id,
-              accountContext,
-              configurationTargetId: targetId
-            },
-            { signal: owner }
-          );
-          if (owner.aborted) return;
-          byProvider.set(agent.id, {
-            provider: agent.id,
-            label: agent.name?.trim() || providerDirectoryStore.displayNameFor(agent.id),
-            version: check.installedVersion ?? null,
-            availableVersion: check.candidate?.version ?? null,
-            comparison: check.comparison ?? null,
-            error: check.reason && check.comparison === 'unverified' ? check.reason : null
-          });
-        } catch {
-          // Adapters without an independent CLI (unsupported_provider) are skipped cleanly.
-        }
-      }
-    }
-
-    if (!owner.aborted) {
-      state.statuses = [...byProvider.values()].sort((a, b) => a.provider.localeCompare(b.provider));
-    }
-  } catch (error) {
-    if (!owner.aborted) {
-      state.message = presentError(error).summary;
-    }
-  } finally {
-    state.checking = false;
-  }
+  await runProviderCliCheck(state, owner, defaultTransport, machineName);
 }
 
 export async function updateProviderCli(
