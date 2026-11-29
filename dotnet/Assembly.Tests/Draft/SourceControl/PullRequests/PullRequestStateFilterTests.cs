@@ -30,15 +30,13 @@ public sealed class PullRequestStateFilterTests
         using var repo = new GitHistoryTestRepository();
         await repo.InitializeAsync();
         string? observedQuery = null;
-        var gh = new FakeGh((args, input) =>
+        var github = new FakeGitHub(body =>
         {
-            Assert.Equal(["api", "graphql", "--input", "-"], args);
-            using var doc = JsonDocument.Parse(input!);
-            observedQuery = doc.RootElement.GetProperty("variables").GetProperty("query").GetString();
+            observedQuery = body.GetProperty("variables").GetProperty("query").GetString();
             return """{"data":{"search":{"issueCount":1,"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"number":42,"title":"Ship filter","url":"https://github.com/owner/repo/pull/42","isDraft":false,"updatedAt":"2026-11-29T10:00:00Z","state":"__STATE__","headRefName":"feat/filters","baseRefName":"main","repository":{"nameWithOwner":"owner/repo"},"author":{"login":"jesse"}}]}}}""".Replace("__STATE__", returnedState);
         });
 
-        var page = await new PullRequestReader(repo.Git, gh, repo.Root, new GitTextPatch(repo.Git))
+        var page = await new PullRequestReader(repo.Git, github, new GitTextPatch(repo.Git))
             .ListAsync(["owner/repo"], state, "sort:updated-desc", null, default);
 
         Assert.Equal(expectedQuery, observedQuery);
@@ -58,14 +56,13 @@ public sealed class PullRequestStateFilterTests
         using var repo = new GitHistoryTestRepository();
         await repo.InitializeAsync();
         string? observedQuery = null;
-        var gh = new FakeGh((_, input) =>
+        var github = new FakeGitHub(body =>
         {
-            using var doc = JsonDocument.Parse(input!);
-            observedQuery = doc.RootElement.GetProperty("variables").GetProperty("query").GetString();
+            observedQuery = body.GetProperty("variables").GetProperty("query").GetString();
             return """{"data":{"search":{"issueCount":0,"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}""";
         });
 
-        var page = await new PullRequestReader(repo.Git, gh, repo.Root, new GitTextPatch(repo.Git))
+        var page = await new PullRequestReader(repo.Git, github, new GitTextPatch(repo.Git))
             .ListAsync(["owner/one", "owner/two"], "all", null, null, default);
 
         Assert.Equal("is:pr (repo:owner/one OR repo:owner/two)", observedQuery);
@@ -83,8 +80,8 @@ public sealed class PullRequestStateFilterTests
         using var repo = new GitHistoryTestRepository();
         await repo.InitializeAsync();
         var calls = 0;
-        var gh = new FakeGh((_, _) => { calls++; return "{}"; });
-        var reader = new PullRequestReader(repo.Git, gh, repo.Root, new GitTextPatch(repo.Git));
+        var github = new FakeGitHub(_ => { calls++; return "{}"; });
+        var reader = new PullRequestReader(repo.Git, github, new GitTextPatch(repo.Git));
 
         await Assert.ThrowsAsync<CallBadArguments>(() => reader.ListAsync(["owner/repo"], invalidState, null, null, default));
         await Assert.ThrowsAsync<CallBadArguments>(() => reader.ListAsync([], invalidState, null, null, default));
@@ -97,8 +94,8 @@ public sealed class PullRequestStateFilterTests
         using var repo = new GitHistoryTestRepository();
         await repo.InitializeAsync();
         var calls = 0;
-        var gh = new FakeGh((_, _) => { calls++; return "{}"; });
-        var reader = new PullRequestReader(repo.Git, gh, repo.Root, new GitTextPatch(repo.Git));
+        var github = new FakeGitHub(_ => { calls++; return "{}"; });
+        var reader = new PullRequestReader(repo.Git, github, new GitTextPatch(repo.Git));
 
         await Assert.ThrowsAsync<CallBadArguments>(() => reader.ListAsync(["owner/repo"], "merged", "line1\nline2", null, default));
         await Assert.ThrowsAsync<CallBadArguments>(() => reader.ListAsync(["owner/repo"], "closed", "bad\0query", null, default));
@@ -122,28 +119,27 @@ public sealed class PullRequestStateFilterTests
         await repo.InitializeAsync();
         await repo.Run("remote", "add", "origin", "https://github.com/owner/repo");
 
-        var remoteQueries = new List<string>();
-        var localCalls = 0;
-        var remoteGh = new FakeGh((_, input) =>
+        var desktopQueries = new List<string>();
+        var remoteCalls = 0;
+        var remoteGitHub = new FakeGitHub(_ => { remoteCalls++; return "{}"; });
+        var desktopGitHub = new FakeGitHub(body =>
         {
-            using var doc = JsonDocument.Parse(input!);
-            var q = doc.RootElement.GetProperty("variables").GetProperty("query").GetString()!;
-            remoteQueries.Add(q);
+            var q = body.GetProperty("variables").GetProperty("query").GetString()!;
+            desktopQueries.Add(q);
             return """{"data":{"search":{"issueCount":1,"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"number":99,"title":"Remote PR","url":"https://github.com/owner/repo/pull/99","isDraft":false,"updatedAt":"2026-11-29T12:00:00Z","state":"MERGED","headRefName":"remote-branch","baseRefName":"main","repository":{"nameWithOwner":"owner/repo"},"author":{"login":"jesse"}}]}}}""";
         });
-        var desktopGh = new FakeGh((_, _) => { localCalls++; return "{}"; });
 
         ICallRegistry? desktopCalls = null;
         hosts.Mac.AdditionalFeatures = calls => desktopCalls = calls;
         hosts.Remote.AdditionalFeatures = calls =>
         {
-            var reader = new PullRequestReader(repo.Git, remoteGh, repo.Root, new GitTextPatch(repo.Git));
+            var reader = new PullRequestReader(repo.Git, remoteGitHub, new GitTextPatch(repo.Git));
             var sources = new SessionRowSources(hosts.Remote.Fixture.Db, hosts.Remote.Sessions,
                 new MachineSet(new FakeMachine(null, hosts.Remote.Sessions)));
             var roots = new ProjectRoots(new ProjectStore(hosts.Remote.Fixture.Db, TimeProvider.System));
             var gitRoutes = new SourceControlFeature(hosts.Remote.Sessions, hosts.Remote.Fixture.Db, remoteOperations, null, null, repo.Git, roots);
             new PullRequestsFeature(hosts.Remote.Sessions, reader, gitRoutes,
-                new(hosts.Remote.Fixture.Db, roots, sources, hosts.Remote.Fixture.Machine, reader, null, null)).Register(calls);
+                new(hosts.Remote.Fixture.Db, roots, sources, hosts.Remote.Fixture.Machine, reader, null, null), repo.Git).Register(calls);
         };
 
         await hosts.Start();
@@ -155,14 +151,14 @@ public sealed class PullRequestStateFilterTests
         var remoteSession = hosts.Remote.Sessions.Create("claude", "", workingFolder: repo.Root);
         hosts.Mac.Sessions.Add(remoteSession.SessionId, "claude", "", "workbox-test", workingFolder: "/untrusted-desktop-copy");
 
-        var readerLocal = new PullRequestReader(repo.Git, desktopGh, repo.Root, new GitTextPatch(repo.Git));
+        var readerLocal = new PullRequestReader(repo.Git, desktopGitHub, new GitTextPatch(repo.Git));
         var sourcesLocal = new SessionRowSources(hosts.Mac.Fixture.Db, hosts.Mac.Sessions,
             new MachineSet(new FakeMachine(null, hosts.Mac.Sessions)), hosts.Connections);
         var localRoots = new ProjectRoots(projectStore);
         var localRoutes = new SourceControlFeature(hosts.Mac.Sessions, hosts.Mac.Fixture.Db, localOperations, hosts.Mac.Forwarder, hosts.Connections, repo.Git, localRoots);
         var projectReads = new ProjectPullRequestReads(hosts.Mac.Fixture.Db, localRoots, sourcesLocal,
             hosts.Mac.Fixture.Machine, readerLocal, hosts.Mac.Forwarder, hosts.Connections);
-        new PullRequestsFeature(hosts.Mac.Sessions, readerLocal, localRoutes, projectReads).Register(desktopCalls!);
+        new PullRequestsFeature(hosts.Mac.Sessions, readerLocal, localRoutes, projectReads, repo.Git).Register(desktopCalls!);
 
         var source = hosts.Mac.Fixture.Db.QueryFirst(
             "SELECT machine,generation,name FROM engine_mirror WHERE state='live' AND name='workbox-test'",
@@ -170,31 +166,31 @@ public sealed class PullRequestStateFilterTests
 
         using var socket = await ApiTests.OpenOwnerSocketAsync(hosts.Mac.Address, "isolated-token");
 
-        // Remote session forwards merged, closed, and all to remote host with valid ExpectedSource.
+        // Remote session resolves origin on remote host and queries GitHub via Desktop's OAuth client.
         foreach (var (state, expectedFragment) in new[] { ("merged", "is:merged"), ("closed", "is:closed is:unmerged"), ("all", "is:pr repo:owner/repo sort:updated-desc") })
         {
             var args = new PullRequestsFeature.ListArgs(remoteSession.SessionId, null, state, "sort:updated-desc", null, source);
             var reply = ApiTests.Result(await ApiTests.SocketRequestAsync(socket, 1, "git", "prs",
                 JsonSerializer.Serialize(args, PullRequestCallsJson.Default.ListArgs)));
             Assert.Equal(99, reply.GetProperty("items")[0].GetProperty("number").GetInt32());
-            Assert.Contains(expectedFragment, remoteQueries[^1]);
+            Assert.Contains(expectedFragment, desktopQueries[^1]);
         }
 
-        // Stale ExpectedSource on remote session is refused without touching remote gh.
-        var countBeforeStale = remoteQueries.Count;
+        // Stale ExpectedSource on remote session is refused without touching GitHub.
+        var countBeforeStale = desktopQueries.Count;
         var stale = await ApiTests.SocketRequestAsync(socket, 2, "git", "prs",
             JsonSerializer.Serialize(new PullRequestsFeature.ListArgs(remoteSession.SessionId, null, "merged", null, null, source with { Generation = source.Generation + 1 }),
                 PullRequestCallsJson.Default.ListArgs));
         Assert.Equal("source_changed", stale.GetProperty("code").GetString());
-        Assert.Equal(countBeforeStale, remoteQueries.Count);
+        Assert.Equal(countBeforeStale, desktopQueries.Count);
 
-        // Remote FolderView forwards git/prs cleanly to remote host.
+        // Remote FolderView resolves origin on remote host and executes GitHub query on Desktop.
         var viewId = FolderView.Id(project.Id, repo.Root);
         var viewReply = ApiTests.Result(await ApiTests.SocketRequestAsync(socket, 3, "git", "prs",
             JsonSerializer.Serialize(new PullRequestsFeature.ListArgs(viewId, null, "closed", null, null, null),
                 PullRequestCallsJson.Default.ListArgs)));
         Assert.Equal(99, viewReply.GetProperty("items")[0].GetProperty("number").GetInt32());
-        Assert.Contains("is:closed is:unmerged", remoteQueries[^1]);
+        Assert.Contains("is:closed is:unmerged", desktopQueries[^1]);
 
         // Passing both session and repositories is refused.
         var both = await ApiTests.SocketRequestAsync(socket, 4, "git", "prs",
@@ -208,15 +204,20 @@ public sealed class PullRequestStateFilterTests
                 PullRequestCallsJson.Default.ListArgs));
         Assert.Equal("bad_args", invalid.GetProperty("code").GetString());
 
-        Assert.Equal(0, localCalls);
+        Assert.Equal(0, remoteCalls);
     }
 
-    private sealed class FakeGh(Func<IReadOnlyList<string>, string?, string> answer) : IGh
+    private sealed class FakeGitHub(Func<JsonElement, string> answer) : IGitHubApi
     {
-        public Task<GhRun> RunAsync(string folder, IReadOnlyList<string> args, string? input, TimeSpan limit, CancellationToken ct)
+        public void RequireSignedIn() { }
+        public Task<JsonElement> PostGraphQlAsync(JsonElement body, CancellationToken ct)
         {
             ct.ThrowIfCancellationRequested();
-            return Task.FromResult(new GhRun(0, answer(args, input), ""));
+            using var doc = JsonDocument.Parse(answer(body));
+            return Task.FromResult(doc.RootElement.Clone());
         }
+        public Task<JsonElement> GetJsonAsync(string path, CancellationToken ct) => throw new NotSupportedException();
+        public Task<ReadOnlyMemory<byte>> ReadRawAsync(string path, CancellationToken ct) => throw new NotSupportedException();
+        public Task<JsonElement> SendWriteAsync(HttpMethod method, string path, JsonElement body, CancellationToken ct) => throw new NotSupportedException();
     }
 }

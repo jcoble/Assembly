@@ -21,6 +21,13 @@ internal sealed class GitProjectOperations(GitOperations operations, ProjectFold
             async (args, call) =>
             {
                 if (args.ProjectId is not null) return await projectPr.HostAsync(args, call);
+                if (args.Session is not null && routes.IsRemoteTarget(args.Session))
+                {
+                    AdmitRemotePr(args.Action, args.Machine, call);
+                    using var scope = await routes.CaptureRemoteSessionAsync(args.Session, args.ExpectedSource, call, call.Cancellation);
+                    call.SourceGuard = scope.Retain();
+                    return new GitOperationHost(operations.InstanceId, operations.Machine);
+                }
                 Admit(args.Action, args.Session, args.Machine, call);
                 return new GitOperationHost(operations.InstanceId, operations.Machine);
             });
@@ -28,6 +35,12 @@ internal sealed class GitProjectOperations(GitOperations operations, ProjectFold
             async (args, call) =>
             {
                 if (args.ProjectId is not null) return await projectPr.StatusAsync(args, call);
+                if (args.Session is not null && routes.IsRemoteTarget(args.Session))
+                {
+                    AdmitRemotePr(args.Action, args.Machine, call, args.OperationId);
+                    operations.RequireScope(args);
+                    return operations.Status(args.OperationId);
+                }
                 Admit(args.Action, args.Session, args.Machine, call); operations.RequireScope(args);
                 return operations.Status(args.OperationId);
             });
@@ -38,6 +51,14 @@ internal sealed class GitProjectOperations(GitOperations operations, ProjectFold
                 {
                     var projectAccepted = await projectPr.StartAsync(args, call);
                     return _ => projectAccepted;
+                }
+                if (args.Session is not null && routes.IsRemoteTarget(args.Session))
+                {
+                    AdmitRemotePr(args.Action, args.Machine, call);
+                    using var scope = await routes.CaptureRemoteSessionAsync(args.Session, args.ExpectedSource, call, call.Cancellation);
+                    call.SourceGuard = scope.Retain();
+                    var remoteAccepted = operations.Start(args, sessionOperations.PrepareRemote(args, routes, scope), scope.Retain());
+                    return _ => remoteAccepted;
                 }
                 Admit(args.Action, args.Session, args.Machine, call);
                 GitOperationStatus accepted;
@@ -60,6 +81,13 @@ internal sealed class GitProjectOperations(GitOperations operations, ProjectFold
             async (args, call) =>
             {
                 if (args.ProjectId is not null) { var result = await projectPr.StopAsync(args, call, false); return _ => result; }
+                if (args.Session is not null && routes.IsRemoteTarget(args.Session))
+                {
+                    AdmitRemotePr(args.Action, args.Machine, call, args.OperationId);
+                    operations.RequireScope(args);
+                    operations.Cancel(args.OperationId);
+                    return _ => Empty;
+                }
                 Admit(args.Action, args.Session, args.Machine, call); operations.RequireScope(args);
                 if (args.Action is "createProject" or "prepareProjectFolder")
                     await operations.CancelProjectAsync(args.OperationId, call.Cancellation);
@@ -70,6 +98,13 @@ internal sealed class GitProjectOperations(GitOperations operations, ProjectFold
             async (args, call) =>
             {
                 if (args.ProjectId is not null) { var result = await projectPr.StopAsync(args, call, true); return _ => result; }
+                if (args.Session is not null && routes.IsRemoteTarget(args.Session))
+                {
+                    AdmitRemotePr(args.Action, args.Machine, call, args.OperationId);
+                    operations.RequireScope(args);
+                    operations.Release(args.OperationId);
+                    return _ => Empty;
+                }
                 Admit(args.Action, args.Session, args.Machine, call); operations.RequireScope(args);
                 operations.Release(args.OperationId);
                 return _ => Empty;
@@ -97,5 +132,13 @@ internal sealed class GitProjectOperations(GitOperations operations, ProjectFold
         }
         if (!GitSessionOperations.Supports(action) || string.IsNullOrWhiteSpace(session)) throw new CallFailed("forbidden");
         sessionOperations.RequireSession(session);
+    }
+
+    private void AdmitRemotePr(string? action, string? machine, CallContext call, Guid? operationId = null)
+    {
+        if (call.Peer is not OwnerPeer || machine is not null) throw new CallFailed("forbidden");
+        if (GitSessionOperations.IsHostedPrAction(action)) return;
+        if (operationId is { } id && operations.Has(id)) return;
+        throw new CallFailed("forbidden");
     }
 }

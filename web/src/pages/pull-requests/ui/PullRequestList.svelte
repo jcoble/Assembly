@@ -3,15 +3,15 @@
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import ExternalLink from '@lucide/svelte/icons/external-link';
   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
-  import { onDestroy } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import { resolveExpectedSourceForTarget } from '@/entities/git-repository';
+  import { GitHubSignInCard, githubAuthStore } from '@/features/github-auth';
   import { fetchPullRequests, isSocketAbort } from '@/shared/api';
   import { cn, createAbortScope } from '@/shared/lib';
   import { workbenchTargetSessionField, type WorkbenchTarget } from '@/shared/routing';
   import { IconButton } from '@/shared/ui/icon-button';
   import { WorkingSpinner } from '@/shared/ui/working-spinner';
   import {
-    NO_GH_HINT,
     beginPullRequestListLoad,
     checkTone,
     createPullRequestListModel,
@@ -34,6 +34,21 @@
   const summary = $derived(describePullRequestListSummary(model));
 
   onDestroy(() => reads.dispose());
+
+  $effect(() => {
+    if (!open) return;
+    return untrack(() => githubAuthStore.acquire());
+  });
+
+  $effect(() => {
+    if (!open) return;
+    const isConnected = githubAuthStore.connected;
+    untrack(() => {
+      if (isConnected && model.state === 'not-signed-in') {
+        void load();
+      }
+    });
+  });
 
   async function load(): Promise<void> {
     if (!target) return;
@@ -117,11 +132,13 @@
 
   {#if open}
     <div class="px-2 pb-2">
-      {#if summary}
+      {#if model.state === 'not-signed-in'}
+        <GitHubSignInCard compact />
+      {:else if summary}
         <p
           class={cn(
             'text-[12px] leading-[16px]',
-            model.state === 'failed' || model.state === 'no-gh'
+            model.state === 'failed'
               ? 'text-[var(--color-bad)]'
               : 'text-[var(--color-text-3)]'
           )}
@@ -129,9 +146,6 @@
         >
           {summary}
         </p>
-      {/if}
-      {#if model.state === 'no-gh'}
-        <p class="mt-0.5 text-[12px] leading-[16px] text-[var(--color-text-2)]">{NO_GH_HINT}</p>
       {/if}
 
       {#each model.pullRequests as pullRequest (pullRequest.number)}

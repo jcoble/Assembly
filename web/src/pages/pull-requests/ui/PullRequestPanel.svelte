@@ -11,6 +11,7 @@
     resolveExpectedSourceForTarget,
     type GitWorkingStatus
   } from '@/entities/git-repository';
+  import { GitHubSignInCard, isGitHubNotSignedInError } from '@/features/github-auth';
   import {
     fetchGitBranches,
     fetchGitStatus,
@@ -459,13 +460,17 @@
     {/if}
 
     {#if model.error}
-      <p
-        class="mt-2 rounded-[7px] bg-[var(--color-bad-bg)] px-2.5 py-2 text-[12px] leading-[16px] text-[var(--color-bad)]"
-        role="alert"
-        data-testid="pr-error"
-      >
-        {model.error}
-      </p>
+      {#if isGitHubNotSignedInError(model.error)}
+        <GitHubSignInCard compact />
+      {:else}
+        <p
+          class="mt-2 rounded-[7px] bg-[var(--color-bad-bg)] px-2.5 py-2 text-[12px] leading-[16px] text-[var(--color-bad)]"
+          role="alert"
+          data-testid="pr-error"
+        >
+          {model.error}
+        </p>
+      {/if}
     {/if}
   </div>
 </section>

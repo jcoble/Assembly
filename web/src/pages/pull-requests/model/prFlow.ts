@@ -125,7 +125,3 @@ export function canCreatePullRequest(model: PullRequestFlowModel, canWrite: bool
     model.title.trim() !== ''
   );
 }
-
-export function noGhMessage(): string {
-  return 'GitHub CLI (`gh`) is not installed or not on PATH';
-}

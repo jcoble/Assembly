@@ -1,3 +1,5 @@
+import { isGitHubNotSignedInError } from '@/features/github-auth';
+
 export interface PullRequestListRow {
   number: number;
   title: string;
@@ -8,17 +10,13 @@ export interface PullRequestListRow {
   checkSummary: string;
 }
 
-export type PullRequestListState = 'idle' | 'loading' | 'ready' | 'failed' | 'no-gh';
+export type PullRequestListState = 'idle' | 'loading' | 'ready' | 'failed' | 'not-signed-in';
 
 export interface PullRequestListModel {
   state: PullRequestListState;
   pullRequests: PullRequestListRow[];
   error: string;
 }
-
-export const NO_GH_MESSAGE = 'GitHub CLI (`gh`) is not installed or not on PATH';
-export const NO_GH_HINT =
-  'Install it with `brew install gh`, then sign in with `gh auth login`.';
 
 export function createPullRequestListModel(): PullRequestListModel {
   return { state: 'idle', pullRequests: [], error: '' };
@@ -35,20 +33,12 @@ export function finishPullRequestListLoad(
   return { ...model, state: 'ready', pullRequests, error: '' };
 }
 
-export function isMissingGhError(error: unknown): boolean {
-  const message = (error instanceof Error ? error.message : String(error ?? '')).toLowerCase();
-  return (
-    message.includes('gh') &&
-    (message.includes('not installed') || message.includes('not on path'))
-  );
-}
-
 export function failPullRequestList(
   model: PullRequestListModel,
   error: unknown
 ): PullRequestListModel {
-  if (isMissingGhError(error)) {
-    return { ...model, state: 'no-gh', pullRequests: [], error: NO_GH_MESSAGE };
+  if (isGitHubNotSignedInError(error)) {
+    return { ...model, state: 'not-signed-in', pullRequests: [], error: '' };
   }
   const message = error instanceof Error ? error.message : String(error ?? '');
   return {
@@ -83,7 +73,7 @@ export function checkTone(
 
 export function describePullRequestListSummary(model: PullRequestListModel): string {
   if (model.state === 'loading') return 'Reading open pull requests…';
-  if (model.state === 'no-gh') return NO_GH_MESSAGE;
+  if (model.state === 'not-signed-in') return '';
   if (model.state === 'failed') return model.error;
   if (model.state === 'idle') return '';
   const count = model.pullRequests.length;

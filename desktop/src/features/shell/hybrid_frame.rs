@@ -13,9 +13,10 @@ use futures_channel::mpsc::unbounded;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::core::intents::open_url::OpenUrl;
 use crate::core::intents::session_open::SessionOpenResult;
 use crate::core::native_views::native_view_id::NativeViewId;
-use crate::core::native_views::passthrough_surface::HybridIpcMessage;
+use crate::core::native_views::passthrough_surface::{HybridIpcMessage, is_allowed_external_url};
 use crate::core::native_views::shared_webview::SharedWebView;
 use crate::core::native_views::views::NativeViews;
 use crate::core::state::selected_session::SelectedSession;
@@ -141,6 +142,12 @@ impl HybridFrame {
                     }
                     HybridIpcMessage::FocusWeb => {
                         SharedWebView::focus_webview(cx);
+                    }
+                    HybridIpcMessage::OpenExternalUrl { url } => {
+                        // Only allow plain http/https URLs from the web layer before invoking GPUI's OpenUrl action.
+                        if is_allowed_external_url(&url) {
+                            cx.dispatch_action(&OpenUrl { url });
+                        }
                     }
                 });
                 if updated.is_err() {

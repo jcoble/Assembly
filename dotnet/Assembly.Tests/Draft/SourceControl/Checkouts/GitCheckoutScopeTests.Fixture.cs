@@ -92,9 +92,9 @@ public sealed partial class GitCheckoutScopeTests
         /// <summary>A prepared fetch, waiting for its turn on the folder's lease.</summary>
         internal Func<CancellationToken, Task<JsonElement>> Operation(string session, string root)
         {
-            var gh = new GhCli();
-            var reader = new PullRequestReader(Git, gh, Home, new GitTextPatch(Git));
-            var prepared = new GitSessionOperations(Hosts.Mac.Sessions, Git, new PullRequestWriter(Git, gh, reader), LocalWrites, _localOperations,
+            var github = Assembly.Application.Common.GitHub.UnavailableGitHubApi.Instance;
+            var reader = new PullRequestReader(Git, github, new GitTextPatch(Git));
+            var prepared = new GitSessionOperations(Hosts.Mac.Sessions, Git, new PullRequestWriter(Git, github, reader), LocalWrites, _localOperations,
                 new(Git, new UnavailableUtility()), reader, Hosts.Mac.Fixture.Db);
             return prepared.Prepare(new GitOperationStart("instance", Guid.NewGuid(), session, "fetch", default, ExpectedCheckoutRoot: root));
         }

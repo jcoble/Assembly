@@ -29,6 +29,11 @@ pub enum ExternalRoute {
         state: String,
         claim_code: String,
     },
+    /// Return link from the GitHub OAuth sign-in broker (`assembly://github-oauth`).
+    GitHubOAuth {
+        state: String,
+        claim_code: String,
+    },
     Task {
         page_id: String,
     },
@@ -52,6 +57,7 @@ impl fmt::Debug for ExternalRoute {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotionOAuth { .. } => formatter.write_str("NotionOAuth"),
+            Self::GitHubOAuth { .. } => formatter.write_str("GitHubOAuth"),
             Self::Task { page_id } => write!(formatter, "Task({page_id})"),
             Self::Session { id, machine } => write!(formatter, "Session({id}, {machine:?})"),
             Self::Open { url } => write!(formatter, "Open({url})"),
@@ -92,7 +98,18 @@ pub fn parse_external(address: &str) -> ExternalRoute {
         return ExternalRoute::Unsupported;
     }
     match url.host_str() {
-        Some("notion-oauth") if url.path().is_empty() || url.path() == "/" => oauth_route(&url),
+        Some("notion-oauth") if url.path().is_empty() || url.path() == "/" => {
+            oauth_route(&url, |state, claim_code| ExternalRoute::NotionOAuth {
+                state,
+                claim_code,
+            })
+        }
+        Some("github-oauth") if url.path().is_empty() || url.path() == "/" => {
+            oauth_route(&url, |state, claim_code| ExternalRoute::GitHubOAuth {
+                state,
+                claim_code,
+            })
+        }
         Some("task") => url
             .path()
             .strip_prefix('/')
@@ -256,8 +273,11 @@ fn decoded(text: &str) -> Option<String> {
         .map(|value| value.into_owned())
 }
 
-/// Exactly one state and one code, each present and non-empty.
-fn oauth_route(url: &url::Url) -> ExternalRoute {
+/// Exactly one state and one code, each present and non-empty. Shared by Notion and GitHub sign-in callbacks.
+fn oauth_route(
+    url: &url::Url,
+    build: impl FnOnce(String, String) -> ExternalRoute,
+) -> ExternalRoute {
     let (mut state, mut code) = (None, None);
     for (key, value) in url.query_pairs() {
         let slot = match key.as_ref() {
@@ -271,7 +291,7 @@ fn oauth_route(url: &url::Url) -> ExternalRoute {
         *slot = Some(value.into_owned());
     }
     match (state, code) {
-        (Some(state), Some(claim_code)) => ExternalRoute::NotionOAuth { state, claim_code },
+        (Some(state), Some(claim_code)) => build(state, claim_code),
         _ => ExternalRoute::Unsupported,
     }
 }

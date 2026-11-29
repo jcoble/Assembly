@@ -6,6 +6,7 @@
     resolveExpectedSourceForTarget
   } from '@/entities/git-repository';
   import { projectDirectoryStore } from '@/entities/project';
+  import { githubAuthStore, isGitHubNotSignedInError } from '@/features/github-auth';
   import {
     engineStreamStore,
     fetchPullRequests,
@@ -52,6 +53,7 @@
   let loading = $state(false);
   let loaded = $state(false);
   let error = $state<string | null>(null);
+  let needsGitHubSignIn = $state(false);
   let generation = 0;
 
   const listScope = createAbortScope();
@@ -123,6 +125,7 @@
     const signal = listScope.next();
     loading = true;
     error = null;
+    needsGitHubSignIn = false;
     let routeMachine = target?.machine ?? null;
     try {
       if (reset) searchedText = searchInput.trim();
@@ -189,7 +192,12 @@
     } catch (reason) {
       invalidateExpectedSourceIfStale(reason, routeMachine);
       if (current !== generation || signal.aborted || isSocketAbort(reason)) return;
-      error = reason instanceof Error ? reason.message : String(reason);
+      if (isGitHubNotSignedInError(reason)) {
+        needsGitHubSignIn = true;
+        error = null;
+      } else {
+        error = reason instanceof Error ? reason.message : String(reason);
+      }
       if (reset) {
         items = [];
         cursor = null;
@@ -207,6 +215,29 @@
   function onSearchInput(): void {
     if (searchInput.trim() === '' && searchedText !== '') void load(true);
   }
+
+  $effect(() => {
+    if (!showing) return;
+    return untrack(() => githubAuthStore.acquire());
+  });
+
+  $effect(() => {
+    if (!showing) return;
+    const isConnected = githubAuthStore.connected;
+    const authState = githubAuthStore.settings?.state ?? null;
+    untrack(() => {
+      if (isConnected && needsGitHubSignIn) {
+        needsGitHubSignIn = false;
+        void load(true);
+      } else if (!isConnected && loaded && (authState === 'unconfigured' || authState === 'unauthorized')) {
+        needsGitHubSignIn = true;
+        items = [];
+        cursor = null;
+        totalCount = 0;
+        error = null;
+      }
+    });
+  });
 
   $effect(() => {
     const machine = socketConnectionStore.localEngineMachine;
@@ -234,7 +265,7 @@
       } else if (projectFilter && !projectOptions.some((option) => option.id === projectFilter)) {
         projectFilter = defaultProjectFilterFor(target);
       }
-      if (nextKey === lastLoadKey && (loaded || loading || error)) return;
+      if (nextKey === lastLoadKey && (loaded || loading || error || needsGitHubSignIn)) return;
       lastLoadKey = nextKey;
       void load(true);
     });
@@ -267,6 +298,7 @@
       {loading}
       {loaded}
       {error}
+      {needsGitHubSignIn}
       bind:searchInput
       {stateFilter}
       {scope}

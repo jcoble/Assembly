@@ -101,6 +101,14 @@ export const SETTINGS_ROWS: SettingsRowMeta[] = [
     keywords: 'ssh workbox server remote reconnect'
   },
   {
+    id: 'github-account',
+    section: 'connections',
+    card: 'GitHub',
+    title: 'GitHub account',
+    description: 'Sign in with GitHub for pull requests across local and remote workspaces.',
+    keywords: 'github oauth pull requests pr sign in account token keychain'
+  },
+  {
     id: 'theme',
     section: 'appearance',
     card: 'Colors',
