@@ -66,8 +66,16 @@
   let adding = $state(false);
   let draft = $state('');
   let imageInput = $state<HTMLInputElement | null>(null);
+  let statusSelectOpen = $state(false);
+  let prioritySelectOpen = $state(false);
+  const anySelectOpen = $derived(statusSelectOpen || prioritySelectOpen);
   const scope = createAbortScope();
   let disposed = false;
+
+  function closeSelects(): void {
+    statusSelectOpen = false;
+    prioritySelectOpen = false;
+  }
 
   async function load(): Promise<void> {
     const signal = scope.next();
@@ -377,7 +385,13 @@
 
 {#snippet propertyValue(property: NotionTaskProperty)}
   {#if property.name === 'Status' && (property.kind === 'status' || property.kind === 'select')}
-    <Select.Root type="single" value={status} onValueChange={(value) => void changeStatus(value)} disabled={savingStatus}>
+    <Select.Root
+      type="single"
+      bind:open={statusSelectOpen}
+      value={status}
+      onValueChange={(value) => void changeStatus(value)}
+      disabled={savingStatus}
+    >
       <Select.Trigger size="sm" class="h-auto border-0 bg-transparent p-0 hover:bg-transparent dark:bg-transparent" aria-label="Change task status">
         {#if savingStatus}<WorkingSpinner size={12} />Saving…{:else}<Chip tone={taskStatusTone(status)}>{status}</Chip>{/if}
       </Select.Trigger>
@@ -388,6 +402,7 @@
   {:else if property.name === 'Priority' && property.kind === 'select'}
     <Select.Root
       type="single"
+      bind:open={prioritySelectOpen}
       value={task.priority ?? ''}
       onValueChange={(value) => {
         if (!detail) return;
@@ -431,6 +446,30 @@
     </span>
   {/if}
 {/snippet}
+
+<svelte:window
+  onkeydown={(event) => {
+    if (event.key === 'Escape' && anySelectOpen) {
+      event.stopPropagation();
+      closeSelects();
+    }
+  }}
+/>
+
+{#if anySelectOpen}
+  <Select.Portal>
+    <div
+      class="dismiss-backdrop"
+      style="z-index: 249; pointer-events: auto;"
+      data-occludes-chat
+      aria-hidden="true"
+      onpointerdown={(event) => {
+        event.stopPropagation();
+        closeSelects();
+      }}
+    ></div>
+  </Select.Portal>
+{/if}
 
 <div class="flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-background">
   <header class="flex items-center gap-(--space-2) border-b border-border px-(--space-2) py-(--space-2)">

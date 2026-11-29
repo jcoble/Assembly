@@ -77,6 +77,7 @@
 
   /** The turns are behind a disclosure and start closed. */
   let turnsOpen = $state(false);
+  let moreMenuOpen = $state(false);
 
   const SECTION_LABEL =
     'm-0 text-xs leading-normal font-semibold tracking-wide uppercase text-muted-foreground';
@@ -173,6 +174,15 @@
     else onToggle();
   }
 </script>
+
+<svelte:window
+  onkeydown={(event) => {
+    if (moreMenuOpen && event.key === 'Escape') {
+      event.stopPropagation();
+      moreMenuOpen = false;
+    }
+  }}
+/>
 
 <div class="history-row" class:expanded data-testid="session-history-card">
   <button type="button" class="row-open" title={shownTitle} onclick={openRow}>
@@ -327,7 +337,21 @@
         </IconButton>
       {/if}
       {#if menuActions.length > 0}
-        <DropdownMenu.Root>
+        {#if moreMenuOpen}
+          <DropdownMenu.Portal>
+            <div
+              class="dismiss-backdrop"
+              style="z-index: 249; pointer-events: auto;"
+              data-occludes-chat
+              aria-hidden="true"
+              onpointerdown={(event) => {
+                event.stopPropagation();
+                moreMenuOpen = false;
+              }}
+            ></div>
+          </DropdownMenu.Portal>
+        {/if}
+        <DropdownMenu.Root bind:open={moreMenuOpen}>
           <DropdownMenu.Trigger>
             {#snippet child({ props })}
               <Button

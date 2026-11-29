@@ -44,6 +44,26 @@
   let taskLoadSentinel = $state<HTMLElement | null>(null);
   let taskScrollTop = $state(0);
   let taskViewportHeight = $state(800);
+  let optionsOpen = $state(false);
+  let sortSelectOpen = $state(false);
+  let directionSelectOpen = $state(false);
+  let projectSelectOpen = $state(false);
+
+  function closeTaskOptions(): void {
+    sortSelectOpen = false;
+    directionSelectOpen = false;
+    projectSelectOpen = false;
+    optionsOpen = false;
+  }
+
+  function onOptionsOpenChange(next: boolean): void {
+    optionsOpen = next;
+    if (!next) {
+      sortSelectOpen = false;
+      directionSelectOpen = false;
+      projectSelectOpen = false;
+    }
+  }
 
   const firstTaskIndex = $derived(
     Math.max(0, Math.floor(taskScrollTop / TASK_ROW_HEIGHT) - TASK_ROW_OVERSCAN)
@@ -130,6 +150,36 @@
   });
 </script>
 
+<svelte:window
+  onkeydown={(event) => {
+    if (event.key !== 'Escape') return;
+    if (sortSelectOpen || directionSelectOpen || projectSelectOpen) {
+      event.stopPropagation();
+      sortSelectOpen = false;
+      directionSelectOpen = false;
+      projectSelectOpen = false;
+    } else if (optionsOpen) {
+      event.stopPropagation();
+      optionsOpen = false;
+    }
+  }}
+/>
+
+{#if optionsOpen}
+  <DropdownMenu.Portal>
+    <div
+      class="dismiss-backdrop"
+      style="z-index: 249; pointer-events: auto;"
+      data-occludes-chat
+      aria-hidden="true"
+      onpointerdown={(event) => {
+        event.stopPropagation();
+        closeTaskOptions();
+      }}
+    ></div>
+  </DropdownMenu.Portal>
+{/if}
+
 <div class="relative h-full min-h-0 overflow-hidden">
   <section
     class="absolute inset-0 flex min-h-0 flex-col transition-transform duration-200 motion-reduce:transition-none {store.selectedTask ? '-translate-x-full' : 'translate-x-0'}"
@@ -139,7 +189,7 @@
     <!-- The Codex file-pane header: a row of pill controls, then the search. -->
     <header class="flex flex-none flex-col gap-2 px-2 pt-1.5 pb-2" aria-label="Tasks">
       <div class="flex min-w-0 items-center gap-1">
-        <DropdownMenu.Root>
+        <DropdownMenu.Root open={optionsOpen} onOpenChange={onOptionsOpenChange}>
           <DropdownMenu.Trigger
             class={cn(
               buttonVariants({ variant: 'secondary', size: 'sm' }),
@@ -161,6 +211,7 @@
               <span class="text-[13px] text-foreground">Sort</span>
               <Select.Root
                 type="single"
+                bind:open={sortSelectOpen}
                 value={store.sortBy}
                 onValueChange={(value) => {
                   store.sortBy = value === 'title' ? 'title' : 'taskNumber';
@@ -180,6 +231,7 @@
               <span class="text-[13px] text-foreground">Direction</span>
               <Select.Root
                 type="single"
+                bind:open={directionSelectOpen}
                 value={store.sortDirection}
                 onValueChange={(value) => {
                   store.sortDirection = value === 'asc' ? 'asc' : 'desc';
@@ -199,6 +251,7 @@
               <span class="text-[13px] text-foreground">Project</span>
               <Select.Root
                 type="single"
+                bind:open={projectSelectOpen}
                 value={store.projectFilter || 'all'}
                 onValueChange={(value) => {
                   store.projectFilter = value === 'all' ? '' : value;
