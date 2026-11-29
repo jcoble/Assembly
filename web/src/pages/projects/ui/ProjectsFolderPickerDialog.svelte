@@ -272,9 +272,13 @@
   }
 
   async function openInFinder(): Promise<void> {
+    const signal = submitScope.next();
     try {
-      await pickNativeProjectFolder();
+      const picked = await pickNativeProjectFolder(resolveTilde(path) || null, signal);
+      if (signal.aborted) return;
+      if (picked.path) openFolder(picked.path);
     } catch (error) {
+      if (signal.aborted || isSocketAbort(error)) return;
       message = presentError(error).summary;
     }
   }

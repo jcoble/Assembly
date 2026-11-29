@@ -131,7 +131,17 @@ internal sealed partial class RemoteMachine
         }
         if (frame.TryGetProperty("items", out var items))
             foreach (var entry in items.EnumerateArray()) ReceiveSessionItem(owner, entry.GetProperty("item"), expectedOwner, live, cancellation);
-        else if (frame.TryGetProperty("item", out var item)) ReceiveSessionItem(owner, item, expectedOwner, live, cancellation);
+        else if (frame.TryGetProperty("item", out var item))
+        {
+            if (item.ValueKind == JsonValueKind.Null)
+            {
+                if (frame.TryGetProperty("key", out var keyProp) && keyProp.ValueKind == JsonValueKind.String &&
+                    keyProp.GetString() is { } removedId && owner.Items.Remove(removedId, out var removed))
+                    CancelResolution(owner, removed);
+                return;
+            }
+            ReceiveSessionItem(owner, item, expectedOwner, live, cancellation);
+        }
     }
     private void ReceiveSessionItem(SessionPublicationOwner owner, JsonElement json,
         OwnerConnectionBinding? expectedOwner, EngineMirror.LiveMirrorBinding? live, CancellationToken cancellation)

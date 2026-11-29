@@ -26,6 +26,13 @@ public sealed partial class SessionStore : ISessionProjectProjection
             scope.Execute("ALTER TABLE session_config ADD COLUMN pending_model TEXT NULL");
     }
 
+    private const string ProjectOnceTriggerSql = """
+        CREATE TRIGGER IF NOT EXISTS session_project_once
+        BEFORE UPDATE OF project_id ON session_info
+        WHEN OLD.project_id IS NOT NULL AND NEW.project_id IS NOT OLD.project_id
+        BEGIN SELECT RAISE(ABORT, 'a session''s project never changes'); END;
+        """;
+
     private static void EnsureProjectProjectionSchema(IWriteScope scope)
     {
         if (scope.QueryFirst("SELECT COUNT(*) FROM pragma_table_info('session_info') WHERE name='is_bare'", r => r.Long(0)) == 0)
@@ -33,13 +40,31 @@ public sealed partial class SessionStore : ISessionProjectProjection
         foreach (var column in new[] { "project_id", "checkout_root", "branch", "client_id" })
             if (scope.QueryFirst("SELECT COUNT(*) FROM pragma_table_info('session_info') WHERE name=$name", r => r.Long(0), new SqlArg("$name", column)) == 0)
                 scope.Execute($"ALTER TABLE session_info ADD COLUMN {column} TEXT NULL");
-        scope.Execute("""
+        scope.Execute($"""
             CREATE UNIQUE INDEX IF NOT EXISTS session_client_id_unique ON session_info(client_id) WHERE client_id IS NOT NULL;
-            CREATE TRIGGER IF NOT EXISTS session_project_once
-            BEFORE UPDATE OF project_id ON session_info
-            WHEN OLD.project_id IS NOT NULL AND NEW.project_id IS NOT OLD.project_id
-            BEGIN SELECT RAISE(ABORT, 'a session''s project never changes'); END;
+            {ProjectOnceTriggerSql}
             """);
+    }
+
+    private static void ExecuteAllowingRemoteProjectChange(IWriteScope scope, string sessionId, string? incomingProjectId, bool incomingIsBare, Action update)
+    {
+        var existingProjectId = scope.QueryFirst(
+            "SELECT project_id FROM session_info WHERE session_id=$id",
+            row => row.IsNull(0) ? null : row.Text(0), new SqlArg("$id", sessionId));
+        var nextProjectId = incomingProjectId is not null ? incomingProjectId : incomingIsBare ? null : existingProjectId;
+        var bypassTrigger = existingProjectId is not null && existingProjectId != nextProjectId &&
+            scope.QueryFirst("SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name='session_project_once'", row => row.Long(0)) > 0;
+        if (bypassTrigger)
+            scope.Execute("DROP TRIGGER session_project_once;");
+        try
+        {
+            update();
+        }
+        finally
+        {
+            if (bypassTrigger)
+                scope.Execute(ProjectOnceTriggerSql);
+        }
     }
 
     public void ProjectBare(IWriteScope scope, string sessionId)

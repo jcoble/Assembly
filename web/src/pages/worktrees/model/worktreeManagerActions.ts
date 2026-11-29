@@ -103,12 +103,16 @@ export async function refreshWorktrees(): Promise<void> {
   applyWorktreeLoad(ticket, outcome.worktrees, outcome.repositories);
 }
 
-export async function removeWorktree(path: string): Promise<void> {
+export async function removeWorktree(path: string, force = false): Promise<void> {
   const root = (worktreeManager.root ?? '').trim();
   if (!root || !path) return;
-  beginWorktreeAction(path, 'remove');
+  beginWorktreeAction(path, force ? 'force-remove' : 'remove');
   try {
-    const result = await removeWorktreeEntry(root, path);
+    const repoName = worktreeManager.projectName || worktreeFolderName(root) || 'repository';
+    const result = await removeWorktreeEntry(root, path, force, {
+      target: worktreeManager.target,
+      repoName
+    });
     finishWorktreeAction(result.message, result.worktrees);
   } catch (error) {
     failWorktreeAction(`The worktree was not removed: ${presentError(error).summary}`);
@@ -120,7 +124,11 @@ export async function clearWorktreeEntry(path: string, branch: string): Promise<
   if (!root || !path) return;
   beginWorktreeAction(path, 'clear');
   try {
-    const result = await removeWorktreeEntry(root, path);
+    const repoName = worktreeManager.projectName || worktreeFolderName(root) || 'repository';
+    const result = await removeWorktreeEntry(root, path, false, {
+      target: worktreeManager.target,
+      repoName
+    });
     const cleared = `Cleared git’s record of “${branch}”. Nothing on disk was touched.`;
     finishWorktreeAction(
       worktreeManager.pruneSingleRowSupport === 'available'
@@ -138,7 +146,11 @@ export async function archiveWorktree(path: string): Promise<void> {
   if (!root || !path) return;
   beginWorktreeAction(path, 'archive');
   try {
-    const result = await archiveWorktreeEntry(root, path);
+    const repoName = worktreeManager.projectName || worktreeFolderName(root) || 'repository';
+    const result = await archiveWorktreeEntry(root, path, {
+      target: worktreeManager.target,
+      repoName
+    });
     finishWorktreeAction(`${result.message} The backup is in ${result.archivePath}.`, result.worktrees);
   } catch (error) {
     failWorktreeAction(`Nothing was backed up: ${presentError(error).summary}`);

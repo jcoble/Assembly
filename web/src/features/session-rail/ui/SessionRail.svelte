@@ -19,6 +19,7 @@
   import { projectInitials, projectLabel } from '@/entities/project';
   import {
     deleteSession,
+    fetchResumeCommand,
     moveSessionToProject,
     renameSession,
     setMainOrchestrator,
@@ -38,6 +39,7 @@
   let searchOpen = $state(false);
   let connectingMachine = $state<string | null>(null);
   let contextMenu = $state<{ entry: RailEntry; x: number; y: number } | null>(null);
+  let renamingSessionId = $state<string | null>(null);
 
   $effect(() =>
     untrack(() => {
@@ -137,9 +139,16 @@
         case 'copy-session-id':
           copyToClipboard(entry.sessionId);
           return;
-        case 'copy-resume-command':
-          if (entry.resumeCommand) copyToClipboard(entry.resumeCommand);
+        case 'copy-resume-command': {
+          const cached = entry.resumeCommand?.trim();
+          const command = cached || (await fetchResumeCommand(entry.sessionId)).command?.trim() || '';
+          if (command) {
+            await copyToClipboard(command);
+          } else {
+            rail.setRowError('This session has no resume command yet.');
+          }
           return;
+        }
         case 'copy-worktree-path':
           if (entry.worktree) copyToClipboard(entry.worktree);
           return;
@@ -152,22 +161,27 @@
           workbenchNavigationStore.selectRightTab('source-control');
           return;
         case 'rename':
-          await renameSession(entry.sessionId, entry.title ?? '');
+          renamingSessionId = entry.sessionId;
           return;
         case 'pin':
           await setSessionPinned(entry.sessionId, true);
+          rail.notifyExternalChange();
           return;
         case 'unpin':
           await setSessionPinned(entry.sessionId, false);
+          rail.notifyExternalChange();
           return;
         case 'mark-orchestrator':
           await setMainOrchestrator(entry.sessionId, true);
+          rail.notifyExternalChange();
           return;
         case 'unmark-orchestrator':
           await setMainOrchestrator(entry.sessionId, false);
+          rail.notifyExternalChange();
           return;
         case 'delete':
           await deleteSession(entry.sessionId);
+          rail.notifyExternalChange();
           return;
         case 'move-to-project':
         case 'continue-in-new-session':
@@ -179,10 +193,23 @@
     }
   }
 
+  async function finishRename(entry: RailEntry, nextTitle: string | null): Promise<void> {
+    if (renamingSessionId === entry.sessionId) renamingSessionId = null;
+    if (!nextTitle) return;
+    rail.clearRowError();
+    try {
+      await renameSession(entry.sessionId, nextTitle);
+      rail.notifyExternalChange();
+    } catch (err) {
+      rail.setRowError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   async function handleMoveToProject(entry: RailEntry, projectId: string): Promise<void> {
     rail.clearRowError();
     try {
       await moveSessionToProject(entry.sessionId, projectId);
+      rail.notifyExternalChange();
     } catch (err) {
       rail.setRowError(err instanceof Error ? err.message : String(err));
     }
@@ -324,10 +351,12 @@
             selected={sessionSelectionStore.selectedId === item.entry.sessionId}
             offline={isEntryOffline(item.entry)}
             connecting={Boolean(item.entry.machine && connectingMachine === item.entry.machine)}
+            renaming={renamingSessionId === item.entry.sessionId}
             onSelect={(entry) => handleSelect(entry)}
             onConnect={(machine) => void handleConnectMachine(machine)}
             onContextMenu={(entry, event) =>
               (contextMenu = { entry, x: event.clientX, y: event.clientY })}
+            onRename={(title) => void finishRename(item.entry, title)}
           />
         {/if}
       {/each}

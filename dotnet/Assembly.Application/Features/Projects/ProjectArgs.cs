@@ -33,6 +33,10 @@ internal sealed record ProjectRenameArgs([property: JsonRequired] string Id, str
 internal sealed record ProjectPinArgs([property: JsonRequired] string Id, [property: JsonRequired] bool Pinned);
 internal sealed record ProjectSetRootArgs([property: JsonRequired] string Id, [property: JsonRequired] string Path);
 internal sealed record ProjectRemoveArgs([property: JsonRequired] string Id, bool OnlyIfEmpty = false);
+internal sealed record ProjectRemoveWithSessionsArgs([property: JsonRequired] string Id);
+internal sealed record ProjectRemoveWithSessionsResult(ProjectRecord Project, IReadOnlyList<string> DeletedSessionIds);
+internal sealed record ProjectPickFolderArgs(string? InitialPath = null);
+internal sealed record ProjectPickFolderResult(string? Path);
 internal sealed record ProjectResult(ProjectRecord Project);
 internal sealed record ProjectAddResult(ProjectRecord Project, FolderInspection Inspection, bool AlreadyExisted);
 internal sealed record ProjectSetRootResult(ProjectRecord Project, FolderInspection Inspection);

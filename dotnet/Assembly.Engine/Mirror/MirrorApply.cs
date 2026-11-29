@@ -85,6 +85,7 @@ public static class MirrorApply
         var cursor = Read(s, machine);
         if (cursor.State != "live" || after != cursor.Through || through < after) throw new MirrorGap();
         var next = after;
+        Dictionary<(string EntityKind, string EntityId), bool> tombstones = [];
         foreach (var item in events)
         {
             if (item.Machine != machine) throw new ArgumentException("Foreign mirror event");
@@ -98,9 +99,21 @@ public static class MirrorApply
                 new("$now", nowMs), new("$seq", item.Seq), new("$kind", item.Kind), new("$entityKind", item.EntityKind),
                 new("$entityId", item.EntityId), new("$at", item.AtMs), new("$late", item.Late ? 1 : 0),
                 new("$data", JsonSerializer.Serialize(item.Data, EngineJson.Default.EngineEventData)));
+            if (item.Kind.EndsWith(".deleted", StringComparison.Ordinal))
+                tombstones[(item.EntityKind, item.EntityId)] = true;
+            else if (tombstones.ContainsKey((item.EntityKind, item.EntityId)))
+                tombstones[(item.EntityKind, item.EntityId)] = false;
         }
         if (next != through) throw new MirrorGap();
-        Rows(s, machine, cursor.Generation, rows);
+        foreach (var (identity, _) in tombstones)
+        {
+            s.Execute("""
+                DELETE FROM engine_mirror_row
+                WHERE machine=$machine AND generation=$generation AND entity_kind=$kind AND entity_id=$id
+                """, new("$machine", machine), new("$generation", cursor.Generation),
+                new("$kind", identity.EntityKind), new("$id", identity.EntityId));
+        }
+        Rows(s, machine, cursor.Generation, rows, tombstones);
         AuthMirrorIdentity.ValidateGraph(s, machine, cursor.Generation);
         AuthMirrorIdentity.ValidateEvents(s, machine, cursor.Generation, after, through);
         AuthMirrorIdentity.ValidateCursor(s, machine, cursor.Generation, at);
@@ -110,7 +123,8 @@ public static class MirrorApply
         return Read(s, machine);
     }
 
-    private static void Rows(IWriteScope s, string machine, long generation, IReadOnlyList<JsonElement> rows)
+    private static void Rows(IWriteScope s, string machine, long generation, IReadOnlyList<JsonElement> rows,
+        Dictionary<(string EntityKind, string EntityId), bool>? tombstones = null)
     {
         foreach (var row in rows)
         {
@@ -118,12 +132,16 @@ public static class MirrorApply
             var kind = row.GetProperty("entityKind").GetString();
             if (!DisplayQueries.Kinds("mirror").Contains(kind) || row.GetProperty("machine").GetString() != machine)
                 throw new ArgumentException("Invalid mirror row");
+            var id = row.GetProperty("id").GetString();
+            if (tombstones is not null && kind is not null && id is not null &&
+                tombstones.TryGetValue((kind, id), out var endsDeleted) && endsDeleted)
+                continue;
             s.Execute("""
                 INSERT INTO engine_mirror_row(machine,entity_kind,entity_id,generation,version,row_json)
                 VALUES($machine,$kind,$id,$generation,$version,$json)
                 ON CONFLICT(machine,generation,entity_kind,entity_id) DO UPDATE SET version=excluded.version,row_json=excluded.row_json
                 WHERE excluded.version>engine_mirror_row.version;
-                """, new("$machine", machine), new("$kind", kind), new("$id", row.GetProperty("id").GetString()),
+                """, new("$machine", machine), new("$kind", kind), new("$id", id),
                 new("$generation", generation), new("$version", row.GetProperty("version").GetInt64()), new("$json", row.GetRawText()));
         }
     }

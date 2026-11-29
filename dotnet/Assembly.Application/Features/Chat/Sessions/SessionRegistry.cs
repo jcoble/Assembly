@@ -129,6 +129,23 @@ public sealed partial class SessionRegistry : IAsyncDisposable, Assembly.Applica
     /// <summary>Stops the run wherever it's running. False if no session is running it.</summary>
     public bool Stop(string runId) => _hosts.Values.Any(host => host.Stop(runId));
 
+    /// <summary>Stops and drains active turns, warm-ups, and kept adapters for sessions about to be deleted.</summary>
+    public async Task CloseSessionsForDeleteAsync(IReadOnlyList<string> sessionIds, CancellationToken ct)
+    {
+        List<(string Id, SessionHost Host)> closing = [];
+        foreach (var id in sessionIds.Distinct(StringComparer.Ordinal))
+        {
+            ct.ThrowIfCancellationRequested();
+            if (_hosts.TryGetValue(id, out var host))
+                closing.Add((id, host));
+        }
+        if (closing.Count == 0) return;
+
+        await Task.WhenAll(closing.Select(item => item.Host.CloseForDeleteAsync(ct)));
+        foreach (var (id, host) in closing)
+            _hosts.TryRemove(new KeyValuePair<string, SessionHost>(id, host));
+    }
+
     /// <summary>Stops every running turn and the adapter. A turn cut short here ends as rows like any other.</summary>
     public async ValueTask DisposeAsync()
     {

@@ -315,7 +315,7 @@ dependencies = [
 
 [[package]]
 name = "assembly-desktop"
-version = "0.1.46"
+version = "0.1.47"
 dependencies = [
  "alacritty_terminal",
  "async-process",
