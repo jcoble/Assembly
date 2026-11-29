@@ -227,7 +227,16 @@
 
 <div class="terminal-surface" data-testid="workspace-terminal">
   <div class="terminal-host" bind:this={host}></div>
-  {#if snapshot.state !== 'ready'}
+  {#if snapshot.state === 'ended'}
+    <div class="terminal-ended-bar" data-testid="terminal-ended-bar">
+      <span class="ended-label">{statusLabel}</span>
+      {#if canRetry}
+        <button type="button" class="restart-btn" onclick={() => void restart()}>
+          Restart terminal
+        </button>
+      {/if}
+    </div>
+  {:else if snapshot.state !== 'ready'}
     <div
       class="terminal-status"
       class:error={snapshot.state === 'error'}
@@ -240,7 +249,7 @@
           <span>{statusLabel}</span>
           {#if canRetry}
             <button type="button" class="restart-btn" onclick={() => void restart()}>
-              {snapshot.state === 'ended' ? 'Restart terminal' : 'Retry'}
+              Retry
             </button>
           {/if}
         {/if}
@@ -252,6 +261,8 @@
 <style>
   .terminal-surface {
     position: relative;
+    display: flex;
+    flex-direction: column;
     height: 100%;
     min-height: 0;
     overflow: hidden;
@@ -259,9 +270,33 @@
   }
 
   .terminal-host {
-    position: absolute;
-    inset: 0;
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    width: 100%;
+    box-sizing: border-box;
     padding: 6px 8px;
+    overflow: hidden;
+  }
+
+  .terminal-ended-bar {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 7px 10px;
+    border-top: 1px solid var(--color-border);
+    background: var(--color-rail);
+    color: var(--color-text-2);
+    font-size: 12px;
+  }
+
+  .ended-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .terminal-status {
@@ -299,6 +334,7 @@
   }
 
   .restart-btn {
+    flex-shrink: 0;
     height: 26px;
     padding: 0 10px;
     border-radius: var(--radius-sm);
