@@ -32,7 +32,11 @@ import {
   type GitSurfaceOwner
 } from './gitPanelStore.svelte';
 import { createGitRepositoryWrites } from './gitRepositoryWrites';
-import { resolveExpectedSourceForTarget } from './gitSourceGuard';
+import {
+  clearExpectedSourceCache,
+  invalidateExpectedSourceIfStale,
+  resolveExpectedSourceForTarget
+} from './gitSourceGuard';
 import {
   mapGitBranchListDto,
   mapGitCommitDto,
@@ -144,6 +148,7 @@ export function createGitRepositoryService(state: GitPanelState = gitPanel): Git
       if (signal.aborted || state.targetKey !== targetKey || state.diffRevision !== revision) return;
       state.selectedDiff = mapGitFileDiffDto(dto, fileEntry?.status ?? 'modified');
     } catch (error) {
+      invalidateExpectedSourceIfStale(error, state.target?.machine);
       if (
         signal.aborted ||
         state.targetKey !== targetKey ||
@@ -186,6 +191,7 @@ export function createGitRepositoryService(state: GitPanelState = gitPanel): Git
         }
       }
     } catch (error) {
+      invalidateExpectedSourceIfStale(error, target.machine);
       if (signal.aborted || state.targetKey !== targetKey || isSocketAbort(error)) return;
       state.status = null;
       state.statusError = describeGitError(error, 'Could not read git status.');
@@ -216,6 +222,7 @@ export function createGitRepositoryService(state: GitPanelState = gitPanel): Git
       state.historyComplete = !page.nextCursor;
       state.historyPaged = false;
     } catch (error) {
+      invalidateExpectedSourceIfStale(error, state.target?.machine);
       if (signal.aborted || state.targetKey !== targetKey || isSocketAbort(error)) return;
       state.history = [];
       state.historyNextCursor = null;
@@ -250,6 +257,7 @@ export function createGitRepositoryService(state: GitPanelState = gitPanel): Git
       state.historyComplete = !page.nextCursor || appended.length === 0;
       state.historyPaged = true;
     } catch (error) {
+      invalidateExpectedSourceIfStale(error, state.target?.machine);
       if (signal.aborted || state.targetKey !== targetKey || isSocketAbort(error)) return;
       state.historyError = describeGitError(error, 'Could not load more commits.');
     } finally {
@@ -259,15 +267,23 @@ export function createGitRepositoryService(state: GitPanelState = gitPanel): Git
 
   async function refresh(): Promise<void> {
     if (!state.sessionField) return;
+    if (state.target?.machine && state.target.machine !== 'local') {
+      clearExpectedSourceCache(state.target.machine);
+    }
     await Promise.all([refreshStatus(), refreshHistory()]);
   }
 
   async function listStashes(signal?: AbortSignal): Promise<GitStashItem[] | null> {
     const sessionField = state.sessionField;
     if (!sessionField) return null;
-    const expectedSource = await expectedSourceForCurrent(signal);
-    const rows = await fetchGitStashes(sessionField, { signal, expectedSource });
-    return rows.map((row, idx) => mapGitStashDto(row, idx));
+    try {
+      const expectedSource = await expectedSourceForCurrent(signal);
+      const rows = await fetchGitStashes(sessionField, { signal, expectedSource });
+      return rows.map((row, idx) => mapGitStashDto(row, idx));
+    } catch (error) {
+      invalidateExpectedSourceIfStale(error, state.target?.machine);
+      throw error;
+    }
   }
 
   const writes = createGitRepositoryWrites({
@@ -362,18 +378,23 @@ export function createGitRepositoryService(state: GitPanelState = gitPanel): Git
     async readWorkingDiff(relativePath: string, signal?: AbortSignal): Promise<GitDiffRecord | null> {
       const sessionField = state.sessionField;
       if (!sessionField || !relativePath) return null;
-      const expectedSource = await expectedSourceForCurrent(signal);
-      const fileEntry = state.status?.files.find((f) => f.relativePath === relativePath);
-      const dto = await fetchGitDiff(
-        {
-          session: sessionField,
-          path: relativePath,
-          originalPath: fileEntry?.originalPath ?? undefined,
-          expectedSource
-        },
-        { signal }
-      );
-      return mapGitFileDiffDto(dto, fileEntry?.status ?? 'modified');
+      try {
+        const expectedSource = await expectedSourceForCurrent(signal);
+        const fileEntry = state.status?.files.find((f) => f.relativePath === relativePath);
+        const dto = await fetchGitDiff(
+          {
+            session: sessionField,
+            path: relativePath,
+            originalPath: fileEntry?.originalPath ?? undefined,
+            expectedSource
+          },
+          { signal }
+        );
+        return mapGitFileDiffDto(dto, fileEntry?.status ?? 'modified');
+      } catch (error) {
+        invalidateExpectedSourceIfStale(error, state.target?.machine);
+        throw error;
+      }
     },
 
     async readWorkingFileText(relativePath: string, signal?: AbortSignal): Promise<string | null> {
@@ -386,25 +407,35 @@ export function createGitRepositoryService(state: GitPanelState = gitPanel): Git
     async readBranchDiff(signal?: AbortSignal): Promise<GitBranchDiffDto | null> {
       const sessionField = state.sessionField;
       if (!sessionField) return null;
-      const expectedSource = await expectedSourceForCurrent(signal);
-      return await fetchGitBranchDiff(sessionField, {
-        signal,
-        key: `git:branchDiff:${state.targetKey}`,
-        expectedSource
-      });
+      try {
+        const expectedSource = await expectedSourceForCurrent(signal);
+        return await fetchGitBranchDiff(sessionField, {
+          signal,
+          key: `git:branchDiff:${state.targetKey}`,
+          expectedSource
+        });
+      } catch (error) {
+        invalidateExpectedSourceIfStale(error, state.target?.machine);
+        throw error;
+      }
     },
 
     async listBranches(signal?: AbortSignal): Promise<GitBranchCatalog | null> {
       const sessionField = state.sessionField;
       if (!sessionField) return null;
-      const effectiveSignal = signal ?? readScope.next();
-      const expectedSource = await expectedSourceForCurrent(effectiveSignal);
-      const dto = await fetchGitBranches(sessionField, {
-        signal: effectiveSignal,
-        key: `git:branches:${state.targetKey}`,
-        expectedSource
-      });
-      return mapGitBranchListDto(dto);
+      try {
+        const effectiveSignal = signal ?? readScope.next();
+        const expectedSource = await expectedSourceForCurrent(effectiveSignal);
+        const dto = await fetchGitBranches(sessionField, {
+          signal: effectiveSignal,
+          key: `git:branches:${state.targetKey}`,
+          expectedSource
+        });
+        return mapGitBranchListDto(dto);
+      } catch (error) {
+        invalidateExpectedSourceIfStale(error, state.target?.machine);
+        throw error;
+      }
     },
 
     listStashes,
@@ -412,9 +443,14 @@ export function createGitRepositoryService(state: GitPanelState = gitPanel): Git
     async listWorktrees(signal?: AbortSignal): Promise<{ path: string; branch: string | null }[] | null> {
       const sessionField = state.sessionField;
       if (!sessionField) return null;
-      const expectedSource = await expectedSourceForCurrent(signal);
-      const res = await fetchGitCheckouts(sessionField, { signal, expectedSource });
-      return (res.worktrees ?? []).map((wt) => ({ path: wt.path, branch: wt.branch ?? null }));
+      try {
+        const expectedSource = await expectedSourceForCurrent(signal);
+        const res = await fetchGitCheckouts(sessionField, { signal, expectedSource });
+        return (res.worktrees ?? []).map((wt) => ({ path: wt.path, branch: wt.branch ?? null }));
+      } catch (error) {
+        invalidateExpectedSourceIfStale(error, state.target?.machine);
+        throw error;
+      }
     },
 
     stagePaths: writes.stagePaths,

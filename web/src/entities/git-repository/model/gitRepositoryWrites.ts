@@ -24,7 +24,10 @@ import {
   type GitPanelState
 } from './gitPanelStore.svelte';
 import { startCheckoutBranchSwitch, type BranchSwitchHandle } from './gitSessionBranchSwitch';
-import { resolveExpectedSourceForTarget } from './gitSourceGuard';
+import {
+  invalidateExpectedSourceIfStale,
+  resolveExpectedSourceForTarget
+} from './gitSourceGuard';
 import type { GitStashItem } from './gitStatusEntry';
 
 export interface GitRepositoryWriteContext {
@@ -92,6 +95,7 @@ export function createGitRepositoryWrites(ctx: GitRepositoryWriteContext) {
       if (options.refreshHistoryAfter) void ctx.refreshHistory();
       return true;
     } catch (error) {
+      invalidateExpectedSourceIfStale(error, target?.machine);
       if (state.targetKey !== targetKey) return false;
       finishAction('', describeGitError(error, fallbackError));
       return false;
@@ -138,18 +142,21 @@ export function createGitRepositoryWrites(ctx: GitRepositoryWriteContext) {
             } else if (status.state === 'cancelled') {
               finishAction('Cancelled.', '');
             } else {
+              invalidateExpectedSourceIfStale(status.error, state.target?.machine);
               finishAction('', status.error || `Git ${action} did not finish.`);
               void ctx.refreshStatus();
             }
           },
           onTransportError(message) {
             activeOperation = null;
+            invalidateExpectedSourceIfStale(message, state.target?.machine);
             if (state.targetKey !== targetKey) return;
             finishAction('', message);
             void ctx.refreshStatus();
           }
         });
       } catch (error) {
+        invalidateExpectedSourceIfStale(error, state.target?.machine);
         if (state.targetKey !== targetKey) return;
         finishAction('', describeGitError(error, `Could not start ${action}.`));
       }
@@ -184,6 +191,7 @@ export function createGitRepositoryWrites(ctx: GitRepositoryWriteContext) {
           },
           onError(message) {
             activeBranchSwitch = null;
+            invalidateExpectedSourceIfStale(message, target.machine);
             if (state.targetKey !== targetKey) return;
             finishAction('', message);
           }
@@ -191,6 +199,7 @@ export function createGitRepositoryWrites(ctx: GitRepositoryWriteContext) {
       });
       return true;
     } catch (error) {
+      invalidateExpectedSourceIfStale(error, target.machine);
       if (state.targetKey !== targetKey) return false;
       finishAction('', describeGitError(error, create ? 'Could not create branch.' : 'Could not switch branch.'));
       return false;

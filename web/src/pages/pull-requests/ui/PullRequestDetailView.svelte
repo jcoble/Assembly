@@ -1,15 +1,13 @@
 <script lang="ts">
   import { onDestroy, untrack } from 'svelte';
   import {
-    resolveExpectedSourceForTarget,
+    clearExpectedSourceCache,
     type DiffMode,
     type GitDiffRecord
   } from '@/entities/git-repository';
   import { sessionDirectoryStore } from '@/entities/session';
   import { MultiFileDiff } from '@/features/diff-viewer';
   import {
-    fetchPullRequestDetail,
-    fetchPullRequestFile,
     isSocketAbort,
     type PullRequestCommentDto,
     type PullRequestDetailDto,
@@ -17,13 +15,14 @@
     type ReviewDraftDto
   } from '@/shared/api';
   import { createAbortScope } from '@/shared/lib';
-  import {
-    workbenchNavigationStore,
-    workbenchTargetSessionField,
-    type WorkbenchTarget
-  } from '@/shared/routing';
+  import { workbenchNavigationStore, type WorkbenchTarget } from '@/shared/routing';
   import { WorkingSpinner } from '@/shared/ui/working-spinner';
-  import { launchPullRequestAction } from '../model/pullRequestActions';
+  import {
+    launchPullRequestAction,
+    readPullRequestDetailForOwner,
+    readPullRequestFileForOwner,
+    type PullRequestOwnerProject
+  } from '../model/pullRequestActions';
   import type {
     PendingPullRequestMerge,
     PendingPullRequestReview,
@@ -38,12 +37,12 @@
   interface Props {
     pr: PullRequestSummaryDto;
     target: WorkbenchTarget | null;
-    resolveProjectId: (repository: string) => string | null;
+    resolveProject: (repository: string) => PullRequestOwnerProject | null;
     onBack: () => void;
     onMerged: (repository: string, number: number) => void;
   }
 
-  let { pr, target, resolveProjectId, onBack, onMerged }: Props = $props();
+  let { pr, target, resolveProject, onBack, onMerged }: Props = $props();
 
   let detail = $state<PullRequestDetailDto | null>(null);
   let detailLoading = $state(false);
@@ -77,10 +76,12 @@
   let mergedUrl = $state('');
 
   const detailScope = createAbortScope();
+  const fileScope = createAbortScope();
   let activeOp: { dispose: () => void } | null = null;
 
   onDestroy(() => {
     detailScope.dispose();
+    fileScope.dispose();
     activeOp?.dispose();
     activeOp = null;
   });
@@ -128,10 +129,6 @@
       !mergeUncertain
   );
 
-  function sessionField(): string | null {
-    return target ? workbenchTargetSessionField(target) : null;
-  }
-
   function cancelDraft(): void {
     draftSummary = '';
     draftHeadSha = '';
@@ -162,6 +159,7 @@
   async function loadDetail(item: PullRequestSummaryDto): Promise<void> {
     const current = ++detailGeneration;
     const signal = detailScope.next();
+    fileScope.next();
     const previousHeadSha = detail?.headSha;
     detail = null;
     detailError = null;
@@ -172,13 +170,13 @@
     expandedPatches = {};
     diffView?.reset();
     try {
-      const projectId = resolveProjectId(item.repository);
-      const expectedSource = projectId ? null : await resolveExpectedSourceForTarget(target, signal);
-      if (current !== detailGeneration || signal.aborted) return;
-      const result = await fetchPullRequestDetail(
-        { session: projectId ? null : sessionField(), projectId, number: item.number, expectedSource },
-        { signal, key: `git:pr:${item.repository}:${item.number}` }
-      );
+      const result = await readPullRequestDetailForOwner({
+        repository: item.repository,
+        number: item.number,
+        project: resolveProject(item.repository),
+        target,
+        signal
+      });
       if (current !== detailGeneration || signal.aborted) return;
       detail = result;
       if (draftHeadSha && draftHeadSha !== result.headSha) {
@@ -218,22 +216,19 @@
   async function loadFullText(path: string): Promise<void> {
     const loadedPr = detail;
     if (!loadedPr) return;
-    const projectId = resolveProjectId(loadedPr.repository);
+    const signal = fileScope.next();
     try {
-      const expectedSource = projectId ? null : await resolveExpectedSourceForTarget(target);
-      const res = await fetchPullRequestFile({
-        session: projectId ? null : sessionField(),
-        projectId,
-        number: loadedPr.number,
+      const res = await readPullRequestFileForOwner({
+        pr: loadedPr,
         path,
-        baseSha: loadedPr.baseSha,
-        headSha: loadedPr.headSha,
-        expectedSource
+        project: resolveProject(loadedPr.repository),
+        target,
+        signal
       });
-      if (detail !== loadedPr) return;
+      if (signal.aborted || detail !== loadedPr) return;
       if (res.patch) expandedPatches = { ...expandedPatches, [path]: res.patch };
     } catch (reason) {
-      if (detail === loadedPr) {
+      if (!signal.aborted && !isSocketAbort(reason) && detail === loadedPr) {
         detailError = reason instanceof Error ? reason.message : String(reason);
       }
     }
@@ -253,7 +248,7 @@
       {
         pr: loadedPr,
         target,
-        projectId: resolveProjectId(loadedPr.repository),
+        project: resolveProject(loadedPr.repository),
         isCurrent: () => gen === detailGeneration
       },
       args,
@@ -493,7 +488,10 @@
   refreshDisabled={detailLoading || posting}
   {onBack}
   onCopyLink={() => void copyLink(pr.url)}
-  onRefresh={() => void loadDetail(pr)}
+  onRefresh={() => {
+    clearExpectedSourceCache(resolveProject(pr.repository)?.machine ?? target?.machine);
+    void loadDetail(pr);
+  }}
 />
 
 {#if detailError}

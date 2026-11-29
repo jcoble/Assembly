@@ -14,6 +14,7 @@ import {
   workbenchTargetSessionField,
   type WorkbenchTarget
 } from '@/shared/routing';
+import { createCommitFilesLoader } from './commitFilesLoader';
 import {
   COMMIT_FILES_DESKTOP_ONLY_MESSAGE,
   UNREADABLE_PATH_MESSAGE,
@@ -26,7 +27,10 @@ import {
   type GitCommitFilesState
 } from './gitCommitFilesStore.svelte';
 import { describeGitError, gitPanel, type GitSurfaceOwner } from './gitPanelStore.svelte';
-import { resolveExpectedSourceForTarget } from './gitSourceGuard';
+import {
+  invalidateExpectedSourceIfStale,
+  resolveExpectedSourceForTarget
+} from './gitSourceGuard';
 import {
   mapGitCommitFileDto,
   mapGitFileDiffDto,
@@ -132,50 +136,35 @@ export function createGitCommitFilesService(
     });
 
   let activeTarget: WorkbenchTarget | null = null;
-  const filesScope = createAbortScope();
   const diffScope = createAbortScope();
 
-  async function loadCommitFiles(sha: string): Promise<void> {
-    const sessionField = state.sessionField;
-    if (!sessionField || sha.trim() === '') return;
-
-    const revision = state.revision;
-    const targetKey = state.targetKey;
-    state.byCommit[sha] = { ...commitFilesEntry(state, sha), loading: true, error: '' };
-    const entry = state.byCommit[sha];
-    const signal = filesScope.next();
-
-    const stillCurrent = () =>
-      !signal.aborted &&
-      state.byCommit[sha] === entry &&
-      state.targetKey === targetKey &&
-      state.revision === revision &&
-      (isCommitExpanded(state, sha, 'compact') || isCommitExpanded(state, sha, 'large'));
-
-    try {
+  const filesLoader = createCommitFilesLoader<GitCommitFileEntry>({
+    createEntry: (sha) => commitFilesEntry(state, sha),
+    getEntry: (sha) => state.byCommit[sha],
+    setEntry: (sha, entry) => {
+      state.byCommit[sha] = entry;
+    },
+    isExpanded: (sha) =>
+      isCommitExpanded(state, sha, 'compact') || isCommitExpanded(state, sha, 'large'),
+    getRevisionKey: () => `${state.targetKey}\u0000${state.revision}`,
+    async readFiles(sha, signal) {
+      const sessionField = state.sessionField;
+      if (!sessionField) return [];
       const expectedSource = await resolveExpectedSourceForTarget(activeTarget, signal);
-      if (!stillCurrent()) return;
-      const files = await readFiles(sessionField, sha, signal, expectedSource);
-      if (!stillCurrent()) return;
-      if (!files) {
-        Object.assign(entry, {
-          files: [],
-          loaded: false,
-          error: COMMIT_FILES_DESKTOP_ONLY_MESSAGE
-        });
-        return;
-      }
-      Object.assign(entry, { files, loaded: true, error: '' });
-    } catch (error) {
-      if (!stillCurrent() || isSocketAbort(error)) return;
-      Object.assign(entry, {
-        files: [],
-        loaded: false,
-        error: describeGitError(error, 'Could not read what this commit changed.')
-      });
-    } finally {
-      if (stillCurrent()) entry.loading = false;
+      if (signal.aborted) return null;
+      return await readFiles(sessionField, sha, signal, expectedSource);
+    },
+    isAbortError: isSocketAbort,
+    desktopOnlyMessage: COMMIT_FILES_DESKTOP_ONLY_MESSAGE,
+    formatError: (error) => describeGitError(error, 'Could not read what this commit changed.'),
+    onError: (error) => {
+      invalidateExpectedSourceIfStale(error, activeTarget?.machine);
     }
+  });
+
+  async function loadCommitFiles(sha: string): Promise<void> {
+    if (!state.sessionField || sha.trim() === '') return;
+    await filesLoader.load(sha);
   }
 
   async function selectCommitFile(sha: string, file: GitCommitFileEntry): Promise<void> {
@@ -221,6 +210,7 @@ export function createGitCommitFilesService(
       }
       panel.selectedDiff = diff;
     } catch (error) {
+      invalidateExpectedSourceIfStale(error, activeTarget?.machine);
       if (!stillCurrent() || isSocketAbort(error)) return;
       panel.diffError = describeGitError(error, 'Could not read the changes for this file.');
     } finally {
@@ -252,7 +242,7 @@ export function createGitCommitFilesService(
       const nextKey = target ? workbenchTargetKey(target) : '';
       activeTarget = target;
       if (nextKey === state.targetKey) return;
-      filesScope.next();
+      filesLoader.abortAll();
       diffScope.next();
       if (view().selectedCommitSha !== '' || panel.diffLoading) clearPanelSelection();
       resetGitCommitFilesState(
@@ -265,7 +255,7 @@ export function createGitCommitFilesService(
 
     release(): void {
       activeTarget = null;
-      filesScope.next();
+      filesLoader.abortAll();
       diffScope.next();
       const own = view();
       const otherOwner: GitSurfaceOwner = owner === 'compact' ? 'large' : 'compact';
@@ -292,6 +282,7 @@ export function createGitCommitFilesService(
         delete view().expanded[sha];
         const other: GitSurfaceOwner = owner === 'compact' ? 'large' : 'compact';
         if (!isCommitExpanded(state, sha, other)) {
+          filesLoader.abort(sha);
           delete state.byCommit[sha];
         }
         if (view().selectedCommitSha === sha) clearSelection();

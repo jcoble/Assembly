@@ -6,11 +6,16 @@
   import Sparkles from '@lucide/svelte/icons/sparkles';
   import X from '@lucide/svelte/icons/x';
   import { onDestroy, untrack } from 'svelte';
-  import { resolveExpectedSourceForTarget, type GitWorkingStatus } from '@/entities/git-repository';
+  import {
+    invalidateExpectedSourceIfStale,
+    resolveExpectedSourceForTarget,
+    type GitWorkingStatus
+  } from '@/entities/git-repository';
   import {
     fetchGitBranches,
     fetchGitStatus,
     fetchPullRequestDetail,
+    isSocketAbort,
     launchGitOperation,
     type GitOperationHandle,
     type PullRequestCreatedDto,
@@ -55,12 +60,22 @@
   let baseMenuOpen = $state(false);
   let baseMenuChoices = $state<string[]>([]);
   let baseMenuValue = $state('');
+  let checkoutRoot = $state<string | null>(null);
   let disposed = false;
   const reads = createAbortScope();
   let activeOp: GitOperationHandle | null = null;
 
   const busy = $derived(model.state === 'generating' || model.state === 'pushing');
   const canCreate = $derived(canCreatePullRequest(model, canWrite));
+
+  function targetCheckoutRoot(active: WorkbenchTarget | null): string | null {
+    if (!active) return null;
+    return active.kind === 'session' ? (active.checkoutRoot ?? null) : active.folder;
+  }
+
+  function expectedCheckoutRoot(): string | undefined {
+    return checkoutRoot ?? status?.checkoutRoot ?? targetCheckoutRoot(target) ?? undefined;
+  }
 
   let initializedTargetKey: string | null = null;
 
@@ -74,6 +89,7 @@
       model = createPullRequestFlowModel();
       baseChoices = [];
       baseMenuOpen = false;
+      checkoutRoot = targetCheckoutRoot(target);
       void initialize();
     });
   });
@@ -95,15 +111,18 @@
       model = failPullRequest(model, 'No repository is selected.');
       return;
     }
+    const activeTarget = target;
     const signal = reads.next();
     try {
-      const expectedSource = await resolveExpectedSourceForTarget(target, signal);
+      const expectedSource = await resolveExpectedSourceForTarget(activeTarget, signal);
       if (disposed || signal.aborted) return;
       const [statusDto, branchList] = await Promise.all([
         fetchGitStatus(session, { signal, expectedSource }),
         fetchGitBranches(session, { signal, expectedSource })
       ]);
       if (disposed || signal.aborted) return;
+      checkoutRoot =
+        statusDto.checkoutRoot ?? status?.checkoutRoot ?? targetCheckoutRoot(activeTarget);
       const branch = statusDto.branch ?? status?.branch ?? '';
       const base = branchList.defaultBranch || 'main';
       const names = (branchList.branches ?? []).map((b) => b.name);
@@ -111,22 +130,27 @@
       model = setPullRequestContext(model, { branch, base });
       model = { ...model, state: 'ready' };
     } catch (error) {
-      if (!disposed) model = failPullRequest(model, error);
+      invalidateExpectedSourceIfStale(error, activeTarget.machine);
+      if (!disposed && !signal.aborted && !isSocketAbort(error)) {
+        model = failPullRequest(model, error);
+      }
     }
   }
 
   async function generateDetails(): Promise<void> {
     const session = sessionField();
     if (!target || !session || busy) return;
+    const activeTarget = target;
     activeOp?.dispose();
     model = beginPullRequestGeneration(model);
     try {
-      const expectedSource = await resolveExpectedSourceForTarget(target);
+      const expectedSource = await resolveExpectedSourceForTarget(activeTarget);
       if (disposed) return;
       activeOp = launchGitOperation({
         action: 'draftPr',
         session,
         expectedSource,
+        expectedCheckoutRoot: expectedCheckoutRoot(),
         args: { base: model.base },
         onComplete(opStatus) {
           activeOp = null;
@@ -138,15 +162,18 @@
               description: drafted.description ?? ''
             });
           } else {
+            invalidateExpectedSourceIfStale(opStatus.error, activeTarget.machine);
             model = failPullRequest(model, opStatus.error || 'Could not draft pull request details.');
           }
         },
         onTransportError(message) {
           activeOp = null;
+          invalidateExpectedSourceIfStale(message, activeTarget.machine);
           if (!disposed) model = failPullRequest(model, message);
         }
       });
     } catch (error) {
+      invalidateExpectedSourceIfStale(error, activeTarget.machine);
       if (!disposed) model = failPullRequest(model, error);
     }
   }
@@ -154,15 +181,17 @@
   async function createPullRequest(): Promise<void> {
     const session = sessionField();
     if (!target || !session || !canCreate || busy) return;
+    const activeTarget = target;
     activeOp?.dispose();
     model = beginPullRequestPush(model);
     try {
-      const expectedSource = await resolveExpectedSourceForTarget(target);
+      const expectedSource = await resolveExpectedSourceForTarget(activeTarget);
       if (disposed) return;
       activeOp = launchGitOperation({
         action: 'createPr',
         session,
         expectedSource,
+        expectedCheckoutRoot: expectedCheckoutRoot(),
         args: {
           base: model.base,
           title: model.title.trim(),
@@ -185,15 +214,18 @@
               model = failPullRequest(model, 'Pull request created without a number.');
             }
           } else {
+            invalidateExpectedSourceIfStale(opStatus.error, activeTarget.machine);
             model = failPullRequest(model, opStatus.error || 'Could not create pull request.');
           }
         },
         onTransportError(message) {
           activeOp = null;
+          invalidateExpectedSourceIfStale(message, activeTarget.machine);
           if (!disposed) model = failPullRequest(model, message);
         }
       });
     } catch (error) {
+      invalidateExpectedSourceIfStale(error, activeTarget.machine);
       if (!disposed) model = failPullRequest(model, error);
     }
   }
@@ -201,9 +233,10 @@
   async function pollStatus(): Promise<void> {
     const session = sessionField();
     if (disposed || !target || !session || model.number === null) return;
+    const activeTarget = target;
     const signal = reads.next();
     try {
-      const expectedSource = await resolveExpectedSourceForTarget(target, signal);
+      const expectedSource = await resolveExpectedSourceForTarget(activeTarget, signal);
       if (disposed || signal.aborted) return;
       const detail = await fetchPullRequestDetail(
         { session, number: model.number, expectedSource },
@@ -223,7 +256,8 @@
         checkSummary: summarizeChecks(checks)
       });
     } catch (error) {
-      if (!disposed && !signal.aborted) {
+      invalidateExpectedSourceIfStale(error, activeTarget.machine);
+      if (!disposed && !signal.aborted && !isSocketAbort(error)) {
         model = { ...model, error: error instanceof Error ? error.message : String(error) };
       }
     }

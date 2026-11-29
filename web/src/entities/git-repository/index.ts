@@ -112,7 +112,13 @@ export {
   type GitTaskLinkOptions,
   type GitTaskSearchTarget
 } from './model/gitTaskLinks';
-export { clearExpectedSourceCache, resolveExpectedSourceForTarget } from './model/gitSourceGuard';
+export {
+  clearExpectedSourceCache,
+  invalidateExpectedSourceIfStale,
+  isSourceChangedError,
+  resolveExpectedSourceForProject,
+  resolveExpectedSourceForTarget
+} from './model/gitSourceGuard';
 export {
   checkoutRefusalSentence,
   startCheckoutBranchSwitch,

@@ -1,6 +1,10 @@
 <script lang="ts">
   import { onDestroy, untrack } from 'svelte';
-  import { resolveExpectedSourceForTarget } from '@/entities/git-repository';
+  import {
+    clearExpectedSourceCache,
+    invalidateExpectedSourceIfStale,
+    resolveExpectedSourceForTarget
+  } from '@/entities/git-repository';
   import { projectDirectoryStore } from '@/entities/project';
   import {
     backendGap,
@@ -16,6 +20,7 @@
     workbenchTargetSessionField,
     type WorkbenchTarget
   } from '@/shared/routing';
+  import type { PullRequestOwnerProject } from '../model/pullRequestActions';
   import {
     dotnetPullRequestState,
     githubRepositorySlug,
@@ -64,11 +69,24 @@
       'All projects'
   );
 
-  function resolveProjectId(repository: string): string | null {
+  function resolveProject(repository: string): PullRequestOwnerProject | null {
     const match = githubProjects.find(
       (entry) => entry.slug.toLowerCase() === repository.toLowerCase()
     );
-    return match?.project.id ?? (target?.projectId ?? null);
+    if (match) {
+      return {
+        id: match.project.id,
+        machine: match.project.machine,
+        rootPath: match.project.rootPath
+      };
+    }
+    if (target?.projectId) {
+      const byTarget = projectDirectoryStore.getById(target.projectId);
+      if (byTarget && githubRepositorySlug(byTarget.repoKey)?.toLowerCase() === repository.toLowerCase()) {
+        return { id: byTarget.id, machine: byTarget.machine, rootPath: byTarget.rootPath };
+      }
+    }
+    return null;
   }
 
   function sessionField(): string | null {
@@ -117,6 +135,7 @@
       totalCount = result.total ?? items.length;
       loaded = true;
     } catch (reason) {
+      invalidateExpectedSourceIfStale(reason, target?.machine);
       if (current !== generation || signal.aborted || isSocketAbort(reason)) return;
       error = reason instanceof Error ? reason.message : String(reason);
       if (reset) {
@@ -173,7 +192,7 @@
     <PullRequestDetailView
       pr={pullRequestSelection.selected}
       {target}
-      {resolveProjectId}
+      {resolveProject}
       onBack={() => (pullRequestSelection.selected = null)}
       onMerged={(repository, number) => {
         items = items.filter((item) => item.repository !== repository || item.number !== number);
@@ -208,7 +227,10 @@
         projectFilter = next;
         void load(true);
       }}
-      onRefresh={() => void load(true)}
+      onRefresh={() => {
+        clearExpectedSourceCache(target?.machine);
+        void load(true);
+      }}
       onLoadMore={() => void load(false)}
       onSelect={(item) => (pullRequestSelection.selected = item)}
     />
