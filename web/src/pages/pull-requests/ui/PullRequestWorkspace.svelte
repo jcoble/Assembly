@@ -25,6 +25,7 @@
     ACTIVE_REMOTE_TARGET_FILTER,
     dotnetPullRequestQuery,
     githubRepositorySlug,
+    resolvePullRequestOwnerProject,
     type PullRequestScope,
     type PullRequestState
   } from '../model/pullRequestSearch';
@@ -104,43 +105,17 @@
   }
 
   function resolveProject(repository: string): PullRequestOwnerProject | null {
-    if (projectFilter === ACTIVE_REMOTE_TARGET_FILTER) return null;
-    const lower = repository.toLowerCase();
-    const chosen = githubProjects.find((entry) => entry.project.id === projectFilter);
-    if (chosen && chosen.slug.toLowerCase() === lower) {
-      return {
-        id: chosen.project.id,
-        machine: chosen.project.machine,
-        rootPath: chosen.project.rootPath
-      };
-    }
-    if (target?.projectId) {
-      const byTarget = projectDirectoryStore.getById(target.projectId);
-      if (
-        byTarget &&
-        byTarget.machine === target.machine &&
-        githubRepositorySlug(byTarget.repoKey)?.toLowerCase() === lower
-      ) {
-        return { id: byTarget.id, machine: byTarget.machine, rootPath: byTarget.rootPath };
-      }
-    }
-    const localMatch = localGithubProjects.find((entry) => entry.slug.toLowerCase() === lower);
-    if (localMatch) {
-      return {
-        id: localMatch.project.id,
-        machine: localMatch.project.machine,
-        rootPath: localMatch.project.rootPath
-      };
-    }
-    const anyMatch = githubProjects.find((entry) => entry.slug.toLowerCase() === lower);
-    if (anyMatch) {
-      return {
-        id: anyMatch.project.id,
-        machine: anyMatch.project.machine,
-        rootPath: anyMatch.project.rootPath
-      };
-    }
-    return null;
+    return resolvePullRequestOwnerProject({
+      repository,
+      projectFilter,
+      projects: githubProjects.map((entry) => ({
+        id: entry.project.id,
+        machine: entry.project.machine,
+        rootPath: entry.project.rootPath,
+        slug: entry.slug
+      })),
+      target
+    });
   }
 
   async function load(reset: boolean): Promise<void> {

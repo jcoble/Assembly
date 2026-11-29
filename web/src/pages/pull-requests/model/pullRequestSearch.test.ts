@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  ACTIVE_REMOTE_TARGET_FILTER,
   dotnetPullRequestQuery,
   dotnetPullRequestState,
-  githubRepositorySlug
+  githubRepositorySlug,
+  resolvePullRequestOwnerProject
 } from './pullRequestSearch.ts';
 
 test('dotnetPullRequestState maps all PR filter states and open scopes without gaps', () => {
@@ -44,4 +46,76 @@ test('githubRepositorySlug extracts owner/repo from github.com repoKeys only', (
   assert.equal(githubRepositorySlug('github.com/jcoble/Assembly/'), 'jcoble/Assembly');
   assert.equal(githubRepositorySlug('gitlab.com/jcoble/Assembly'), null);
   assert.equal(githubRepositorySlug(null), null);
+});
+
+test('resolvePullRequestOwnerProject keeps "All local projects" on the local owner when active target is remote', () => {
+  const localProject = {
+    id: 'proj-local',
+    machine: 'local',
+    rootPath: '/Users/jesse/dev/Assembly',
+    slug: 'jcoble/Assembly'
+  };
+  const remoteProject = {
+    id: 'proj-remote',
+    machine: 'workbox-test',
+    rootPath: '/home/blackcolours/dev/Assembly',
+    slug: 'jcoble/Assembly'
+  };
+  const remoteTarget = { machine: 'workbox-test', projectId: remoteProject.id };
+
+  // Choosing "All local projects" (projectFilter === '') must resolve the local owner,
+  // never the active remote target sharing the same repository slug.
+  assert.deepEqual(
+    resolvePullRequestOwnerProject({
+      repository: 'jcoble/Assembly',
+      projectFilter: '',
+      projects: [remoteProject, localProject],
+      target: remoteTarget
+    }),
+    { id: 'proj-local', machine: 'local', rootPath: '/Users/jesse/dev/Assembly' }
+  );
+
+  // Explicitly selecting the remote project resolves the remote owner.
+  assert.deepEqual(
+    resolvePullRequestOwnerProject({
+      repository: 'jcoble/Assembly',
+      projectFilter: remoteProject.id,
+      projects: [remoteProject, localProject],
+      target: remoteTarget
+    }),
+    { id: 'proj-remote', machine: 'workbox-test', rootPath: '/home/blackcolours/dev/Assembly' }
+  );
+
+  // Explicitly selecting a project with a different slug refuses to cross over to another machine.
+  assert.equal(
+    resolvePullRequestOwnerProject({
+      repository: 'jcoble/OtherRepo',
+      projectFilter: remoteProject.id,
+      projects: [remoteProject, localProject],
+      target: remoteTarget
+    }),
+    null
+  );
+
+  // Active remote target sentinel returns null so detail/file calls route through the session target.
+  assert.equal(
+    resolvePullRequestOwnerProject({
+      repository: 'jcoble/Assembly',
+      projectFilter: ACTIVE_REMOTE_TARGET_FILTER,
+      projects: [remoteProject, localProject],
+      target: remoteTarget
+    }),
+    null
+  );
+
+  // When no local GitHub projects exist at all, "All local projects" falls back to the remote target.
+  assert.deepEqual(
+    resolvePullRequestOwnerProject({
+      repository: 'jcoble/Assembly',
+      projectFilter: '',
+      projects: [remoteProject],
+      target: remoteTarget
+    }),
+    { id: 'proj-remote', machine: 'workbox-test', rootPath: '/home/blackcolours/dev/Assembly' }
+  );
 });

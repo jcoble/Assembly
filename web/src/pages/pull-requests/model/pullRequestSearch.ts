@@ -87,3 +87,70 @@ export function githubRepositorySlug(repoKey: string | null | undefined): string
   const slug = raw.slice('github.com/'.length).replace(/\.git$/i, '').replace(/\/+$/, '');
   return slug.includes('/') ? slug : null;
 }
+
+export interface PullRequestProjectCandidate {
+  id: string;
+  machine: string;
+  rootPath: string;
+  slug: string;
+}
+
+export interface PullRequestOwnerTargetHint {
+  machine: string;
+  projectId?: string | null;
+}
+
+export interface ResolvedPullRequestOwner {
+  id: string;
+  machine: string;
+  rootPath: string;
+}
+
+function toOwner(entry: PullRequestProjectCandidate): ResolvedPullRequestOwner {
+  return { id: entry.id, machine: entry.machine, rootPath: entry.rootPath };
+}
+
+/**
+ * Resolves the owning project for PR detail/file/mutation calls in lockstep with
+ * the active PR list filter so choosing "All local projects" stays on a local
+ * project owner even when the active session target is on a remote machine.
+ */
+export function resolvePullRequestOwnerProject(args: {
+  repository: string;
+  projectFilter: string;
+  projects: readonly PullRequestProjectCandidate[];
+  target: PullRequestOwnerTargetHint | null;
+}): ResolvedPullRequestOwner | null {
+  if (args.projectFilter === ACTIVE_REMOTE_TARGET_FILTER) return null;
+  const lower = args.repository.toLowerCase();
+
+  if (args.projectFilter !== '') {
+    const chosen = args.projects.find((entry) => entry.id === args.projectFilter);
+    if (!chosen) return null;
+    return chosen.slug.toLowerCase() === lower ? toOwner(chosen) : null;
+  }
+
+  const localProjects = args.projects.filter((entry) => entry.machine === 'local');
+  if (localProjects.length > 0) {
+    if (args.target?.machine === 'local' && args.target.projectId) {
+      const activeLocal = localProjects.find(
+        (entry) => entry.id === args.target?.projectId && entry.slug.toLowerCase() === lower
+      );
+      if (activeLocal) return toOwner(activeLocal);
+    }
+    const localMatch = localProjects.find((entry) => entry.slug.toLowerCase() === lower);
+    return localMatch ? toOwner(localMatch) : null;
+  }
+
+  if (args.target?.projectId) {
+    const byTarget = args.projects.find(
+      (entry) =>
+        entry.id === args.target?.projectId &&
+        entry.machine === args.target.machine &&
+        entry.slug.toLowerCase() === lower
+    );
+    if (byTarget) return toOwner(byTarget);
+  }
+  const anyMatch = args.projects.find((entry) => entry.slug.toLowerCase() === lower);
+  return anyMatch ? toOwner(anyMatch) : null;
+}
