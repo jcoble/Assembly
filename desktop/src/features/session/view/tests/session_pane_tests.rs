@@ -500,6 +500,32 @@ fn staying_near_top_after_an_older_page_keeps_paging_without_scrolling_down(
     );
 }
 
+// Kind 2 regression (Codex P1): an empty older page with hasBefore=true must never spin on_page in a loop.
+#[gpui::test]
+fn empty_older_page_with_has_before_stops_paging_instead_of_looping(cx: &mut TestAppContext) {
+    let (pane, client, cx) = open(cx);
+    show(&pane, "s1", cx);
+    client.queue_answer(Ok(page(users(30..=60), true, None)));
+    jump(&client, 60, cx);
+    client.queue_answer(Ok(page(vec![], true, None)));
+    client.queue_answer(Ok(page(vec![], true, None)));
+    pane.update(cx, |pane, cx| {
+        pane.timeline
+            .update(cx, |timeline, cx| timeline.scroll_to_row(0, cx));
+    });
+    cx.run_until_parked();
+    let pages: Vec<_> = client
+        .calls()
+        .into_iter()
+        .filter(|(call, _)| call == "rows/page")
+        .collect();
+    assert_eq!(
+        pages.len(),
+        2,
+        "initial page + one empty older page, no spin loop"
+    );
+}
+
 #[path = "session_pane_reading_tests.rs"]
 mod reading_tests;
 #[path = "session_pane_recovery_tests.rs"]

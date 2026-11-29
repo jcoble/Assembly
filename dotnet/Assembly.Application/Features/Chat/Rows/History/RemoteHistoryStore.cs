@@ -60,7 +60,14 @@ public sealed class RemoteHistoryStore(IAppDatabase db)
             new SqlArg("$machine", machine), new SqlArg("$session", sessionId));
 
     /// <summary>Pages cached remote rows using the exact same byte-budget slicing as local <see cref="RowStore.PageBefore"/>.</summary>
-    public RowPage PageBefore(string machine, string sessionId, long before, int limit, int? maxBytes, CancellationToken ct = default)
+    public RowPage PageBefore(
+        string machine,
+        string sessionId,
+        long before,
+        int limit,
+        int? maxBytes,
+        CancellationToken ct = default,
+        bool localOnly = false)
     {
         var picked = 0L;
         var rows = _db.Query(Schema.RemotePageBefore, reader =>
@@ -81,9 +88,12 @@ public sealed class RemoteHistoryStore(IAppDatabase db)
         }, ct, new SqlArg("$machine", machine), new SqlArg("$session", sessionId), new SqlArg("$before", before), new SqlArg("$limit", limit));
 
         var page = RowStore.ApplyByteBudget(rows, picked, limit, maxBytes);
-        var coverage = GetCoverage(machine, sessionId, ct);
-        if (coverage is not null && !coverage.StartComplete)
-            page = page with { HasBefore = true };
+        if (!localOnly)
+        {
+            var coverage = GetCoverage(machine, sessionId, ct);
+            if (coverage is not null && !coverage.StartComplete)
+                page = page with { HasBefore = true };
+        }
         return page;
     }
 
@@ -134,6 +144,12 @@ public sealed class RemoteHistoryStore(IAppDatabase db)
         {
             var prepared = EnsureMarkdownBlocks(row.Kind, row.Payload);
             UpsertRow(scope, machine, row.SessionId, row.Seq, row.RunId, row.ItemId, row.Kind, prepared, row.CreatedAt);
+            if (row.Kind == RowKind.Tool && !string.IsNullOrEmpty(row.ItemId))
+            {
+                // Invalidate any partial tool detail cached while the tool was running so the next read fetches final output.
+                scope.Execute("DELETE FROM remote_tool_details WHERE machine = $machine AND session_id = $session AND item_id = $item;",
+                    new SqlArg("$machine", machine), new SqlArg("$session", row.SessionId), new SqlArg("$item", row.ItemId));
+            }
             var existing = ReadCoverage(scope, machine, row.SessionId);
             var nextLow = MinNullable(existing?.LowSeq, row.Seq);
             var nextHigh = MaxNullable(existing?.HighSeq, row.Seq);
@@ -196,6 +212,27 @@ public sealed class RemoteHistoryStore(IAppDatabase db)
             WHERE h.route_machine = $route AND d.session_id = $session AND d.item_id = $item
             ORDER BY h.updated_at DESC LIMIT 1;
             """, ReadToolDetail, ct, new SqlArg("$route", routeMachine), new SqlArg("$session", sessionId), new SqlArg("$item", itemId));
+
+    /// <summary>True only when the newest cached row for this tool is already in a terminal state (completed/failed/cancelled).</summary>
+    public bool IsToolTerminal(string machine, string sessionId, string itemId, CancellationToken ct = default) =>
+        IsTerminalToolState(_db.QueryFirst("""
+            SELECT json_extract(payload, '$.state') FROM remote_rows
+            WHERE machine = $machine AND session_id = $session AND kind = 'tool' AND item_id = $item
+            ORDER BY seq DESC LIMIT 1;
+            """, row => Text(row, 0), ct, new SqlArg("$machine", machine), new SqlArg("$session", sessionId), new SqlArg("$item", itemId)));
+
+    /// <summary>True only when the newest cached row for this tool under the route machine is already terminal.</summary>
+    public bool IsToolTerminalByRoute(string routeMachine, string sessionId, string itemId, CancellationToken ct = default) =>
+        IsTerminalToolState(_db.QueryFirst("""
+            SELECT json_extract(r.payload, '$.state')
+            FROM remote_rows r
+            JOIN remote_history h ON h.machine = r.machine AND h.session_id = r.session_id
+            WHERE h.route_machine = $route AND r.session_id = $session AND r.kind = 'tool' AND r.item_id = $item
+            ORDER BY h.updated_at DESC, r.seq DESC LIMIT 1;
+            """, row => Text(row, 0), ct, new SqlArg("$route", routeMachine), new SqlArg("$session", sessionId), new SqlArg("$item", itemId)));
+
+    private static bool IsTerminalToolState(string? state) =>
+        state is "completed" or "failed" or "cancelled";
 
     /// <summary>Purges one remote session's local cache (called when its authoritative remote journal shrank or reset).</summary>
     public void PurgeSession(string machine, string sessionId) =>

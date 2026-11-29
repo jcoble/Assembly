@@ -152,13 +152,23 @@ internal sealed class RowsFeature : IFeature
         }, bulk: true);
         calls.Read(Topic, "tool", RowJsonContext.Rows.ToolArgs, RowJsonContext.Rows.ToolDetail, async (args, call) =>
         {
-            StoredToolCall? tool = null;
+            StoredToolCall? cached = null;
+            var cachedTerminal = false;
             var expected = args.ExpectedSource ?? call.ExpectedSource;
             if (_remoteHistory is not null && expected is { RouteMachine.Length: > 0 })
-                tool = _remoteHistory.ReadToolCall(expected.Machine, args.Session, args.Item, call.Cancellation);
+            {
+                cached = _remoteHistory.ReadToolCall(expected.Machine, args.Session, args.Item, call.Cancellation);
+                if (cached is not null)
+                    cachedTerminal = _remoteHistory.IsToolTerminal(expected.Machine, args.Session, args.Item, call.Cancellation);
+            }
             var session = _sessions.Get(args.Session);
-            if (tool is null && _remoteHistory is not null && session?.Machine is { Length: > 0 } route)
-                tool = _remoteHistory.ReadToolCallByRoute(route, args.Session, args.Item, call.Cancellation);
+            if (cached is null && _remoteHistory is not null && session?.Machine is { Length: > 0 } route)
+            {
+                cached = _remoteHistory.ReadToolCallByRoute(route, args.Session, args.Item, call.Cancellation);
+                if (cached is not null)
+                    cachedTerminal = _remoteHistory.IsToolTerminalByRoute(route, args.Session, args.Item, call.Cancellation);
+            }
+            var tool = cachedTerminal ? cached : null;
             if (tool is null && session is not null)
             {
                 try
@@ -167,13 +177,14 @@ internal sealed class RowsFeature : IFeature
                 }
                 catch (MachineUnreachable) when (session.Machine is { Length: > 0 })
                 {
-                    // Offline fallback: check legacy local tool_details (e.g. seeded sessions) before failing.
-                    tool = _store.ToolCallPrefix(args.Session, args.Item, ToolCap, ToolCap, call.Cancellation);
+                    // Offline fallback: serve the last cached partial detail or legacy local tool_details before failing.
+                    tool = cached ?? _store.ToolCallPrefix(args.Session, args.Item, ToolCap, ToolCap, call.Cancellation);
                     if (tool is null) throw;
                 }
                 if (tool is not null && _remoteHistory is not null && expected is { RouteMachine.Length: > 0 })
                     _remoteHistory.SaveToolDetail(expected.Machine, args.Session, args.Item, tool);
             }
+            tool ??= cached;
             if (tool is null)
                 throw new CallFailed("unknown tool call");
             var (output, outputBytes) = Cut(tool.Output, tool.OutputBytes);

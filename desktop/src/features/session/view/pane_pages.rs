@@ -79,13 +79,20 @@ impl SessionPane {
             self.refresh(Change::Nothing, cx);
             return;
         };
-        self.failed_before = None;
+        let prev_oldest = self.view.oldest;
         if first {
             self.retry_first = None;
             // What the backend says runs now, so a run that ended while the socket was away stops counting.
             self.known_run = page.active_run_id;
         }
         self.view.prepend_page(page.rows, page.has_before);
+        if !first && self.view.has_before && self.view.oldest == prev_oldest {
+            // No cursor progress (e.g. partial offline cache exhausted): stop asking for the same
+            // cursor again until a live reopen/upgrade replaces the view.
+            self.failed_before = Some(before);
+        } else {
+            self.failed_before = None;
+        }
         if first {
             for row in self.held.take().unwrap_or_default() {
                 self.view.apply(&row);
@@ -94,8 +101,10 @@ impl SessionPane {
         self.refresh(Change::Nothing, cx);
         // If the reader is still near the top after an older page prepends (e.g. a few tall rows filled
         // the 512 KB byte budget, or they reached row 0 while loading), keep paging instead of stalling.
+        // Require the oldest cursor to move so an empty/unavailable page never loops while offline.
         if !first
             && self.view.has_before
+            && self.view.oldest != prev_oldest
             && !self.loading
             && self.failed_before != self.view.oldest
             && self.timeline.read(cx).is_near_top(cx)

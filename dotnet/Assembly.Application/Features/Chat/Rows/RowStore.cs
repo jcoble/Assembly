@@ -291,7 +291,7 @@ public sealed partial class RowStore
         if (trimmed.Count == 0)
             return new RowPage([], hasBefore, null, 0);
 
-        var budget = maxBytes is > 0 ? Math.Clamp(maxBytes.Value, 1, MaxPageBytes) : MaxPageBytes;
+        var budget = maxBytes is > 0 ? Math.Clamp(maxBytes.Value, 1, MaxPageBytes) : int.MaxValue;
         var totalBytes = 0;
         var includedItems = 0;
         var startIndex = trimmed.Count;

@@ -168,7 +168,7 @@ internal sealed class SessionRowSources(IAppDatabase db, SessionStore sessions, 
             PageAsync(before, limit, null, ct);
         public override Task<JsonElement> PageAsync(long before, int limit, int? maxBytes, CancellationToken ct)
         {
-            var page = cache.PageBefore(source.Machine, session, before, limit, maxBytes, ct);
+            var page = cache.PageBefore(source.Machine, session, before, limit, maxBytes, ct, localOnly: true);
             return Task.FromResult(RowsFeature.PageJson(page, activeRun: null));
         }
         public override Task<SubagentPage> SubagentsAsync(string? after, int limit, CancellationToken ct) =>

@@ -252,4 +252,40 @@ public sealed class RemoteHistorySyncTests
         Assert.Equal(0, after);
         Assert.Equal("retired", state);
     }
+
+    // Kind 2 regression (Codex P1 + P2): offline paging over a partial cache must stop at the oldest
+    // cached row (HasBefore=false), and live tool row updates must invalidate partial cached tool details.
+    [Fact]
+    public void Offline_partial_cache_stops_paging_at_oldest_cached_row_and_live_tool_update_invalidates_stale_detail()
+    {
+        using var f = new EngineFixture();
+        var cache = new RemoteHistoryStore(f.Db);
+        using var runningToolDoc = JsonDocument.Parse("""{"name":"sh","state":"started","summary":"running","hasDetail":true,"kind":"execute"}""");
+        using var doneToolDoc = JsonDocument.Parse("""{"name":"sh","state":"completed","summary":"done","hasDetail":true,"kind":"execute"}""");
+        var chunk = new HistoryChunkPayload(
+            [new HistoryChunkRow(10, "r1", "t1", RowKind.Tool, runningToolDoc.RootElement.Clone(), 1000)],
+            [new HistoryChunkToolDetail("t1", "running", "echo hi", "partial", null, null, 7, 0)]);
+
+        cache.SaveChunk("remote-m", "workbox-test", "s-part", chunk, remoteHighSeq: 10, rowCount: 5, totalBytes: 5000, coveredBytes: 1000, nowMs: 1000);
+
+        // Partial download (StartComplete=false): online paging knows older remote rows exist,
+        // while offline localOnly paging stops cleanly at the oldest cached row.
+        var onlinePage = cache.PageBefore("remote-m", "s-part", long.MaxValue, 50, RowStore.DefaultPageBytes, localOnly: false);
+        Assert.True(onlinePage.HasBefore);
+        var offlinePage = cache.PageBefore("remote-m", "s-part", long.MaxValue, 50, RowStore.DefaultPageBytes, localOnly: true);
+        Assert.False(offlinePage.HasBefore);
+        var offlineBeyondOldest = cache.PageBefore("remote-m", "s-part", 10, 50, RowStore.DefaultPageBytes, localOnly: true);
+        Assert.Empty(offlineBeyondOldest.Rows);
+        Assert.False(offlineBeyondOldest.HasBefore);
+
+        // Partial detail for a still-running tool is not treated as terminal, and a live update invalidates it.
+        Assert.NotNull(cache.ReadToolCall("remote-m", "s-part", "t1"));
+        Assert.False(cache.IsToolTerminal("remote-m", "s-part", "t1"));
+
+        cache.SaveLiveRow("remote-m", "workbox-test",
+            new StoredRow("s-part", 11, "r1", "t1", RowKind.Tool, doneToolDoc.RootElement.Clone(), 1005), nowMs: 1005);
+
+        Assert.Null(cache.ReadToolCall("remote-m", "s-part", "t1"));
+        Assert.True(cache.IsToolTerminal("remote-m", "s-part", "t1"));
+    }
 }
