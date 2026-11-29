@@ -31,6 +31,7 @@ public sealed class PhoneHost : IAsyncDisposable
 
     internal PhoneDevices Devices { get; }
     internal PhonePairing Pairing { get; }
+    internal PhoneFilesGitHandlers? FilesGit => _server?.FilesGit;
     public IFeature AdminCalls { get; }
     public Uri? Address => _server?.Address;
 

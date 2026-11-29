@@ -6,6 +6,9 @@ import '../../core/api/machine_client.dart';
 import '../../core/live/live_providers.dart';
 import '../runs/runs_repository.dart';
 
+/// One action button on an [InboxItem].
+typedef InboxOption = ({String id, String label, String style, bool needsText});
+
 /// One thing waiting for the owner (spec §5.3 `InboxItem`).
 class InboxItem {
   InboxItem.fromJson(Map<String, dynamic> json)
@@ -27,7 +30,12 @@ class InboxItem {
       ],
       options = [
         for (final o in (json['options'] as List?) ?? const [])
-          (id: '${o['id']}', label: '${o['label']}', style: '${o['style']}'),
+          (
+            id: '${o['id']}',
+            label: '${o['label']}',
+            style: '${o['style']}',
+            needsText: o['needsText'] == true,
+          ),
       ],
       createdAt = json['createdAt'] as int? ?? 0,
       version = json['version'] as int;
@@ -47,7 +55,7 @@ class InboxItem {
   final List<({String label, String? text, String? url})> evidence;
 
   /// The backend's buttons, in its order; style is primary, neutral or danger.
-  final List<({String id, String label, String style})> options;
+  final List<InboxOption> options;
   final int createdAt;
   final int version;
 }
@@ -84,11 +92,16 @@ class InboxRepository {
 
   /// True when the answer was taken (204), false when another answer got
   /// there first (409 stale). Anything else throws [ApiException].
-  Future<bool> answer(InboxItem item, String optionId) async {
+  Future<bool> answer(InboxItem item, String optionId, {String? text}) async {
+    final trimmed = text?.trim();
     try {
       await _dio.post<void>(
         'inbox/${Uri.encodeComponent(item.id)}/answer',
-        data: {'optionId': optionId, 'version': item.version},
+        data: {
+          'optionId': optionId,
+          'version': item.version,
+          if (trimmed != null && trimmed.isNotEmpty) 'text': trimmed,
+        },
       );
       return true;
     } on DioException catch (e) {
@@ -157,8 +170,8 @@ class InboxNotifier extends AsyncNotifier<Inbox> {
   /// Sends the owner's choice of one of [item]'s own options. A taken answer
   /// drops the card; a stale one marks it "Already answered elsewhere" and
   /// refetches. Other refusals throw [ApiException] and keep the card.
-  Future<void> answer(InboxItem item, String optionId) async {
-    if (await _repo.answer(item, optionId)) {
+  Future<void> answer(InboxItem item, String optionId, {String? text}) async {
+    if (await _repo.answer(item, optionId, text: text)) {
       _generation++;
       final current = state.value;
       if (ref.mounted && current != null) {

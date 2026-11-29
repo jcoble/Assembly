@@ -26,6 +26,11 @@ internal sealed class PhoneFilesGitHandlers(
     internal const int MaxSaveBodyBytes = 6 * MaxFileBytes + PhonePairRoutes.MaxBodyBytes;
     private const int MaxDiffBytes = 256 * 1024;
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+    private readonly Lock _fileLocksGate = new();
+    private readonly Dictionary<string, RefCountedLock> _fileLocks =
+        new(OperatingSystem.IsLinux() ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase);
+
+    internal Func<CancellationToken, Task>? BeforeSaveMoveForTest { get; set; }
 
     public async Task ListFilesAsync(HttpContext context)
     {
@@ -156,6 +161,7 @@ internal sealed class PhoneFilesGitHandlers(
         var resolved = ResolveSessionPath(context, relative, out var errorStatus, out var errorMessage);
         if (resolved is null) { await JsonReply.ErrorAsync(context, errorStatus, errorMessage); return; }
         var (_, target) = resolved.Value;
+        using var fileLock = await AcquireFileLockAsync(target, context.RequestAborted);
         if (Directory.Exists(target)) { await JsonReply.ErrorAsync(context, StatusCodes.Status400BadRequest, "Not a file"); return; }
         if (!File.Exists(target)) { await JsonReply.ErrorAsync(context, StatusCodes.Status404NotFound, NoFile); return; }
 
@@ -172,6 +178,7 @@ internal sealed class PhoneFilesGitHandlers(
         {
             await File.WriteAllBytesAsync(temp, newBytes, context.RequestAborted);
             if (mode is { } unixMode && !OperatingSystem.IsWindows()) File.SetUnixFileMode(temp, unixMode);
+            if (BeforeSaveMoveForTest is { } beforeMove) await beforeMove(context.RequestAborted);
             File.Move(temp, target, overwrite: true);
         }
         finally
@@ -525,5 +532,47 @@ internal sealed class PhoneFilesGitHandlers(
             else current = next;
         }
         return Path.TrimEndingDirectorySeparator(current);
+    }
+
+    private async Task<FileLockLease> AcquireFileLockAsync(string canonicalPath, CancellationToken ct)
+    {
+        RefCountedLock entry;
+        lock (_fileLocksGate)
+        {
+            if (!_fileLocks.TryGetValue(canonicalPath, out entry!))
+                _fileLocks[canonicalPath] = entry = new RefCountedLock();
+            entry.Waiters++;
+        }
+        try
+        {
+            await entry.Semaphore.WaitAsync(ct);
+            return new FileLockLease(this, canonicalPath, entry);
+        }
+        catch { ReleaseFileLockRef(canonicalPath, entry); throw; }
+    }
+
+    private void ReleaseFileLockRef(string canonicalPath, RefCountedLock entry)
+    {
+        lock (_fileLocksGate)
+        {
+            if (--entry.Waiters == 0)
+            {
+                _fileLocks.Remove(canonicalPath);
+                entry.Semaphore.Dispose();
+            }
+        }
+    }
+
+    private sealed class RefCountedLock { public SemaphoreSlim Semaphore { get; } = new(1, 1); public int Waiters; }
+
+    private sealed class FileLockLease(PhoneFilesGitHandlers owner, string path, RefCountedLock entry) : IDisposable
+    {
+        private int _disposed;
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            entry.Semaphore.Release();
+            owner.ReleaseFileLockRef(path, entry);
+        }
     }
 }

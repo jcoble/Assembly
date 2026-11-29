@@ -25,17 +25,45 @@ class InboxScreen extends ConsumerStatefulWidget {
 class _InboxScreenState extends ConsumerState<InboxScreen> {
   final _focusKey = GlobalKey();
   final _busy = <String>{};
+  final _drafts = <String, String>{};
 
   /// Whether [InboxScreen.focusId] was missing when the inbox first loaded.
   /// Decided once, so a card this phone answers is not reported as answered
   /// elsewhere.
   bool? _focusGone;
 
-  Future<void> _answer(String machineId, InboxItem item, String option) =>
-      _send(
-        item,
-        () => ref.read(inboxProvider(machineId).notifier).answer(item, option),
-      );
+  Future<void> _answer(String machineId, InboxItem item, String optionId) async {
+    final option = item.options.where((o) => o.id == optionId).firstOrNull;
+    final draftKey = '${item.id}:$optionId';
+    String? text;
+    if (option?.needsText ?? false) {
+      text = await _promptOptionText(option!, draftKey);
+      if (text == null || !mounted) return;
+    }
+    await _send(item, () async {
+      await ref
+          .read(inboxProvider(machineId).notifier)
+          .answer(item, optionId, text: text);
+      _drafts.remove(draftKey);
+    });
+  }
+
+  Future<String?> _promptOptionText(InboxOption option, String draftKey) {
+    return showDialog<String>(
+      context: context,
+      builder: (_) => _OptionTextDialog(
+        label: option.label,
+        initialText: _drafts[draftKey] ?? '',
+        onDraftChanged: (value) {
+          if (value.isEmpty) {
+            _drafts.remove(draftKey);
+          } else {
+            _drafts[draftKey] = value;
+          }
+        },
+      ),
+    );
+  }
 
   /// More → Stop, after the owner says yes: a paused step's own Stop answer,
   /// or for a gate, which has none, the run's Stop, as on the run page.
@@ -469,6 +497,75 @@ class _Note extends StatelessWidget {
         Icon(Symbols.check_circle_rounded, size: 18, color: muted),
         const SizedBox(width: 8),
         Text(text, style: theme.textTheme.bodyMedium?.copyWith(color: muted)),
+      ],
+    );
+  }
+}
+
+class _OptionTextDialog extends StatefulWidget {
+  const _OptionTextDialog({
+    required this.label,
+    required this.initialText,
+    required this.onDraftChanged,
+  });
+
+  final String label;
+  final String initialText;
+  final ValueChanged<String> onDraftChanged;
+
+  @override
+  State<_OptionTextDialog> createState() => _OptionTextDialogState();
+}
+
+class _OptionTextDialogState extends State<_OptionTextDialog> {
+  late final TextEditingController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.initialText)
+      ..addListener(_onChanged);
+  }
+
+  void _onChanged() {
+    widget.onDraftChanged(_controller.text);
+    setState(() {});
+  }
+
+  @override
+  void dispose() {
+    _controller.removeListener(_onChanged);
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final trimmed = _controller.text.trim();
+    return AlertDialog(
+      title: Text(widget.label),
+      content: TextField(
+        controller: _controller,
+        autofocus: true,
+        minLines: 3,
+        maxLines: 6,
+        textCapitalization: TextCapitalization.sentences,
+        decoration: const InputDecoration(
+          hintText: 'Say what should change',
+          border: OutlineInputBorder(),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: trimmed.isEmpty
+              ? null
+              : () => Navigator.of(context).pop(trimmed),
+          child: Text(widget.label),
+        ),
       ],
     );
   }

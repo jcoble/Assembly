@@ -6,7 +6,9 @@ using System.Text;
 using System.Text.Json;
 using Assembly.Application.Common.Database;
 using Assembly.Application.Common.Terminals;
+using Assembly.Application.Features.Chat.Rows;
 using Assembly.Application.Features.Terminal;
+using Assembly.Domain.Rows;
 using Assembly.Infrastructure.Phone;
 using Microsoft.Extensions.Time.Testing;
 
@@ -178,6 +180,153 @@ public sealed class PhoneSecurityAndPushTests
         sentBodies.Clear();
         await push.RemindUnansweredAsync(h.Db, h.Host.Devices, startedAt, reminded, remindQuota, CancellationToken.None);
         Assert.Empty(sentBodies);
+    }
+
+    [Fact]
+    public async Task Concurrent_file_saves_with_same_version_serialize_and_reject_second_with_conflict()
+    {
+        await using var h = await PhoneServerHarness.StartAsync();
+        var repo = await h.InitGitRepoAsync();
+        var sessionId = h.CreateLocalSession(repo);
+        var (_, tokenA) = await h.PairAsync("Phone A");
+        var (_, tokenB) = await h.PairAsync("Phone B");
+
+        string version;
+        using (var readRes = await h.Http.SendAsync(h.Authed(HttpMethod.Get, $"/phone/v1/sessions/{sessionId}/file?path=README.md", tokenA)))
+        {
+            Assert.Equal(HttpStatusCode.OK, readRes.StatusCode);
+            version = (await readRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("version").GetString()!;
+        }
+
+        // Deterministic barrier: hold the first save after hash validation and before File.Move while the second arrives.
+        var firstEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var enteredCount = 0;
+        h.Host.FilesGit!.BeforeSaveMoveForTest = async ct =>
+        {
+            if (Interlocked.Increment(ref enteredCount) == 1)
+            {
+                firstEntered.TrySetResult();
+                await releaseFirst.Task.WaitAsync(ct);
+            }
+        };
+
+        var save1Task = h.Http.SendAsync(h.Authed(HttpMethod.Put, $"/phone/v1/sessions/{sessionId}/file", tokenA,
+            JsonContent.Create(new { path = "README.md", text = "edit-from-phone-A\n", version })));
+        await firstEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var save2Task = h.Http.SendAsync(h.Authed(HttpMethod.Put, $"/phone/v1/sessions/{sessionId}/file", tokenB,
+            JsonContent.Create(new { path = "README.md", text = "edit-from-phone-B\n", version })));
+
+        releaseFirst.TrySetResult();
+        using var save1 = await save1Task;
+        using var save2 = await save2Task;
+
+        Assert.Equal(HttpStatusCode.NoContent, save1.StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, save2.StatusCode);
+        Assert.Equal("changed", (await save2.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString());
+        Assert.Equal("edit-from-phone-A\n", await File.ReadAllTextAsync(Path.Combine(repo, "README.md")));
+        Assert.Equal(1, enteredCount);
+
+        // Real concurrent burst without the barrier: exactly one succeeds and the rest get 409.
+        h.Host.FilesGit.BeforeSaveMoveForTest = null;
+        string currentVersion;
+        using (var readRes = await h.Http.SendAsync(h.Authed(HttpMethod.Get, $"/phone/v1/sessions/{sessionId}/file?path=README.md", tokenA)))
+            currentVersion = (await readRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("version").GetString()!;
+
+        var burstTasks = Enumerable.Range(0, 6).Select(i => h.Http.SendAsync(h.Authed(
+            HttpMethod.Put, $"/phone/v1/sessions/{sessionId}/file", i % 2 == 0 ? tokenA : tokenB,
+            JsonContent.Create(new { path = "README.md", text = $"burst-{i}\n", version = currentVersion })))).ToArray();
+        var burstResponses = await Task.WhenAll(burstTasks);
+        try
+        {
+            var winners = burstResponses.Select((res, i) => (res, i)).Where(x => x.res.StatusCode == HttpStatusCode.NoContent).ToList();
+            var conflicts = burstResponses.Where(r => r.StatusCode == HttpStatusCode.Conflict).ToList();
+            var winner = Assert.Single(winners);
+            Assert.Equal(5, conflicts.Count);
+            Assert.Equal($"burst-{winner.i}\n", await File.ReadAllTextAsync(Path.Combine(repo, "README.md")));
+        }
+        finally
+        {
+            foreach (var r in burstResponses) r.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task Chat_catchup_after_cursor_preserves_accumulated_streaming_delta_text()
+    {
+        await using var h = await PhoneServerHarness.StartAsync();
+        var repo = await h.InitGitRepoAsync();
+        var sessionId = h.CreateLocalSession(repo);
+        var (_, token) = await h.PairAsync();
+
+        var now = h.Time.GetUtcNow().ToUnixTimeMilliseconds();
+        var initial = new RowBatch();
+        initial.Rows.Add(new NewRow("run-1", null, RowKind.User,
+            JsonSerializer.SerializeToElement(new UserPayload("Tell me a story", null, "c-1"), RowJsonContext.Rows.UserPayload), now));
+        initial.Rows.Add(new NewRow("run-1", "stream-1", RowKind.Delta,
+            JsonDocument.Parse("""{"text":"Hello "}""").RootElement.Clone(), now + 1));
+        h.Hub.Publish(sessionId, initial);
+
+        long cursorAfterFirstDelta;
+        using (var firstRes = await h.Http.SendAsync(h.Authed(HttpMethod.Get, $"/phone/v1/sessions/{sessionId}/chat", token)))
+        {
+            Assert.Equal(HttpStatusCode.OK, firstRes.StatusCode);
+            var body = await firstRes.Content.ReadFromJsonAsync<JsonElement>();
+            cursorAfterFirstDelta = body.GetProperty("cursor").GetInt64();
+            var streamItem = body.GetProperty("items").EnumerateArray().Single(i => i.GetProperty("id").GetString() == "stream-1");
+            Assert.Equal("Hello ", streamItem.GetProperty("text").GetString());
+            Assert.False(streamItem.GetProperty("done").GetBoolean());
+        }
+
+        // Missed streaming chunks while the phone's /live socket was disconnected.
+        var missed = new RowBatch();
+        missed.Rows.Add(new NewRow("run-1", "stream-1", RowKind.Delta,
+            JsonDocument.Parse("""{"text":"world"}""").RootElement.Clone(), now + 2));
+        missed.Rows.Add(new NewRow("run-1", "stream-1", RowKind.Delta,
+            JsonDocument.Parse("""{"text":"!"}""").RootElement.Clone(), now + 3));
+        h.Hub.Publish(sessionId, missed);
+
+        long cursorAfterCatchUp;
+        using (var catchUpRes = await h.Http.SendAsync(h.Authed(
+            HttpMethod.Get, $"/phone/v1/sessions/{sessionId}/chat?after={cursorAfterFirstDelta}", token)))
+        {
+            Assert.Equal(HttpStatusCode.OK, catchUpRes.StatusCode);
+            var body = await catchUpRes.Content.ReadFromJsonAsync<JsonElement>();
+            cursorAfterCatchUp = body.GetProperty("cursor").GetInt64();
+            Assert.True(cursorAfterCatchUp > cursorAfterFirstDelta);
+            var streamItem = Assert.Single(body.GetProperty("items").EnumerateArray());
+            Assert.Equal("stream-1", streamItem.GetProperty("id").GetString());
+            Assert.Equal("Hello world!", streamItem.GetProperty("text").GetString());
+            Assert.False(streamItem.GetProperty("done").GetBoolean());
+        }
+
+        // Initial page load while still streaming must also show exact accumulated text without doubling prior deltas.
+        using (var reloadRes = await h.Http.SendAsync(h.Authed(HttpMethod.Get, $"/phone/v1/sessions/{sessionId}/chat", token)))
+        {
+            Assert.Equal(HttpStatusCode.OK, reloadRes.StatusCode);
+            var body = await reloadRes.Content.ReadFromJsonAsync<JsonElement>();
+            var streamItem = body.GetProperty("items").EnumerateArray().Single(i => i.GetProperty("id").GetString() == "stream-1");
+            Assert.Equal("Hello world!", streamItem.GetProperty("text").GetString());
+            Assert.False(streamItem.GetProperty("done").GetBoolean());
+        }
+
+        // Finalizing message commits and deletes deltas; catch-up after cursor returns the finished message.
+        var finish = new RowBatch();
+        finish.Rows.Add(new NewRow("run-1", "stream-1", RowKind.Message,
+            JsonDocument.Parse("""{"text":"Hello world! Done."}""").RootElement.Clone(), now + 4));
+        h.Hub.Publish(sessionId, finish);
+
+        using (var finalRes = await h.Http.SendAsync(h.Authed(
+            HttpMethod.Get, $"/phone/v1/sessions/{sessionId}/chat?after={cursorAfterCatchUp}", token)))
+        {
+            Assert.Equal(HttpStatusCode.OK, finalRes.StatusCode);
+            var body = await finalRes.Content.ReadFromJsonAsync<JsonElement>();
+            var streamItem = Assert.Single(body.GetProperty("items").EnumerateArray());
+            Assert.Equal("stream-1", streamItem.GetProperty("id").GetString());
+            Assert.Equal("Hello world! Done.", streamItem.GetProperty("text").GetString());
+            Assert.True(streamItem.GetProperty("done").GetBoolean());
+        }
     }
 
     private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler

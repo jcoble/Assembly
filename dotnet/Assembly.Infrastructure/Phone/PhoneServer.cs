@@ -111,13 +111,15 @@ internal sealed class PhoneServer : IAsyncDisposable
     private readonly PhonePush? _push;
 
     public Uri Address { get; }
+    internal PhoneFilesGitHandlers FilesGit { get; }
 
-    private PhoneServer(WebApplication app, Uri address, PhoneSocketTracker sockets, PhonePush? push)
+    private PhoneServer(WebApplication app, Uri address, PhoneSocketTracker sockets, PhonePush? push, PhoneFilesGitHandlers filesGit)
     {
         _app = app;
         Address = address;
         _sockets = sockets;
         _push = push;
+        FilesGit = filesGit;
     }
 
     public static async Task<PhoneServer?> TryStartAsync(PhoneConfig config, PhoneServerServices services, CancellationToken ct)
@@ -177,7 +179,7 @@ internal sealed class PhoneServer : IAsyncDisposable
             services.Log.WriteLine($"Assembly phone listener on {uri}");
             var push = PhonePush.TryCreateFromKeyFile(config.FcmServiceAccountPath, services.Time, services.Log);
             push?.Start(services.Db, services.Devices, services.Engine);
-            return new PhoneServer(app, uri, sockets, push);
+            return new PhoneServer(app, uri, sockets, push, filesGit);
         }
         catch (Exception error) when (error is not OperationCanceledException)
         {

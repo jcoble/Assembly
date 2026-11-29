@@ -7,11 +7,17 @@ import 'package:assembly_phone/core/api/api_exception.dart';
 import 'package:assembly_phone/core/api/machine_client.dart';
 import 'package:assembly_phone/core/live/live_providers.dart';
 import 'package:assembly_phone/core/live/live_socket.dart';
+import 'package:assembly_phone/core/machines/machine_store.dart';
+import 'package:assembly_phone/core/theme/app_theme.dart';
 import 'package:assembly_phone/features/chat/chat_repository.dart';
+import 'package:assembly_phone/features/chat/chat_screen.dart';
 import 'package:assembly_phone/features/chat/chat_widgets.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_symbols_icons/symbols.dart';
 
 /// Answers each request with [handler] and records it.
 class FakeAdapter implements HttpClientAdapter {
@@ -696,4 +702,160 @@ void main() {
     expect(scrollPinned(49), isFalse);
     expect(scrollPinned(600), isFalse);
   });
+
+  testWidgets(
+    'chat_screen_reuses_client_id_on_ambiguous_retry_and_rotates_on_edit_or_refusal',
+    (tester) async {
+      final postPayloads = <Map<String, dynamic>>[];
+      var postIndex = 0;
+      final outcomes = <Object>[
+        DioExceptionType.receiveTimeout, // attempt 1: ambiguous timeout
+        200, // attempt 2: retry of exact restored draft -> SAME clientId
+        200, // attempt 3: new send with same text -> NEW clientId
+        DioExceptionType.connectionError, // attempt 4: ambiguous network drop
+        200, // attempt 5: edited draft before retry -> NEW clientId
+        400, // attempt 6: deterministic validation refusal
+        200, // attempt 7: retry after 400 refusal -> NEW clientId
+      ];
+
+      final adapter = _ScriptedChatAdapter((r) {
+        if (r.method == 'POST' && r.path == 'sessions/lane-1/chat') {
+          final body = Map<String, dynamic>.from(r.data as Map);
+          postPayloads.add(body);
+          final outcome = outcomes[postIndex++];
+          if (outcome is DioExceptionType) {
+            throw DioException(requestOptions: r, type: outcome);
+          }
+          if (outcome == 400) return (400, {'error': 'Bad request'});
+          return (
+            200,
+            {
+              'itemId': null,
+              'messageId': 'prompt/lane-1/${body['clientId']}',
+              'clientId': body['clientId'],
+            },
+          );
+        }
+        if (r.path == 'sessions') return (200, {'sessions': []});
+        if (r.path == 'sessions/lane-1/config') {
+          return (
+            200,
+            {'models': [], 'model': null, 'efforts': [], 'effort': null},
+          );
+        }
+        return (200, {'items': [], 'cursor': 1, 'turn': 'idle', 'ownerItems': []});
+      });
+
+      final dio = Dio(BaseOptions(baseUrl: 'https://m.example/phone/v1/'))
+        ..httpClientAdapter = adapter;
+      final socket = FakeLiveSocket();
+      FlutterSecureStorage.setMockInitialValues({
+        'assembly_machines': jsonEncode([
+          const Machine(
+            id: machineId,
+            name: 'Workbox',
+            url: 'https://m.example',
+            deviceToken: 'tok-1',
+          ).toJson(),
+        ]),
+        'assembly_selected_machine': machineId,
+      });
+      final container = ProviderContainer(
+        overrides: [
+          machineStoreProvider.overrideWithValue(
+            MachineStore(const FlutterSecureStorage()),
+          ),
+          machineClientProvider(machineId).overrideWithValue(dio),
+          liveSocketProvider(machineId).overrideWithValue(socket),
+        ],
+      );
+      addTearDown(container.dispose);
+      await tester.runAsync(() => container.read(machinesProvider.future));
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: AppTheme.light,
+            home: const ChatScreen(ownedId: 'lane-1'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      Future<void> tapSend() async {
+        ScaffoldMessenger.of(
+          tester.element(find.byType(ChatScreen)),
+        ).clearSnackBars();
+        await tester.pumpAndSettle();
+        await tester.tap(find.byIcon(Symbols.arrow_upward_rounded));
+        await tester.pumpAndSettle();
+      }
+
+      // 1. Timeout restores text; immediate retry reuses the exact same clientId.
+      await tester.enterText(find.byType(TextField), 'Ship the fix');
+      await tapSend();
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller?.text,
+        'Ship the fix',
+      );
+      await tapSend();
+      expect(postPayloads, hasLength(2));
+      expect(postPayloads[1]['clientId'], postPayloads[0]['clientId']);
+
+      // 2. After confirmed send, sending identical text again mints a new clientId.
+      await tester.enterText(find.byType(TextField), 'Ship the fix');
+      await tapSend();
+      expect(postPayloads, hasLength(3));
+      expect(postPayloads[2]['clientId'], isNot(postPayloads[1]['clientId']));
+
+      // 3. Editing a restored draft clears the retained clientId and mints a new one.
+      await tester.enterText(find.byType(TextField), 'First draft');
+      await tapSend();
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller?.text,
+        'First draft',
+      );
+      await tester.enterText(find.byType(TextField), 'First draft v2');
+      await tapSend();
+      expect(postPayloads, hasLength(5));
+      expect(postPayloads[4]['clientId'], isNot(postPayloads[3]['clientId']));
+
+      // 4. Deterministic 400 refusal does not retain the clientId on retry.
+      await tester.enterText(find.byType(TextField), 'Rejected once');
+      await tapSend();
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller?.text,
+        'Rejected once',
+      );
+      await tapSend();
+      expect(postPayloads, hasLength(7));
+      expect(postPayloads[6]['clientId'], isNot(postPayloads[5]['clientId']));
+    },
+  );
+}
+
+class _ScriptedChatAdapter implements HttpClientAdapter {
+  _ScriptedChatAdapter(this.handler);
+
+  final (int, Object?) Function(RequestOptions request) handler;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    final (status, body) = handler(options);
+    return ResponseBody.fromString(
+      body == null ? '' : jsonEncode(body),
+      status,
+      headers: {
+        Headers.contentTypeHeader: [Headers.jsonContentType],
+      },
+    );
+  }
+
+  @override
+  void close({bool force = false}) {}
 }

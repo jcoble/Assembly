@@ -174,8 +174,7 @@ internal sealed class PhoneReadHandlers(
         long cursor;
         if (after is { } seq)
         {
-            storedRows = rows.RowsAfter(sessionId, seq, 1000);
-            cursor = storedRows.Count > 0 ? storedRows[^1].Seq : seq;
+            (storedRows, cursor) = PhoneChatProjection.ReadCatchUp(db, sessionId, seq, 1000, context.RequestAborted);
         }
         else
         {

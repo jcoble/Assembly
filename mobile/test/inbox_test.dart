@@ -1,15 +1,19 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:assembly_phone/core/api/api_exception.dart';
 import 'package:assembly_phone/core/api/machine_client.dart';
 import 'package:assembly_phone/core/live/live_providers.dart';
+import 'package:assembly_phone/core/machines/machine_store.dart';
+import 'package:assembly_phone/core/theme/app_theme.dart';
 import 'package:assembly_phone/features/inbox/inbox_repository.dart';
 import 'package:assembly_phone/features/runs/runs_repository.dart';
 import 'package:assembly_phone/features/inbox/inbox_screen.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'chat_test.dart' show FakeAdapter, FakeLiveSocket;
@@ -360,4 +364,148 @@ void main() {
 
     expect(c.read(inboxProvider(machineId)).requireValue.items, isEmpty);
   });
+
+  testWidgets(
+    'inbox_option_with_needs_text_prompts_preserves_draft_and_sends_text',
+    (tester) async {
+      final gateItem = {
+        'id': 'gate:r1:plan',
+        'kind': 'gate',
+        'runId': 'r1',
+        'taskKey': 'TSK-1698',
+        'stepId': 'plan',
+        'title': 'Approve implementation plan',
+        'detail': 'Ready for review',
+        'evidence': [],
+        'options': [
+          {'id': 'approve', 'label': 'Approve', 'style': 'primary'},
+          {
+            'id': 'revise',
+            'label': 'Revise',
+            'style': 'neutral',
+            'needsText': true,
+          },
+        ],
+        'createdAt': 4000,
+        'version': 3,
+      };
+
+      var postAttempt = 0;
+      final adapter = FakeAdapter((r) {
+        if (r.method == 'GET' && r.path == 'inbox') {
+          return (
+            200,
+            {
+              'items': [if (postAttempt < 2) gateItem],
+            },
+          );
+        }
+        if (r.method == 'POST' && r.path == 'inbox/gate%3Ar1%3Aplan/answer') {
+          postAttempt++;
+          if (postAttempt == 1) return (500, {'error': 'Temporary outage'});
+          return (204, null);
+        }
+        return (404, null);
+      });
+      final dio = Dio(BaseOptions(baseUrl: 'https://m.example/phone/v1/'))
+        ..httpClientAdapter = adapter;
+      final socket = FakeLiveSocket();
+      FlutterSecureStorage.setMockInitialValues({
+        'assembly_machines': jsonEncode([
+          const Machine(
+            id: machineId,
+            name: 'Workbox',
+            url: 'https://m.example',
+            deviceToken: 'tok-1',
+          ).toJson(),
+        ]),
+        'assembly_selected_machine': machineId,
+      });
+      final container = ProviderContainer(
+        overrides: [
+          machineStoreProvider.overrideWithValue(
+            MachineStore(const FlutterSecureStorage()),
+          ),
+          machineClientProvider(machineId).overrideWithValue(dio),
+          liveSocketProvider(machineId).overrideWithValue(socket),
+          runsRepositoryProvider.overrideWithValue(RunsRepository(dio)),
+        ],
+      );
+      addTearDown(container.dispose);
+      await tester.runAsync(() => container.read(machinesProvider.future));
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: AppTheme.light,
+            home: const Scaffold(body: InboxScreen()),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final parsed = container
+          .read(inboxProvider(machineId))
+          .requireValue
+          .items
+          .single;
+      expect(
+        [for (final o in parsed.options) (o.id, o.needsText)],
+        [('approve', false), ('revise', true)],
+      );
+
+      // Tap Revise: opens dialog with confirm disabled while blank/whitespace.
+      await tester.tap(find.text('Revise'));
+      await tester.pumpAndSettle();
+      final dialogConfirm = find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.widgetWithText(FilledButton, 'Revise'),
+      );
+      expect(tester.widget<FilledButton>(dialogConfirm).onPressed, isNull);
+
+      await tester.enterText(find.byType(TextField), '   ');
+      await tester.pump();
+      expect(tester.widget<FilledButton>(dialogConfirm).onPressed, isNull);
+
+      // Typing instructions and cancelling preserves the draft and sends no POST.
+      await tester.enterText(find.byType(TextField), 'Add concurrency lock');
+      await tester.pump();
+      expect(tester.widget<FilledButton>(dialogConfirm).onPressed, isNotNull);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(adapter.requests.where((r) => r.method == 'POST'), isEmpty);
+
+      // Reopening pre-fills the draft; first submit fails (500) and keeps the draft.
+      await tester.tap(find.text('Revise'));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller?.text,
+        'Add concurrency lock',
+      );
+      await tester.tap(dialogConfirm);
+      await tester.pumpAndSettle();
+      expect(postAttempt, 1);
+      expect(find.text('Approve implementation plan'), findsOneWidget);
+
+      // Retry after failure still pre-fills the draft and sends text in the POST body.
+      await tester.tap(find.text('Revise'));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller?.text,
+        'Add concurrency lock',
+      );
+      await tester.tap(dialogConfirm);
+      await tester.pumpAndSettle();
+
+      final posts = adapter.requests.where((r) => r.method == 'POST').toList();
+      expect(posts, hasLength(2));
+      expect(posts.last.data, {
+        'optionId': 'revise',
+        'version': 3,
+        'text': 'Add concurrency lock',
+      });
+      expect(container.read(inboxProvider(machineId)).requireValue.items, isEmpty);
+    },
+  );
 }

@@ -34,12 +34,44 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   final _text = TextEditingController();
   final _thread = GlobalKey<ChatThreadState>();
   var _sending = false;
+  var _restoringDraft = false;
+
+  /// Client id held across an ambiguous send failure so retrying the restored
+  /// draft reuses the backend's idempotency key instead of double-submitting.
+  ({
+    String machineId,
+    String clientId,
+    String text,
+    List<String> attachmentIds,
+  })?
+  _retrySend;
 
   /// Images picked for the next message, at most 8.
   final _images = <PendingImage>[];
 
   @override
+  void initState() {
+    super.initState();
+    _text.addListener(_onDraftChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant ChatScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.ownedId != widget.ownedId) _retrySend = null;
+  }
+
+  void _onDraftChanged() {
+    if (_restoringDraft) return;
+    final retry = _retrySend;
+    if (retry != null && _text.text.trim() != retry.text) {
+      _retrySend = null;
+    }
+  }
+
+  @override
   void dispose() {
+    _text.removeListener(_onDraftChanged);
     _text.dispose();
     super.dispose();
   }
@@ -76,11 +108,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       return;
     }
     if (!mounted || picked.isEmpty) return;
-    setState(
-      () => _images.addAll(
+    setState(() {
+      _retrySend = null;
+      _images.addAll(
         picked.take(8 - _images.length).map((f) => PendingImage(f.path)),
-      ),
-    );
+      );
+    });
   }
 
   /// Uploads each picked image not yet uploaded, showing progress on its
@@ -124,22 +157,41 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       return;
     }
     final images = [..._images];
+    final attachmentIds = [for (final i in images) i.attachmentId!];
+    final clientId = _takeOrCreateClientId(machineId, text, attachmentIds);
     // Clear first so anything typed while the send is pending is kept.
+    _restoringDraft = true;
     _text.clear();
+    _restoringDraft = false;
     setState(_images.clear);
     _thread.currentState?.jumpToLatest();
     setState(() => _sending = true);
     try {
       await chat.send(
         text,
-        attachmentIds: [for (final i in images) i.attachmentId!],
+        attachmentIds: attachmentIds,
         localImages: [for (final i in images) i.path],
+        clientId: clientId,
       );
     } on DioException catch (e) {
       if (mounted) {
         // Give the failed message back, unless the owner has typed since.
-        if (_text.text.isEmpty) _text.text = text;
-        if (_images.isEmpty) _images.addAll(images);
+        final textRestored = _text.text.isEmpty;
+        final imagesRestored = _images.isEmpty;
+        if (textRestored) {
+          _restoringDraft = true;
+          _text.text = text;
+          _restoringDraft = false;
+        }
+        if (imagesRestored) _images.addAll(images);
+        if (textRestored && imagesRestored && _isAmbiguousSendFailure(e)) {
+          _retrySend = (
+            machineId: machineId,
+            clientId: clientId,
+            text: text,
+            attachmentIds: attachmentIds,
+          );
+        }
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(ApiException.fromDioException(e).message)),
         );
@@ -147,6 +199,35 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     } finally {
       if (mounted) setState(() => _sending = false);
     }
+  }
+
+  String _takeOrCreateClientId(
+    String machineId,
+    String text,
+    List<String> attachmentIds,
+  ) {
+    final retry = _retrySend;
+    _retrySend = null;
+    if (retry != null &&
+        retry.machineId == machineId &&
+        retry.text == text &&
+        _sameIds(retry.attachmentIds, attachmentIds)) {
+      return retry.clientId;
+    }
+    return newChatClientId();
+  }
+
+  static bool _sameIds(List<String> a, List<String> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
+  static bool _isAmbiguousSendFailure(DioException error) {
+    final status = error.response?.statusCode;
+    return status == null || status >= 500 || status == 408 || status == 429;
   }
 
   @override
@@ -289,7 +370,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
               onSend: () => _send(machine.id),
               onAttach: _attach,
               images: _images,
-              onRemoveImage: (image) => setState(() => _images.remove(image)),
+              onRemoveImage: (image) => setState(() {
+                _images.remove(image);
+                _retrySend = null;
+              }),
               leading: ModelChip(session: (machine.id, widget.ownedId)),
             ),
           ],

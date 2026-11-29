@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using Assembly.Application.Common.Database;
 using Assembly.Application.Common.Machines;
 using Assembly.Application.Features.Chat.Rows;
 using Assembly.Domain.Rows;
@@ -26,6 +27,69 @@ internal sealed record PhoneChatItem(
 internal static class PhoneChatProjection
 {
     public const int LatestItemsLimit = 100;
+
+    /// <summary>
+    /// Reads rows after <paramref name="after"/> and backfills earlier <see cref="RowKind.Delta"/> rows
+    /// (<c>seq &lt;= after</c>) for any still-open streaming item touched by the batch inside a single database
+    /// snapshot, so catch-up merges always carry full accumulated text even if a final message commits concurrently.
+    /// </summary>
+    public static (IReadOnlyList<StoredRow> Rows, long Cursor) ReadCatchUp(
+        IAppDatabase db, string sessionId, long after, int limit, CancellationToken ct)
+    {
+        using var snapshot = db.OpenSnapshot(ct);
+        var batch = snapshot.Query("""
+            SELECT seq, run_id, item_id, kind, payload, created_at
+            FROM rows
+            WHERE session_id = $session AND seq > $after
+            ORDER BY seq ASC
+            LIMIT $limit
+            """, row =>
+        {
+            using var doc = JsonDocument.Parse(row.Text(4));
+            return new StoredRow(sessionId, row.Long(0), row.IsNull(1) ? null : row.Text(1),
+                row.IsNull(2) ? null : row.Text(2), row.Text(3), doc.RootElement.Clone(), row.Long(5));
+        }, new SqlArg("$session", sessionId), new("$after", after), new("$limit", limit));
+
+        var cursor = batch.Count > 0 ? batch[^1].Seq : after;
+        if (batch.Count == 0 || after <= 0) return (batch, cursor);
+
+        var finished = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var row in batch)
+            if (row.Kind == RowKind.Message && row.ItemId is not null) finished.Add(row.ItemId);
+
+        List<string>? openDeltas = null;
+        HashSet<string>? seenOpen = null;
+        foreach (var row in batch)
+        {
+            if (row.Kind != RowKind.Delta || row.ItemId is null || finished.Contains(row.ItemId)) continue;
+            seenOpen ??= new HashSet<string>(StringComparer.Ordinal);
+            if (!seenOpen.Add(row.ItemId)) continue;
+            openDeltas ??= [];
+            openDeltas.Add(row.ItemId);
+        }
+        if (openDeltas is null) return (batch, cursor);
+
+        var combined = new List<StoredRow>(batch.Count + 8);
+        foreach (var itemId in openDeltas)
+        {
+            var prior = snapshot.Query("""
+                SELECT seq, run_id, item_id, payload, created_at
+                FROM rows
+                WHERE session_id = $session AND kind = 'delta' AND item_id = $item AND seq <= $after
+                ORDER BY seq ASC
+                """, row =>
+            {
+                using var doc = JsonDocument.Parse(row.Text(3));
+                return new StoredRow(sessionId, row.Long(0), row.IsNull(1) ? null : row.Text(1),
+                    row.IsNull(2) ? null : row.Text(2), RowKind.Delta, doc.RootElement.Clone(), row.Long(4));
+            }, new SqlArg("$session", sessionId), new("$item", itemId), new("$after", after));
+            combined.AddRange(prior);
+        }
+        if (combined.Count == 0) return (batch, cursor);
+        combined.AddRange(batch);
+        combined.Sort(static (a, b) => a.Seq.CompareTo(b.Seq));
+        return (combined, cursor);
+    }
 
     /// <summary>
     /// Folds <paramref name="rows"/> in seq order into mobile chat items: one per item id in first-seen order,

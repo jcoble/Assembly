@@ -434,7 +434,7 @@ class ChatNotifier extends Notifier<AsyncValue<ChatState>> {
     List<String> localImages = const [],
     String? clientId,
   }) async {
-    final effectiveClientId = clientId ?? _newClientId();
+    final effectiveClientId = clientId ?? newChatClientId();
     final response = await _dio.post<Map<String, dynamic>>(
       _path,
       data: {
@@ -516,7 +516,7 @@ List<ChatItem> _merge(List<ChatItem> items, List<ChatItem> updates) {
 final _clientIdRandom = Random.secure();
 
 /// Random UUIDv4 for `POST sessions/{id}/chat` idempotency (`clientId`).
-String _newClientId() {
+String newChatClientId() {
   final bytes = List<int>.generate(16, (_) => _clientIdRandom.nextInt(256));
   bytes[6] = (bytes[6] & 0x0f) | 0x40;
   bytes[8] = (bytes[8] & 0x3f) | 0x80;
