@@ -6,6 +6,7 @@
  */
 import { usageHeatmapQuery, usageRangeQuery } from './usageAnalytics.ts';
 import type {
+  EngineSessionUsageSnapshot,
   EngineUsageStreamRecord,
   UsageDailyTotalsRow,
   UsageProviderDailyTotalsRow,
@@ -20,6 +21,17 @@ export interface EngineUsageAggregationView {
   providerRollups: Record<'today' | 'yesterday' | '30-days', UsageProviderSummaryRow[]>;
   dailyTotals: UsageDailyTotalsRow[];
   providerDailyTotals: UsageProviderDailyTotalsRow[];
+}
+
+export interface EngineUsageTotalsInput {
+  inputTokens?: number | null;
+  outputTokens?: number | null;
+  cachedTokens?: number | null;
+  costNanodollars?: number | null;
+  toolDurationMs?: number | null;
+  turnDurationMs?: number | null;
+  toolCalls?: number;
+  mcpCalls?: number;
 }
 
 function asNonNegativeInt(value: unknown): number {
@@ -46,6 +58,45 @@ function localDayString(epochMs: number): string {
 export function nanodollarsToMicros(nanodollars: number | null | undefined): number | null {
   if (typeof nanodollars !== 'number' || !Number.isFinite(nanodollars)) return null;
   return Math.round(nanodollars / 1_000);
+}
+
+/**
+ * Engine `inputTokens` already includes cached read and cached write tokens
+ * (`EngineFeed.Complete`: `uncached + read + write`), so total Engine tokens
+ * are `inputTokens + outputTokens` without adding `cachedTokens` again.
+ */
+export function engineTotalTokens(inputTokens: number, outputTokens: number): number {
+  return inputTokens + outputTokens;
+}
+
+/**
+ * Builds the `EngineSessionUsageSnapshot` returned by `refreshActiveSessionUsage`
+ * without double-counting cached input tokens.
+ */
+export function buildEngineSessionUsageSnapshot(
+  args: { sessionId: string; label: string; machine?: string | null },
+  totals: EngineUsageTotalsInput,
+  fetchedAtMs: number = Date.now()
+): EngineSessionUsageSnapshot {
+  const inputTokens = asNonNegativeInt(totals.inputTokens);
+  const outputTokens = asNonNegativeInt(totals.outputTokens);
+  const cachedTokens = asNonNegativeInt(totals.cachedTokens);
+  return {
+    entityKind: 'session',
+    entityId: args.sessionId,
+    label: args.label,
+    machine: args.machine ?? null,
+    inputTokens,
+    outputTokens,
+    cachedTokens,
+    totalTokens: engineTotalTokens(inputTokens, outputTokens),
+    costMicros: nanodollarsToMicros(totals.costNanodollars),
+    toolDurationMs: asNonNegativeInt(totals.toolDurationMs),
+    turnDurationMs: asNonNegativeInt(totals.turnDurationMs),
+    toolCalls: asNonNegativeInt(totals.toolCalls),
+    mcpCalls: asNonNegativeInt(totals.mcpCalls),
+    fetchedAtMs
+  };
 }
 
 /** Converts a raw Engine `usage` stream item into a typed usage record. */
@@ -88,7 +139,22 @@ function filterByWindow(
 }
 
 function recordTotalTokens(record: EngineUsageStreamRecord): number {
-  return record.inputTokens + record.outputTokens + record.cachedTokens;
+  return engineTotalTokens(record.inputTokens, record.outputTokens);
+}
+
+function recordUncachedInputTokens(record: EngineUsageStreamRecord): number {
+  return Math.max(0, record.inputTokens - record.cachedTokens);
+}
+
+function unpricedPercentFor(
+  unpricedTokens: number,
+  totalTokens: number,
+  unpricedRecordCount: number,
+  totalRecordCount: number
+): number {
+  if (totalTokens > 0) return Math.round((unpricedTokens / totalTokens) * 100);
+  if (totalRecordCount > 0) return Math.round((unpricedRecordCount / totalRecordCount) * 100);
+  return 0;
 }
 
 function summarizeProviders(
@@ -96,6 +162,8 @@ function summarizeProviders(
 ): UsageProviderSummaryRow[] {
   const byProvider = new Map<string, EngineUsageStreamRecord[]>();
   let rangeTotalTokens = 0;
+  let rangeUnpricedTokens = 0;
+  let rangeUnpricedRecords = 0;
   let rangeCostNano = 0;
   let rangeHasCost = false;
 
@@ -103,22 +171,35 @@ function summarizeProviders(
     const list = byProvider.get(record.provider) ?? [];
     list.push(record);
     byProvider.set(record.provider, list);
-    rangeTotalTokens += recordTotalTokens(record);
+    const tokens = recordTotalTokens(record);
+    rangeTotalTokens += tokens;
     if (record.costNanodollars !== null) {
       rangeCostNano += record.costNanodollars;
       rangeHasCost = true;
+    } else {
+      rangeUnpricedTokens += tokens;
+      rangeUnpricedRecords += 1;
     }
   }
 
   const rangeEstimatedCostMicros = rangeHasCost ? nanodollarsToMicros(rangeCostNano) : null;
+  const rangeUnpricedPercent = unpricedPercentFor(
+    rangeUnpricedTokens,
+    rangeTotalTokens,
+    rangeUnpricedRecords,
+    records.length
+  );
 
   return [...byProvider.entries()]
     .map(([provider, group]) => {
       const sessions = new Set<string>();
       const runs = new Set<string>();
-      let inputTokens = 0;
+      let uncachedInputTokens = 0;
+      let rawInputTokens = 0;
       let outputTokens = 0;
       let cachedTokens = 0;
+      let unpricedTokens = 0;
+      let unpricedRecords = 0;
       let costNano = 0;
       let hasCost = false;
       let latest: EngineUsageStreamRecord | null = null;
@@ -126,17 +207,22 @@ function summarizeProviders(
       for (const item of group) {
         sessions.add(item.sessionId);
         if (item.runId) runs.add(item.runId);
-        inputTokens += item.inputTokens;
+        uncachedInputTokens += recordUncachedInputTokens(item);
+        rawInputTokens += item.inputTokens;
         outputTokens += item.outputTokens;
         cachedTokens += item.cachedTokens;
+        const itemTokens = recordTotalTokens(item);
         if (item.costNanodollars !== null) {
           costNano += item.costNanodollars;
           hasCost = true;
+        } else {
+          unpricedTokens += itemTokens;
+          unpricedRecords += 1;
         }
         if (!latest || item.createdMs >= latest.createdMs) latest = item;
       }
 
-      const totalTokens = inputTokens + outputTokens + cachedTokens;
+      const totalTokens = engineTotalTokens(rawInputTokens, outputTokens);
       const rangeSharePercent =
         rangeTotalTokens > 0 ? Math.round((totalTokens / rangeTotalTokens) * 100) : 0;
 
@@ -147,17 +233,22 @@ function summarizeProviders(
         sessionCount: sessions.size,
         turnCount: group.length,
         workflowCount: runs.size,
-        inputTokens,
+        inputTokens: uncachedInputTokens,
         outputTokens,
         cacheReadTokens: cachedTokens,
         cacheWriteTokens: 0,
         reasoningTokens: 0,
         estimatedCostMicros: hasCost ? nanodollarsToMicros(costNano) : null,
-        unpricedPercent: hasCost ? 0 : 100,
+        unpricedPercent: unpricedPercentFor(
+          unpricedTokens,
+          totalTokens,
+          unpricedRecords,
+          group.length
+        ),
         totalTokens,
         rangeTotalTokens,
         rangeEstimatedCostMicros,
-        rangeUnpricedPercent: rangeHasCost ? 0 : 100,
+        rangeUnpricedPercent,
         rangeSharePercent,
         lastModel: provider,
         lastSessionId: latest?.sessionId ?? null,
@@ -187,7 +278,8 @@ function summarizeDailyTotals(
     .map(([day, group]) => {
       const sessions = new Set<string>();
       const runs = new Set<string>();
-      let inputTokens = 0;
+      let uncachedInputTokens = 0;
+      let rawInputTokens = 0;
       let outputTokens = 0;
       let cachedTokens = 0;
       let costNano = 0;
@@ -195,7 +287,8 @@ function summarizeDailyTotals(
       for (const item of group) {
         sessions.add(item.sessionId);
         if (item.runId) runs.add(item.runId);
-        inputTokens += item.inputTokens;
+        uncachedInputTokens += recordUncachedInputTokens(item);
+        rawInputTokens += item.inputTokens;
         outputTokens += item.outputTokens;
         cachedTokens += item.cachedTokens;
         if (item.costNanodollars !== null) {
@@ -203,7 +296,7 @@ function summarizeDailyTotals(
           hasCost = true;
         }
       }
-      const totalTokens = inputTokens + outputTokens + cachedTokens;
+      const totalTokens = engineTotalTokens(rawInputTokens, outputTokens);
       if (totalTokens > rangeMaxTokens) {
         rangeMaxTokens = totalTokens;
         bestDay = day;
@@ -214,7 +307,7 @@ function summarizeDailyTotals(
         sessionCount: sessions.size,
         turnCount: group.length,
         workflowCount: runs.size,
-        inputTokens,
+        inputTokens: uncachedInputTokens,
         outputTokens,
         cacheReadTokens: cachedTokens,
         cacheWriteTokens: 0,
@@ -242,7 +335,8 @@ function summarizeProviderDailyTotals(
   return [...byKey.values()].map(({ day, provider, rows }) => {
     const sessions = new Set<string>();
     const runs = new Set<string>();
-    let inputTokens = 0;
+    let uncachedInputTokens = 0;
+    let rawInputTokens = 0;
     let outputTokens = 0;
     let cachedTokens = 0;
     let costNano = 0;
@@ -250,7 +344,8 @@ function summarizeProviderDailyTotals(
     for (const item of rows) {
       sessions.add(item.sessionId);
       if (item.runId) runs.add(item.runId);
-      inputTokens += item.inputTokens;
+      uncachedInputTokens += recordUncachedInputTokens(item);
+      rawInputTokens += item.inputTokens;
       outputTokens += item.outputTokens;
       cachedTokens += item.cachedTokens;
       if (item.costNanodollars !== null) {
@@ -265,13 +360,13 @@ function summarizeProviderDailyTotals(
       sessionCount: sessions.size,
       turnCount: rows.length,
       workflowCount: runs.size,
-      inputTokens,
+      inputTokens: uncachedInputTokens,
       outputTokens,
       cacheReadTokens: cachedTokens,
       cacheWriteTokens: 0,
       reasoningTokens: 0,
       estimatedCostMicros: hasCost ? nanodollarsToMicros(costNano) : null,
-      totalTokens: inputTokens + outputTokens + cachedTokens
+      totalTokens: engineTotalTokens(rawInputTokens, outputTokens)
     };
   });
 }
@@ -292,7 +387,8 @@ export function aggregateEngineUsageRecords(
   const runs = new Set<string>();
   const providers = new Set<string>();
   const activeDays = new Set<string>();
-  let inputTokens = 0;
+  let uncachedInputTokens = 0;
+  let rawInputTokens = 0;
   let outputTokens = 0;
   let cachedTokens = 0;
   let costNano = 0;
@@ -303,7 +399,8 @@ export function aggregateEngineUsageRecords(
     if (item.runId) runs.add(item.runId);
     providers.add(item.provider);
     if (item.createdMs) activeDays.add(localDayString(item.createdMs));
-    inputTokens += item.inputTokens;
+    uncachedInputTokens += recordUncachedInputTokens(item);
+    rawInputTokens += item.inputTokens;
     outputTokens += item.outputTokens;
     cachedTokens += item.cachedTokens;
     if (item.costNanodollars !== null) {
@@ -312,7 +409,7 @@ export function aggregateEngineUsageRecords(
     }
   }
 
-  const totalTokens = inputTokens + outputTokens + cachedTokens;
+  const totalTokens = engineTotalTokens(rawInputTokens, outputTokens);
   const summary: UsageSummary = {
     eventCount: inRange.length,
     providerCount: providers.size,
@@ -320,13 +417,14 @@ export function aggregateEngineUsageRecords(
     sessionCount: sessions.size,
     turnCount: inRange.length,
     workflowCount: runs.size,
-    inputTokens,
+    inputTokens: uncachedInputTokens,
     outputTokens,
     cacheReadTokens: cachedTokens,
     cacheWriteTokens: 0,
     reasoningTokens: 0,
     totalTokens,
-    cacheSharePercent: totalTokens > 0 ? Math.round((cachedTokens / totalTokens) * 100) : 0,
+    cacheSharePercent:
+      totalTokens > 0 ? Math.min(100, Math.round((cachedTokens / totalTokens) * 100)) : 0,
     estimatedCostMicros: hasCost ? nanodollarsToMicros(costNano) : null
   };
 

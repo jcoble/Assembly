@@ -11,7 +11,7 @@ import {
 } from './usageCurrent.ts';
 import {
   aggregateEngineUsageRecords,
-  nanodollarsToMicros,
+  buildEngineSessionUsageSnapshot,
   parseEngineUsageRecord
 } from './usageEngineAggregation.ts';
 import { usageService } from './usageService.ts';
@@ -186,25 +186,7 @@ export async function refreshActiveSessionUsage(args: {
       { signal, key: `engine:usage:session:${args.sessionId}` }
     );
     if (signal.aborted) return null;
-    const inputTokens = totals.inputTokens ?? 0;
-    const outputTokens = totals.outputTokens ?? 0;
-    const cachedTokens = totals.cachedTokens ?? 0;
-    const snapshot: EngineSessionUsageSnapshot = {
-      entityKind: 'session',
-      entityId: args.sessionId,
-      label: args.label,
-      machine: args.machine ?? null,
-      inputTokens,
-      outputTokens,
-      cachedTokens,
-      totalTokens: inputTokens + outputTokens + cachedTokens,
-      costMicros: nanodollarsToMicros(totals.costNanodollars),
-      toolDurationMs: totals.toolDurationMs ?? 0,
-      turnDurationMs: totals.turnDurationMs ?? 0,
-      toolCalls: totals.toolCalls ?? 0,
-      mcpCalls: totals.mcpCalls ?? 0,
-      fetchedAtMs: Date.now()
-    };
+    const snapshot = buildEngineSessionUsageSnapshot(args, totals);
     usageState.activeSessionUsage = snapshot;
     return snapshot;
   } catch (error) {
