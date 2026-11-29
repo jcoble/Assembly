@@ -9,16 +9,17 @@ import {
   cancelMachineUpdates,
   checkMachineUpdates,
   fetchInstalledTools,
+  installMachineUpdate,
   restartUpdatedProviders,
   startMachineUpdates
 } from '@/shared/api';
 import {
   buildProviderUpdateStatus,
   createInitialProviderUpdateState,
+  createProviderUpdateOperations,
   providerVersionSummary,
   runProviderUpdateCheck,
   runProviderUpdateInstall,
-  type ProviderUpdateOperations,
   type ProviderUpdateState
 } from './providerUpdateCoordinator';
 
@@ -44,30 +45,15 @@ function findMachine(machineName?: string): MachineSummary | null {
 
 const resolveLabel = (id: string): string => providerDirectoryStore.displayNameFor(id);
 
-const defaultOperations: ProviderUpdateOperations = {
+const defaultOperations = createProviderUpdateOperations({
+  findMachine,
   resolveLabel,
-  async check(signal: AbortSignal, machineName?: string) {
-    if (machineName) {
-      await checkMachineUpdates(machineName, { signal });
-      return buildProviderUpdateStatus(findMachine(machineName), null, machineName, resolveLabel);
-    }
-    const installed = await fetchInstalledTools({ signal });
-    return buildProviderUpdateStatus(findMachine(), installed, 'This machine', resolveLabel);
-  },
-  async install(_provider: string, signal: AbortSignal, machineName?: string) {
-    await startMachineUpdates({ signal });
-    const installed = machineName ? null : await fetchInstalledTools({ signal });
-    return buildProviderUpdateStatus(
-      findMachine(machineName),
-      installed,
-      machineName ?? 'This machine',
-      resolveLabel
-    );
-  },
-  async restart(_machineName?: string) {
-    await restartUpdatedProviders();
-  }
-};
+  fetchInstalledTools,
+  checkMachineUpdates,
+  startMachineUpdates,
+  installMachineUpdate,
+  restartUpdatedProviders
+});
 
 /** Reconciles live `machines` topic progress/updates onto a `ProviderUpdateState`. */
 export function syncProviderUpdateStatusFromMachine(

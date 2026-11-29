@@ -23,7 +23,7 @@
 
   $effect(() =>
     untrack(() => {
-      if (profileId) {
+      if (profileId || updateState.phase === 'idle') {
         void checkForProviderUpdates(scope.next(), updateState, profileId);
       }
       return () => scope.dispose();

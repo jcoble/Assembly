@@ -80,7 +80,7 @@
   let resetSectionPending = $state<'appearance' | 'editor' | 'terminal' | 'general' | null>(null);
   let languageServersNote = $state<string | null>(null);
   let languageServersSupported = $state(true);
-  let languageServerNote = $state<string | null>(null);
+  let languageServerNotes = $state<Partial<Record<LanguageServerId, string>>>({});
 
   const resetSectionLabel = $derived(
     SETTINGS_SECTIONS.find((section) => section.id === resetSectionPending)?.label ?? ''
@@ -141,10 +141,11 @@
     settings.intelligence.languageServerEnabled[id] = enabled;
     try {
       await setLanguageServerEnabled(id, enabled);
-      languageServerNote = null;
+      const { [id]: _cleared, ...rest } = languageServerNotes;
+      languageServerNotes = rest;
     } catch (error) {
       settings.intelligence.languageServerEnabled[id] = before;
-      languageServerNote = presentError(error).summary;
+      languageServerNotes = { ...languageServerNotes, [id]: presentError(error).summary };
     }
   }
 
@@ -183,7 +184,9 @@
   }
 
   function onWindowKeyDown(event: KeyboardEvent): void {
-    if (!open || event.key !== 'Escape' || event.defaultPrevented) return;
+    if (!open || resetSectionPending !== null || event.key !== 'Escape' || event.defaultPrevented) {
+      return;
+    }
     event.preventDefault();
     backToApp();
   }
@@ -399,7 +402,7 @@
                           {installedFontNote}
                           {languageServersSupported}
                           {languageServersNote}
-                          {languageServerNote}
+                          {languageServerNotes}
                           onMoveProblems={moveProblems}
                           onSwitchLanguageServers={switchLanguageServers}
                           onSwitchLanguageServer={switchLanguageServer}

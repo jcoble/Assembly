@@ -263,6 +263,68 @@ export interface ProviderUpdateOperations {
   resolveLabel?: (id: string) => string;
 }
 
+export interface ProviderUpdateTransport {
+  findMachine: (machineName?: string) => MachineUpdateSource | null;
+  resolveLabel: (id: string) => string;
+  fetchInstalledTools: (options: { signal?: AbortSignal }) => Promise<InstalledToolsSnapshot>;
+  checkMachineUpdates: (machine: string, options: { signal?: AbortSignal }) => Promise<unknown>;
+  startMachineUpdates: (options: { signal?: AbortSignal }) => Promise<unknown>;
+  installMachineUpdate: (machine: string, options: { signal?: AbortSignal }) => Promise<unknown>;
+  restartUpdatedProviders: (options?: { signal?: AbortSignal }) => Promise<unknown>;
+}
+
+/**
+ * Wires `.NET` update calls so remote installs call `updates/install` (`{ machine }`)
+ * while local installs call `updates/start`.
+ */
+export function createProviderUpdateOperations(
+  transport: ProviderUpdateTransport
+): ProviderUpdateOperations {
+  return {
+    resolveLabel: transport.resolveLabel,
+    async check(signal: AbortSignal, machineName?: string) {
+      if (machineName) {
+        await transport.checkMachineUpdates(machineName, { signal });
+        return buildProviderUpdateStatus(
+          transport.findMachine(machineName),
+          null,
+          machineName,
+          transport.resolveLabel
+        );
+      }
+      const installed = await transport.fetchInstalledTools({ signal });
+      return buildProviderUpdateStatus(
+        transport.findMachine(),
+        installed,
+        'This machine',
+        transport.resolveLabel
+      );
+    },
+    async install(_provider: string, signal: AbortSignal, machineName?: string) {
+      if (machineName) {
+        await transport.installMachineUpdate(machineName, { signal });
+        return buildProviderUpdateStatus(
+          transport.findMachine(machineName),
+          null,
+          machineName,
+          transport.resolveLabel
+        );
+      }
+      await transport.startMachineUpdates({ signal });
+      const installed = await transport.fetchInstalledTools({ signal });
+      return buildProviderUpdateStatus(
+        transport.findMachine(),
+        installed,
+        'This machine',
+        transport.resolveLabel
+      );
+    },
+    async restart(_machineName?: string) {
+      await transport.restartUpdatedProviders();
+    }
+  };
+}
+
 function isStopped(stopSignal: AbortSignal, generation: number, state: ProviderUpdateState): boolean {
   return stopSignal.aborted || generation !== state.generation;
 }

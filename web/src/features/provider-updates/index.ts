@@ -6,6 +6,7 @@ export {
   cancelProviderUpdates,
   checkForProviderUpdates,
   createInitialProviderUpdateState,
+  createProviderUpdateOperations,
   createProviderUpdateState,
   formatAdapterLabel,
   installProviderUpdates,
@@ -28,6 +29,7 @@ export {
   type ProviderUpdatePhase,
   type ProviderUpdateState,
   type ProviderUpdateStatus,
+  type ProviderUpdateTransport,
   type ProviderUpdateVersion,
   type RestartCountdown,
   type RestartReconnect

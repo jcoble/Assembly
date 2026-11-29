@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   buildProviderUpdateStatus,
   createInitialProviderUpdateState,
+  createProviderUpdateOperations,
   restartReconnectStep,
   runProviderUpdateCheck,
   runProviderUpdateInstall,
@@ -106,4 +107,45 @@ test('remote restart reconnect state machine waits for disconnect before recheck
   assert.equal(step, 'waiting-for-connect');
   step = restartReconnectStep(step, true);
   assert.equal(step, 'recheck');
+});
+
+test('remote adapter install calls installMachineUpdate while local install calls startMachineUpdates', async () => {
+  const calls: string[] = [];
+  const ops = createProviderUpdateOperations({
+    findMachine: () => ({
+      updates: [{ kind: 'adapter', name: 'generic-acp', current: '1.0.0', wanted: '1.1.0', state: 'behind' }]
+    }),
+    resolveLabel: (id) => id,
+    fetchInstalledTools: async () => {
+      calls.push('installed');
+      return { adapters: { 'generic-acp': '1.0.0' } };
+    },
+    checkMachineUpdates: async (machine) => {
+      calls.push(`check:${machine}`);
+    },
+    startMachineUpdates: async () => {
+      calls.push('start:local');
+    },
+    installMachineUpdate: async (machine) => {
+      calls.push(`install:${machine}`);
+    },
+    restartUpdatedProviders: async () => {}
+  });
+
+  const owner = new AbortController();
+  const remoteState = createInitialProviderUpdateState();
+  await runProviderUpdateCheck(remoteState, owner.signal, ops, 'workbox-test');
+  await runProviderUpdateInstall('generic-acp', remoteState, owner.signal, ops, 'workbox-test');
+
+  const localState = createInitialProviderUpdateState();
+  await runProviderUpdateCheck(localState, owner.signal, ops);
+  await runProviderUpdateInstall('generic-acp', localState, owner.signal, ops);
+
+  assert.deepEqual(calls, [
+    'check:workbox-test',
+    'install:workbox-test',
+    'installed',
+    'start:local',
+    'installed'
+  ]);
 });

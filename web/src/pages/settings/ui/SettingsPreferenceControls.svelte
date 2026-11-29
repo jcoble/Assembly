@@ -33,7 +33,7 @@
     installedFontNote: string | null;
     languageServersSupported: boolean;
     languageServersNote: string | null;
-    languageServerNote: string | null;
+    languageServerNotes: Partial<Record<LanguageServerId, string>>;
     onMoveProblems: (location: ProblemsLocation) => void;
     onSwitchLanguageServers: (enabled: boolean) => Promise<void>;
     onSwitchLanguageServer: (id: LanguageServerId, enabled: boolean) => Promise<void>;
@@ -46,7 +46,7 @@
     installedFontNote,
     languageServersSupported,
     languageServersNote,
-    languageServerNote,
+    languageServerNotes,
     onMoveProblems,
     onSwitchLanguageServers,
     onSwitchLanguageServer
@@ -98,9 +98,9 @@
       onCheckedChange={(checked) => void onSwitchLanguageServer(id, checked)}
       aria-label={`${id} language server`}
     />
-    {#if languageServerNote}
+    {#if languageServerNotes[id]}
       <p class="text-right text-[12px] leading-[1.4] text-[var(--color-text-2)]">
-        {languageServerNote}
+        {languageServerNotes[id]}
       </p>
     {/if}
   </div>
