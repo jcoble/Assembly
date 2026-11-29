@@ -118,7 +118,11 @@ internal static class Schema
     /// its preview: its newest assistant message as plain text, its first 160 characters (each block's text parts run
     /// together, blocks joined by a space).
     /// </summary>
-    public static readonly string Rail = $"""
+    public static readonly string Rail = BuildRail(includeProjects: false);
+    private static readonly string RailWithProjects = BuildRail(includeProjects: true);
+    public static string RailSql(bool hasProjects) => hasProjects ? RailWithProjects : Rail;
+
+    private static string BuildRail(bool includeProjects) => $"""
         WITH local_source AS (
           SELECT machine_id FROM engine_meta WHERE singleton=1),
         source_candidates AS (
@@ -147,7 +151,8 @@ internal static class Schema
         canonical_sessions AS (
           SELECT e.id AS session_id, e.machine AS source_machine, 0 AS source_generation, NULL AS source_route,
             e.provider AS agent, e.folder, e.title, e.updated_ms AS updated_at, e.parent_id, NULL AS handle, e.state,
-            {Assembly.Application.Common.Engine.BareSessionFolder.Predicate("e.project_id", "e.folder")} AS is_bare
+            {Assembly.Application.Common.Engine.BareSessionFolder.Predicate("e.project_id", "e.folder")} AS is_bare,
+            e.project_id
           FROM engine_session e JOIN local_source local ON local.machine_id=e.machine
           WHERE e.holder='local' AND e.state<>'foreign'
           UNION ALL
@@ -157,7 +162,8 @@ internal static class Schema
             json_extract(e.row_json,'$.updatedMs'),
             CASE WHEN json_type(e.row_json,'$.parentId')='text' THEN json_extract(e.row_json,'$.parentId') END,
             json_extract(e.row_json,'$.handle'), json_extract(e.row_json,'$.state'),
-            json_extract(e.row_json,'$.isBare')=1 AND json_extract(e.row_json,'$.projectId') IS NULL
+            json_extract(e.row_json,'$.isBare')=1 AND json_extract(e.row_json,'$.projectId') IS NULL,
+            CASE WHEN json_type(e.row_json,'$.projectId')='text' THEN json_extract(e.row_json,'$.projectId') END
           FROM engine_mirror_row e JOIN engine_mirror m ON m.machine=e.machine AND m.generation=e.generation AND m.state='live'
           WHERE e.entity_kind='session' AND m.generation>0 AND length(m.machine)>0 AND length(m.name)>0
             AND json_type(e.row_json,'$.id')='text' AND json_extract(e.row_json,'$.id')=e.entity_id
@@ -167,21 +173,33 @@ internal static class Schema
             AND json_type(e.row_json,'$.updatedMs')='integer'),
         rail_roster AS (
           SELECT c.session_id, c.agent,
-            CASE WHEN c.source_route IS NULL THEN COALESCE(s.repo_url,c.folder) ELSE c.folder END AS repo_url,
+            {(includeProjects
+                ? "CASE WHEN c.source_route IS NULL THEN COALESCE(p.root_path, s.repo_url, c.folder) ELSE COALESCE(p.root_path, CASE WHEN s.project_id IS NOT NULL THEN s.repo_url END, c.folder) END"
+                : "CASE WHEN c.source_route IS NULL THEN COALESCE(s.repo_url, c.folder) ELSE COALESCE(CASE WHEN s.project_id IS NOT NULL THEN s.repo_url END, c.folder) END")} AS repo_url,
             COALESCE(s.title,c.title) AS title, c.source_route AS machine, COALESCE(s.updated_at,c.updated_at) AS updated_at, s.completed_at, s.settled_at, COALESCE(s.read_seq,0) AS read_seq,
             c.source_machine, c.source_generation, c.source_route,
-            s.pinned_at, s.orchestrator_at, s.position, s.session_id AS facade_id, COALESCE(c.is_bare,0) AS is_bare, c.handle, c.state
+            s.pinned_at, s.orchestrator_at, s.position, s.session_id AS facade_id,
+            CASE WHEN s.session_id IS NOT NULL AND s.project_id IS NULL AND s.is_bare = 1 THEN 1
+                 WHEN s.session_id IS NOT NULL AND s.project_id IS NOT NULL THEN 0
+                 ELSE COALESCE(c.is_bare, 0) END AS is_bare,
+            c.handle, c.state
           FROM canonical_sessions c LEFT JOIN session_info s ON s.session_id=c.session_id AND s.machine IS c.source_route
             AND s.agent=c.agent AND s.parent_session_id IS c.parent_id
             AND (c.source_route IS NULL OR EXISTS (SELECT 1 FROM engine_session known
               WHERE known.id=c.session_id AND known.machine=c.source_machine AND known.holder<>'local'
                 AND known.provider=s.agent AND known.parent_id IS s.parent_session_id))
             AND NOT EXISTS (SELECT 1 FROM engine_session other WHERE other.id=s.session_id AND other.machine<>c.source_machine)
+          {(includeProjects
+              ? "LEFT JOIN projects p ON p.id = CASE WHEN s.session_id IS NOT NULL AND (s.project_id IS NOT NULL OR s.is_bare = 1) THEN s.project_id ELSE c.project_id END AND p.removed_at IS NULL AND p.machine = COALESCE(c.source_route, 'local')"
+              : "")}
           WHERE c.parent_id IS NULL OR s.helper=1
           UNION ALL
-          SELECT s.session_id, s.agent, s.repo_url, s.title, s.machine, s.updated_at, s.completed_at, s.settled_at, s.read_seq,
+          SELECT s.session_id, s.agent, {(includeProjects ? "COALESCE(p.root_path, s.repo_url)" : "s.repo_url")}, s.title, s.machine, s.updated_at, s.completed_at, s.settled_at, s.read_seq,
             source.source_machine, source.source_generation, source.source_route, s.pinned_at, s.orchestrator_at, s.position, s.session_id, s.is_bare AND s.project_id IS NULL, NULL, NULL
           FROM session_info s LEFT JOIN rail_sources source ON source.session_id=s.session_id AND source.source_route IS s.machine
+          {(includeProjects
+              ? "LEFT JOIN projects p ON p.id = s.project_id AND p.removed_at IS NULL AND p.machine = COALESCE(s.machine, 'local')"
+              : "")}
           WHERE (s.parent_session_id IS NULL OR s.helper=1)
             AND NOT EXISTS (SELECT 1 FROM canonical_sessions c WHERE c.session_id=s.session_id
               AND c.source_machine=source.source_machine AND c.source_generation=source.source_generation

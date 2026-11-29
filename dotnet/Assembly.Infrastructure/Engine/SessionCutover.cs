@@ -84,6 +84,27 @@ public sealed class SessionCutover(IAppDatabase db, SessionStore sessions, IAgen
     public void ProjectStart(IWriteScope scope, CommandContext context, StartSession command) =>
         ProjectStart(scope, context, command, null);
 
+    internal void ProjectRemoteWorktreeStart(IWriteScope scope, CommandContext context, StartSession command,
+        string fromMachine, string projectId, string canonicalFolder)
+    {
+        if (string.IsNullOrWhiteSpace(fromMachine) || fromMachine == _machine ||
+            string.IsNullOrWhiteSpace(projectId) || !Path.IsPathFullyQualified(canonicalFolder) ||
+            command.Folder != canonicalFolder)
+            throw new CallFailed("The prepared project owner changed.", "source_changed");
+        Project(scope, context.EntityId, command.RepoUrl);
+        var checkout = scope.QueryFirst("SELECT project_id,folder,branch FROM engine_session WHERE id=$id",
+            row => (Project: row.IsNull(0) ? null : row.Text(0), Folder: row.Text(1), Branch: row.IsNull(2) ? null : row.Text(2)),
+            new SqlArg("$id", context.EntityId));
+        if (checkout.Project is not null)
+        {
+            if (checkout.Project != projectId || checkout.Folder != canonicalFolder)
+                throw new CallFailed("The prepared project folder changed.", "source_changed");
+            sessions.Assigned(scope, context.EntityId, checkout.Project);
+            sessions.CheckoutChanged(scope, context.EntityId, checkout.Folder, checkout.Branch);
+        }
+        helperCards?.Observe(scope, context.EntityId);
+    }
+
     private void ProjectStart(IWriteScope scope, CommandContext context, StartSession command, SessionCreationPreparation? preparation)
     {
         if (context.Actor.Kind == ActorKind.System && context.Actor.Id.StartsWith("machine:", StringComparison.Ordinal))

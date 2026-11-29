@@ -107,7 +107,9 @@
     if (worktreeManager.selectedPath !== row.path) toggleWorktreeDetail(row.path);
     inspecting = row.path;
     try {
-      const answer = await inspectWorktreeWithHelper(worktreeInspectFacts(row));
+      const answer = await inspectWorktreeWithHelper(worktreeInspectFacts(row), {
+        target: worktreeManager.target
+      });
       inspected = {
         ...inspected,
         [row.path]: {
@@ -122,7 +124,7 @@
         [row.path]: {
           text:
             sentence === HELPER_OFF
-              ? 'Utility model unavailable — add a key in Settings → Utility model'
+              ? 'Utility model unavailable — choose a helper provider in Settings → Utility model'
               : sentence,
           failed: true
         }
@@ -138,7 +140,9 @@
     starting = row.path;
     try {
       const request = worktreeAgentPrompt(id, row, primaryPath || null);
-      const ownedId = await startWorktreeAgentSession(request);
+      const ownedId = await startWorktreeAgentSession(request, {
+        target: worktreeManager.target
+      });
       if (ownedId) {
         startedMessage = `Started “${request.title}”. Watch it in the sessions list — it reports before it changes anything.`;
       } else {

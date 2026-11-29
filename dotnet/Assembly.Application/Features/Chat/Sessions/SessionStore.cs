@@ -308,7 +308,10 @@ public sealed partial class SessionStore
         IReadOnlyList<string> folded = args.Folded ?? [];
         if (groupBy.Project && !groupBy.Status && !folded.Contains("+done"))
             folded = [.. folded, "done"];
-        var parts = _db.Query(Chat.Schema.Rail, row => (Part: row.Long(0), N: (int)row.Long(1), Row: ReadRail(row)), cancel,
+        var hasProjects = _db.QueryFirst(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='projects'",
+            row => row.Long(0), cancel) > 0;
+        var parts = _db.Query(Chat.Schema.RailSql(hasProjects), row => (Part: row.Long(0), N: (int)row.Long(1), Row: ReadRail(row)), cancel,
             new SqlArg("$providers", Json(args.Providers)), new SqlArg("$locations", Json(args.Locations)),
             new SqlArg("$statuses", Json(args.Statuses)), new SqlArg("$status_group", groupBy.Status ? 1 : 0),
             new SqlArg("$project_group", groupBy.Project ? 1 : 0), new SqlArg("$sort", args.Sort), new SqlArg("$dir", args.Dir),
@@ -411,21 +414,21 @@ public sealed partial class SessionStore
                     "SELECT COUNT(*) FROM session_info WHERE session_id=$id AND machine=$machine",
                     row => row.Long(0), new SqlArg("$id", item.SessionId), new SqlArg("$machine", expectedCopiedMachine)) == 0)
                 return false;
-            scope.Execute($"""
+            ExecuteAllowingRemoteProjectChange(scope, item.SessionId, item.ProjectId, item.IsBare, () => scope.Execute($"""
                 UPDATE session_info SET
                   title = CASE WHEN COALESCE(title_source, 'prompt') != 'user' AND helper = 0 AND $title IS NOT NULL
                     AND {Rank("$source")} >= {Rank("title_source")} THEN CAST($title AS TEXT) ELSE title END,
                   title_source = CASE WHEN COALESCE(title_source, 'prompt') != 'user' AND helper = 0 AND $title IS NOT NULL
                     AND {Rank("$source")} >= {Rank("title_source")} THEN $source ELSE title_source END,
                   updated_at = $at,
-                  project_id = COALESCE($project, project_id),
-                  is_bare = CASE WHEN COALESCE($project, project_id) IS NULL THEN $bare ELSE 0 END,
+                  project_id = CASE WHEN $project IS NOT NULL THEN $project WHEN $bare = 1 THEN NULL ELSE project_id END,
+                  is_bare = CASE WHEN $project IS NOT NULL THEN 0 WHEN $bare = 1 THEN 1 WHEN project_id IS NULL THEN $bare ELSE 0 END,
                   checkout_root = COALESCE($checkout, checkout_root),
                   branch = CASE WHEN $checkout IS NOT NULL THEN $branch ELSE branch END
                 WHERE session_id = $id;
                 """, new SqlArg("$id", item.SessionId), new SqlArg("$title", exactTitle),
                 new SqlArg("$source", item.TitleSource ?? "prompt"), new SqlArg("$at", item.UpdatedAt),
-                new SqlArg("$project", item.ProjectId), new SqlArg("$bare", item.IsBare ? 1 : 0), new SqlArg("$checkout", item.CheckoutRoot), new SqlArg("$branch", item.Branch));
+                new SqlArg("$project", item.ProjectId), new SqlArg("$bare", item.IsBare ? 1 : 0), new SqlArg("$checkout", item.CheckoutRoot), new SqlArg("$branch", item.Branch)));
             validate?.Invoke(scope);
             if (Get(scope, item.SessionId) is { } session)
             {

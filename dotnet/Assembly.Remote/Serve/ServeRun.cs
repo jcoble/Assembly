@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Assembly.Application.Features.Projects;
 using Assembly.Application.Common.Database;
 using Assembly.Infrastructure.Engine.Workflows;
@@ -45,6 +46,7 @@ using Assembly.Infrastructure.Terminal;
 using Assembly.Infrastructure.Git;
 using Assembly.Infrastructure.Projects;
 using Assembly.Infrastructure.Chat.SourceControl;
+using Assembly.Infrastructure.Chat.Worktrees;
 using Assembly.Application.Features.Chat.SourceControl.PullRequests;
 using Assembly.Infrastructure.Updates;
 using Assembly.Remote.Cli;
@@ -227,6 +229,15 @@ public static class ServeRun
             var gitRoutes = new SourceControlFeature(sessionStore, db, gitOperations, null, null, git);
             var projectPrReads = new ProjectPullRequestReads(db, projectRoots, sessionSources, engine.Machine, prReader, null, null);
             var projectPrActions = new ProjectPullRequestActions(projectPrReads, gitOperations, sessionGit, null);
+            var railEngine = new Assembly.Infrastructure.Engine.Sessions.SessionRailEngineBridge(engine, cutover, db, TimeProvider.System);
+            var railMutations = new Assembly.Application.Features.Chat.Sessions.Rail.SessionRailMutations(sessionStore, db, TimeProvider.System,
+                projects: null, projectUse: null, railEngine: railEngine, remote: null, recordFirstUse: null,
+                stopLocalRuns: registry.CloseSessionsForDeleteAsync, configuredAgents: () => launcher.Agents, owningMachine: engine.Machine);
+            var worktreeStarter = new WorktreeAgentStarter(engine, launcher, projects: null, TimeProvider.System,
+                () => ReadPreferenceString(preferences, "defaultAgent"),
+                sessionId => sessionStore.Get(sessionId)?.ProjectId,
+                sessionId => sessionStore.Get(sessionId)?.Agent,
+                cutover, db);
             RemoteCliLocator? cliLocator = null;
             if (File.Exists(options.AgentsFile))
             {
@@ -245,10 +256,12 @@ public static class ServeRun
             app = ApiServer.Build(new ApiServices(hub, sessionStore, machines, attachments, token, mcp, db.Writer, topics,
                 [new Assembly.Infrastructure.Engine.Messages.MessagesCalls(engine, db), new EngineCalls(engine, TimeProvider.System, answers, door, new WorkflowCommandRecovery(db, Path.Combine(options.Home, "workflow-proof"))), new Assembly.Infrastructure.Engine.Workflows.WorkflowCalls(engine, resolveProject: project => Assembly.Infrastructure.Engine.Workflows.WorkflowCalls.DefinitionRoot(new ProjectRoots(projectStore), project), projects: projectStore), new SessionTitleCalls(engine, sessionStore), new Assembly.Infrastructure.Engine.Sessions.SessionOpenCalls(db, engine, sessionStore, machines), ownerMachineCalls,
                     new ProvidersFeature(challenges, localEngineMachine: engine.Machine), new ProviderRuntimeCalls(engine.Machine, agents), new InstalledCalls(launcher, TimeProvider.System), new RemoteCliLocatorCalls(() => cliLocator!), new TerminalFeature(terminals), workflowCalls,
-                    new RowsFeature(hub, store, sessionStore, machines, new DiskPathProbe(), owningHome, sessionSources), new SessionsFeature(sessionStore, machines, sessionSources, projectRoots, engine.Machine, owningHome, remoteFolders: localFolders),
+                    new RowsFeature(hub, store, sessionStore, machines, new DiskPathProbe(), owningHome, sessionSources), new SessionsFeature(sessionStore, machines, sessionSources, projectRoots, engine.Machine, owningHome, remoteFolders: localFolders, mutations: railMutations),
                     new SendFeature(sessionStore, machines, hub, door), new Assembly.Application.Features.Chat.Sessions.Drafts.DraftsFeature(door), new ConfigFeature(sessionStore, machines, door), machinesFeature,
                     new AttachmentsFeature(sessionStore, machines, Path.Combine(options.Home, "staging", "attachments"), sessionSources),
                     new FilesFeature(sessionStore, new FileOwner(sessionStore, db), work, sources: sessionSources),
+                    new WorktreesFeature(sessionStore, git, checkoutWrites, gitRoutes, utility, worktreeStarter, TimeProvider.System,
+                        () => ReadPreferenceString(preferences, "defaultAgent")),
                     gitRoutes, new SourceControlWrites(sessionStore, git, checkoutWrites, TimeProvider.System, gitRoutes, branches),
                     new PullRequestsFeature(sessionStore, prReader, gitRoutes, projectPrReads), new FoldersFeature(localFolders),
                     new GitProjectOperations(gitOperations, projectFolders, sessionGit, gitRoutes, projectPrActions)],
@@ -283,5 +296,12 @@ public static class ServeRun
             if (sessions is not null) await sessions.DisposeAsync();
             if (branches is not null) await branches.DisposeAsync();
         }
+    }
+
+    private static string? ReadPreferenceString(PreferenceStore preferences, string key)
+    {
+        if (preferences.Read(key) is not { } raw) return null;
+        try { using var doc = JsonDocument.Parse(raw); return doc.RootElement.ValueKind == JsonValueKind.String ? doc.RootElement.GetString() : null; }
+        catch (JsonException) { return null; }
     }
 }

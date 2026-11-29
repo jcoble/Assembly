@@ -17,6 +17,70 @@ public sealed partial class SessionHost
 {
     private UpdateReader _updateReader = new();
     private string? _readerSessionId;
+    /// <summary>
+    /// Stops any warm-up, active turn, or kept background session for a session being deleted and awaits full close
+    /// and drain so no background pump or adapter write can land after SQLite deletion.
+    /// </summary>
+    internal async Task CloseForDeleteAsync(CancellationToken ct)
+    {
+        await StopWarmForShutdownAsync().WaitAsync(ct);
+
+        OpenSession? cancelSession = null;
+        KeptSession? kept = null;
+        Task drain = Task.CompletedTask;
+        TaskCompletionSource? closing = null;
+        lock (_gate)
+        {
+            _shuttingDown = true;
+            foreach (var ask in _asks.Values)
+                ask.Answer.TrySetCanceled(CancellationToken.None);
+            if (_turn is { SelfStarted: true } self)
+            {
+                cancelSession = self.Session ?? _kept?.Session;
+                EndSelfRun(new TurnEnded(Now(), "cancelled", null));
+            }
+            else if (_turn is { } prompted)
+            {
+                prompted.Stopping.Cancel();
+                cancelSession = prompted.Session;
+            }
+
+            if (_kept is { } retained && _turn is null)
+            {
+                kept = retained;
+                _kept = null;
+                closing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                _lastTurn = closing.Task;
+            }
+            else
+            {
+                drain = _lastTurn;
+            }
+        }
+
+        if (cancelSession is not null)
+            await CancelQuietlyAsync(cancelSession, ct);
+
+        if (kept is not null)
+        {
+            var closingTask = FinishKeptForDeleteAsync(kept, closing!);
+            await closingTask.WaitAsync(ct);
+            return;
+        }
+
+        await drain.WaitAsync(ct);
+    }
+
+    private async Task FinishKeptForDeleteAsync(KeptSession kept, TaskCompletionSource done)
+    {
+        try { await CloseKeptAsync(kept, lost: false); }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            _log.WriteLine($"session {_sessionId}: kept session close on delete failed: {error.Message}");
+        }
+        finally { done.TrySetResult(); }
+    }
+
     /// <summary>Closes a session that was kept for background work, once that work and any run on it are done.</summary>
     private async Task CloseKeptAsync(KeptSession kept, bool lost)
     {

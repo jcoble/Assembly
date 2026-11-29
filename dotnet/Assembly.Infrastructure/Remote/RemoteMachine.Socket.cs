@@ -374,6 +374,7 @@ internal sealed partial class RemoteMachine
                                     }
                                 }
                                 else if (frame.TryGetProperty("item", out var update) &&
+                                    update.ValueKind == JsonValueKind.Object &&
                                     update.GetProperty("sessionId").GetString() == createdTitle.SessionId)
                                     ReceiveSessionPublication(frame, socket, createdTitle.Owner, createdTitle.Live, createdTitle.Cancellation);
                             }

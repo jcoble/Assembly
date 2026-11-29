@@ -222,6 +222,66 @@ public sealed partial class SessionHostTests
         await agent.CloseAsync();
     }
 
+    [Fact]
+    public async Task CloseSessionsForDeleteAsync_cancels_active_turn_and_waits_for_close_before_returning()
+    {
+        await using var registry = new Assembly.Application.Features.Chat.Sessions.SessionRegistry(_hub, _sessionStore, _launcher, _time, _log, _work);
+        var target = _sessionStore.CreateReady("claude", "https://github.com/o/delete-active");
+        var host = registry.For(target.SessionId);
+
+        var runId = host.Send("long turn");
+        Assert.NotNull(runId);
+        var agent = await _launcher.NextAsync();
+        await agent.StartAsync();
+        var prompt = await agent.ReadAsync("session/prompt");
+
+        var closing = registry.CloseSessionsForDeleteAsync([target.SessionId], default);
+        await agent.ReadAsync("session/cancel");
+        Assert.False(closing.IsCompleted);
+
+        await agent.FinishAsync(prompt, """{"stopReason":"cancelled"}""");
+        var close = await agent.ReadAsync("session/close");
+        Assert.False(closing.IsCompleted);
+        await agent.ReplyAsync(close, "{}");
+
+        await closing.WaitAsync(Wait);
+        Assert.False(registry.IsOpen(target.SessionId));
+        Assert.Null(registry.ActiveRun(target.SessionId));
+        Assert.Null(host.Send("after delete close"));
+    }
+
+    [Fact]
+    public async Task CloseSessionsForDeleteAsync_closes_retained_kept_background_session_and_drains_before_returning()
+    {
+        await using var registry = new Assembly.Application.Features.Chat.Sessions.SessionRegistry(_hub, _sessionStore, _launcher, _time, _log, _work);
+        var target = _sessionStore.CreateReady("claude", "https://github.com/o/delete-kept");
+        var host = registry.For(target.SessionId);
+        using var sub = _hub.Subscribe(target.SessionId, after: 0);
+
+        Assert.NotNull(host.Send("start bg"));
+        var agent = await _launcher.NextAsync();
+        await agent.StartAsync();
+        var prompt = await agent.ReadAsync("session/prompt");
+        await agent.UpdateAsync(Background);
+        await agent.FinishAsync(prompt, """{"stopReason":"end_turn"}""");
+        await Until(() => host.ActiveRunId is null);
+        Assert.True(registry.IsOpen(target.SessionId));
+
+        var closing = registry.CloseSessionsForDeleteAsync([target.SessionId], default);
+        var close = await agent.ReadAsync("session/close");
+        Assert.False(closing.IsCompleted);
+        await agent.ReplyAsync(close, "{}");
+
+        await closing.WaitAsync(Wait);
+        Assert.False(registry.IsOpen(target.SessionId));
+        var rows = _store.PageBefore(target.SessionId, long.MaxValue, 100).Rows;
+        Assert.Equal("stopped", rows.Last(row => row.Kind == "task").Payload.GetProperty("state").GetString());
+        // Deleting rows after CloseSessionsForDeleteAsync leaves nothing behind and no pump can write again.
+        _database.Writer.Write("test.delete-rows", s => s.Execute("DELETE FROM rows WHERE session_id=$id",
+            new Assembly.Application.Common.Database.SqlArg("$id", target.SessionId)));
+        Assert.Empty(_store.PageBefore(target.SessionId, long.MaxValue, 100).Rows);
+    }
+
     // Original selected lines from A11's verified Claude 0.99.1 / Codex 2.5.0 captures, SDK 2.1.0.
     // Keep child-transcript views separate; the live host owns only the parent's subscription.
     private static IEnumerable<System.Text.Json.JsonElement> NativeUpdates(string provider)
