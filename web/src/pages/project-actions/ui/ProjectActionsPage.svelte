@@ -55,7 +55,7 @@
 
   $effect(() =>
     untrack(() => () => {
-      projectActionsStore.dispose();
+      projectActionsStore.deactivate();
     })
   );
 </script>

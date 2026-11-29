@@ -40,6 +40,18 @@
   const scope = createAbortScope();
   let measured = { cols: 80, rows: 24 };
   let resizeReady = false;
+  let closedUnownedId: string | null = null;
+
+  async function closeUnownedTerminalBestEffort(terminalId: string): Promise<void> {
+    if (closedUnownedId === terminalId) return;
+    closedUnownedId = terminalId;
+    const transport = createSocketTerminalTransport();
+    try {
+      await transport.close(terminalId);
+    } catch {
+      // Best-effort cleanup of an unowned folder-view terminal on unmount.
+    }
+  }
 
   const canRetry = $derived(
     Boolean(ownedId || root.trim()) &&
@@ -148,7 +160,13 @@
       });
 
       const info = await currentSession.attach(buildStartRequest());
-      if (signal.aborted || !info) return;
+      if (signal.aborted) {
+        if (!ownedId && info?.id) {
+          void closeUnownedTerminalBestEffort(info.id);
+        }
+        return;
+      }
+      if (!info) return;
 
       view.fit();
       resizeReady = true;
@@ -212,8 +230,12 @@
   }
 
   function close(): void {
+    const unownedTerminalId = !ownedId ? snapshot.terminalId : null;
     scope.dispose();
     cleanupRuntime();
+    if (unownedTerminalId) {
+      void closeUnownedTerminalBestEffort(unownedTerminalId);
+    }
   }
 
   onMount(() => {

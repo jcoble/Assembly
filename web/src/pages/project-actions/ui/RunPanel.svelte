@@ -24,7 +24,6 @@
   import { ScrollArea } from '@/shared/ui/scroll-area';
   import { WorkingSpinner } from '@/shared/ui/working-spinner';
 
-  import { matchKeybinding } from '../model/keybindingCapture.ts';
   import type { ProjectActionDefinition, ProjectActionRow } from '../model/projectActionDefinitions';
   import { watchProjectActionOutput, type RunOutputWatch } from '../model/projectActionOutputWatch';
   import { projectActionsStore } from '../model/projectActionsStore.svelte';
@@ -77,14 +76,18 @@
   );
 
   /**
-   * Which actions a shortcut may start: this project's first, then the rest.
+   * Pause global Run shortcuts while the Add/Edit or Forget modal is open so
+   * keybinding capture and dialog interactions never fire a saved action.
    */
-  const shortcutOrder = $derived([
-    ...rows.map((row) => row.definition),
-    ...projectActionsStore.definitions.filter(
-      (definition) => !rows.some((row) => row.definition.id === definition.id)
-    )
-  ]);
+  $effect(() => {
+    const paused = dialogOpen || removeOpen;
+    untrack(() => {
+      projectActionsStore.setShortcutsPaused(paused);
+    });
+    return () => {
+      projectActionsStore.setShortcutsPaused(false);
+    };
+  });
 
   /**
    * Follow the output of everything that is running, while the tab is on
@@ -160,30 +163,7 @@
     await projectActionsStore.removeAction(removing.id);
     removing = null;
   }
-
-  /** True when the keypress belongs to something the reader is typing into. */
-  function isTyping(target: EventTarget | null): boolean {
-    if (!(target instanceof HTMLElement)) return false;
-    if (target.isContentEditable) return true;
-    const tag = target.tagName;
-    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON';
-  }
-
-  /**
-   * A saved shortcut starts its action from anywhere in the app — except while
-   * the reader is typing, where the combination belongs to what they are typing
-   * in.
-   */
-  function onKeydown(event: KeyboardEvent): void {
-    if (dialogOpen || removeOpen || event.defaultPrevented || isTyping(event.target)) return;
-    const matched = matchKeybinding(event, shortcutOrder);
-    if (!matched) return;
-    event.preventDefault();
-    void run(matched);
-  }
 </script>
-
-<svelte:window onkeydown={onKeydown} />
 
 <div class="flex h-full min-h-0 flex-col" data-testid="project-actions-panel">
   <PanelHeader title="Run" count={rows.length}>

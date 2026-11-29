@@ -3,6 +3,7 @@ import {
   closeTerminal,
   decodeTerminalBytes,
   encodeTerminalInput,
+  fetchTerminals,
   isSocketAbort,
   isSocketConnectionLost,
   readTerminal,
@@ -16,6 +17,7 @@ import type { TerminalSessionTransport } from '../model/terminalSessionClient';
 export function createSocketTerminalTransport(): TerminalSessionTransport {
   return {
     start: (args, options) => startTerminal(args, options),
+    list: (owner, options) => fetchTerminals(owner, options),
     read: (terminal, offset, options) => readTerminal(terminal, offset, options),
     write: (terminal, base64Data) => writeTerminal(terminal, base64Data),
     resize: (terminal, cols, rows) => resizeTerminal(terminal, cols, rows),

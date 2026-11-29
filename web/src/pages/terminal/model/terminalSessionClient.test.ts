@@ -225,3 +225,103 @@ test('distinguishes uncertain and unavailable states from observed exitCode and 
 
   client.dispose();
 });
+
+test('reconciles exited and missing terminal metadata via terminal/list on reconnect', async () => {
+  const terminalId = 'assembly-remote-terminal://workbox-test/term-1';
+  let listMode: 'running' | 'exited' | 'missing' = 'exited';
+  const listedOwners: Array<string | undefined> = [];
+
+  const harness = makeFakeTransport({
+    async list(owner): Promise<TerminalInfoDto[]> {
+      listedOwners.push(owner);
+      if (listMode === 'missing') return [];
+      return [
+        {
+          id: terminalId,
+          cwd: '/repo',
+          shell: '/bin/bash',
+          cols: 80,
+          rows: 24,
+          pid: 1234,
+          owner: owner ?? null,
+          startedAt: '2026-11-29T00:00:00Z',
+          exitCode: listMode === 'exited' ? 137 : null
+        }
+      ];
+    }
+  });
+
+  const client = createTerminalSessionClient({
+    transport: harness.transport,
+    onBytes() {}
+  });
+
+  await client.attach({ owner: 'sess-exit-reconnect' });
+  // Initial state ack, then socket drops while shell exits on the backend.
+  harness.emit(terminalId, { type: 'state', seq: 1, items: [] });
+  harness.emit(terminalId, { type: 'change', key: terminalId, item: { unavailable: 'connection_lost' } });
+  assert.equal(client.snapshot.state, 'unavailable');
+
+  // Reconnect triggers catch-up + terminal/list reconciliation and observes exitCode 137.
+  harness.emit(terminalId, { type: 'state', seq: 2, items: [] });
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.deepEqual(listedOwners, ['sess-exit-reconnect']);
+  assert.equal(client.snapshot.state, 'ended');
+  assert.equal(client.snapshot.exitCode, 137);
+  client.dispose();
+
+  // Separate client: terminal disappeared during disconnect -> terminal_missing + unsubscribed.
+  listMode = 'missing';
+  const missingClient = createTerminalSessionClient({
+    transport: harness.transport,
+    onBytes() {}
+  });
+  await missingClient.attach({ owner: 'sess-missing-reconnect' });
+  harness.emit(terminalId, { type: 'state', seq: 1, items: [] });
+  harness.emit(terminalId, { type: 'state', seq: 2, items: [] });
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(missingClient.snapshot.state, 'unavailable');
+  assert.equal(missingClient.snapshot.unavailableReason, 'terminal_missing');
+  assert.equal(missingClient.snapshot.exitCode, null);
+  assert.equal(harness.activeSubs, 0);
+  missingClient.dispose();
+});
+
+test('disposing mid-start closes orphaned unowned folder-view terminals without closing owned ones', async () => {
+  let releaseStart!: (info: TerminalInfoDto) => void;
+  const harness = makeFakeTransport({
+    async start(): Promise<TerminalInfoDto> {
+      return await new Promise<TerminalInfoDto>((resolve) => {
+        releaseStart = resolve;
+      });
+    }
+  });
+
+  const client = createTerminalSessionClient({
+    transport: harness.transport,
+    onBytes() {}
+  });
+
+  const pending = client.attach({ cwd: '/tmp/folder-view' });
+  await Promise.resolve();
+  client.dispose();
+  releaseStart({
+    id: 'local-unowned-9',
+    cwd: '/tmp/folder-view',
+    shell: '/bin/bash',
+    cols: 80,
+    rows: 24,
+    pid: 999,
+    owner: null,
+    startedAt: '2026-11-29T00:00:00Z',
+    exitCode: null
+  });
+  await pending;
+  await Promise.resolve();
+
+  assert.equal(harness.calls.includes('close:local-unowned-9'), true);
+});

@@ -12,7 +12,7 @@
     Terminal,
     X
   } from '@lucide/svelte';
-  import { ProjectActionsPage } from '@/pages/project-actions';
+  import { ProjectActionShortcuts, ProjectActionsPage } from '@/pages/project-actions';
   import { TerminalPage } from '@/pages/terminal';
   import {
     RIGHT_CORE_TABS,
@@ -52,6 +52,8 @@
     }
   }}
 />
+
+<ProjectActionShortcuts />
 
 <aside class="right-panel card-panel">
   <!-- 4 hanging icon tabs (Files, Git, Agents, Tasks) + `...` overflow + `×` close (matches old app 1:1) -->

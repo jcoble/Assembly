@@ -3,10 +3,17 @@
  *
  * Subscribe FIRST per terminal, then catch up via paged `terminal/read` bounded to the
  * last 64 KiB, deduplicating overlapping live `OutputRow` chunks by exact byte offset.
+ * On `/socket/terminal` reconnect (`state` frame after initial ack), replays missed bytes
+ * from `nextOffset` and reconciles exit status via `terminal/list`.
  * Zero polling, zero timers, clean disposal via `AbortScope`.
  */
 
-import { isSocketAbort, type TerminalOutputDto, type TopicEvent } from '@/shared/api';
+import {
+  SocketCallError,
+  isSocketAbort,
+  type TerminalOutputDto,
+  type TopicEvent
+} from '@/shared/api';
 import { createAbortScope } from '@/shared/lib';
 import {
   decodeTerminalBytes,
@@ -28,6 +35,8 @@ interface WatchedTerminalState {
   tail: string[];
   nextOffset: number;
   hydrating: boolean;
+  hasSeenState: boolean;
+  needsReconnectCatchUp: boolean;
   queued: TerminalOutputDto[];
   exited: boolean;
   unsub: (() => void) | null;
@@ -60,7 +69,7 @@ export async function watchProjectActionOutput(
   if (uniqueIds.length === 0) return watch;
 
   const signal = scope.signal;
-  let existingById = new Map<string, { exitCode?: number | null }>();
+  const existingById = new Map<string, { exitCode?: number | null }>();
   try {
     const listed = await listProjectActionTerminals({ signal });
     if (stopped || signal.aborted) return watch;
@@ -72,8 +81,23 @@ export async function watchProjectActionOutput(
     return watch;
   }
 
+  function markExited(state: WatchedTerminalState, exitCode: number | null): void {
+    if (stopped || state.exited) return;
+    state.exited = true;
+    const flush = state.decoder.decode();
+    if (flush) {
+      state.tail = appendOutputTail(state.tail, flush);
+      onTail(state.id, state.tail);
+    }
+    onExit?.(state.id, exitCode);
+  }
+
   function applyRow(state: WatchedTerminalState, row: TerminalOutputDto): void {
     if (stopped) return;
+    if (row.unavailable === 'terminal_missing') {
+      markExited(state, null);
+      return;
+    }
     if (row.data) {
       const bytes = decodeTerminalBytes(row.data);
       if (bytes.length > 0) {
@@ -95,52 +119,45 @@ export async function watchProjectActionOutput(
         }
       }
     }
-    if (row.exit !== null && row.exit !== undefined && !state.exited) {
-      state.exited = true;
-      const flush = state.decoder.decode();
-      if (flush) {
-        state.tail = appendOutputTail(state.tail, flush);
-        onTail(state.id, state.tail);
-      }
-      onExit?.(state.id, row.exit);
+    if (row.exit !== null && row.exit !== undefined) {
+      markExited(state, row.exit);
     }
   }
 
-  for (const id of uniqueIds) {
-    const info = existingById.get(id);
-    if (!info) continue;
-
-    const state: WatchedTerminalState = {
-      id,
-      decoder: new TextDecoder('utf-8'),
-      tail: [],
-      nextOffset: 0,
-      hydrating: true,
-      queued: [],
-      exited: false,
-      unsub: null
-    };
-    states.set(id, state);
-
-    // Subscribe FIRST before paged catch-up so no output between read and live stream is lost.
-    state.unsub = subscribeProjectActionOutput(id, (event: TopicEvent<TerminalOutputDto>) => {
-      if (stopped) return;
-      if (event.type !== 'change') return;
-      if (state.hydrating) {
-        state.queued.push(event.item);
-      } else {
-        applyRow(state, event.item);
-      }
-    });
-
+  async function reconcileTerminalExit(state: WatchedTerminalState): Promise<void> {
+    if (stopped || signal.aborted || state.exited) return;
     try {
-      let piece = await readProjectActionTerminalOutput(id, 0, { signal });
-      if (stopped || signal.aborted) return watch;
+      const listed = await listProjectActionTerminals({ signal });
+      if (stopped || signal.aborted || state.exited) return;
+      const match = listed.find((item) => item.id === state.id);
+      if (!match) {
+        markExited(state, null);
+        return;
+      }
+      if (match.exitCode !== null && match.exitCode !== undefined) {
+        markExited(state, match.exitCode);
+      }
+    } catch (err) {
+      if (stopped || signal.aborted || isSocketAbort(err)) return;
+    }
+  }
 
-      if (piece.end - piece.offset > RUN_OUTPUT_TAIL_CHARS) {
+  async function catchUpTerminal(
+    state: WatchedTerminalState,
+    isInitial: boolean,
+    initialExitCode?: number | null
+  ): Promise<void> {
+    if (stopped || signal.aborted || state.exited) return;
+    state.hydrating = true;
+    try {
+      const startOffset = isInitial ? 0 : state.nextOffset;
+      let piece = await readProjectActionTerminalOutput(state.id, startOffset, { signal });
+      if (stopped || signal.aborted) return;
+
+      if (isInitial && startOffset === 0 && piece.end - piece.offset > RUN_OUTPUT_TAIL_CHARS) {
         const tailStart = Math.max(piece.offset, piece.end - RUN_OUTPUT_TAIL_CHARS);
-        piece = await readProjectActionTerminalOutput(id, tailStart, { signal });
-        if (stopped || signal.aborted) return watch;
+        piece = await readProjectActionTerminalOutput(state.id, tailStart, { signal });
+        if (stopped || signal.aborted) return;
       }
 
       const targetEnd = piece.end;
@@ -152,36 +169,111 @@ export async function watchProjectActionOutput(
         const bytes = decodeTerminalBytes(piece.data);
         if (piece.offset > cursor) cursor = piece.offset;
         if (bytes.length > 0) {
-          const take = Math.min(bytes.length, Math.max(0, targetEnd - cursor));
+          const remaining = Math.max(0, targetEnd - cursor);
+          const take = Math.min(bytes.length, remaining);
           if (take > 0) {
             const slice = take === bytes.length ? bytes : bytes.subarray(0, take);
-            const text = state.decoder.decode(slice, { stream: true });
-            if (text) state.tail = appendOutputTail(state.tail, text);
+            if (cursor + take > state.nextOffset) {
+              const skip = Math.max(0, state.nextOffset - cursor);
+              if (skip < slice.length) {
+                const chunk = skip === 0 ? slice : slice.subarray(skip);
+                const text = state.decoder.decode(chunk, { stream: true });
+                if (text) state.tail = appendOutputTail(state.tail, text);
+              }
+              state.nextOffset = cursor + take;
+            }
             cursor += take;
           }
         }
         if (cursor >= targetEnd || bytes.length === 0) break;
-        piece = await readProjectActionTerminalOutput(id, cursor, { signal });
-        if (stopped || signal.aborted) return watch;
+        piece = await readProjectActionTerminalOutput(state.id, cursor, { signal });
+        if (stopped || signal.aborted) return;
       }
 
       state.nextOffset = Math.max(state.nextOffset, cursor);
-      onTail(id, state.tail);
+      onTail(state.id, state.tail);
 
       state.hydrating = false;
       const buffered = state.queued;
       state.queued = [];
       for (const row of buffered) applyRow(state, row);
 
-      if (info.exitCode !== null && info.exitCode !== undefined && !state.exited) {
-        state.exited = true;
-        onExit?.(id, info.exitCode);
+      if (isInitial) {
+        if (initialExitCode !== null && initialExitCode !== undefined) {
+          markExited(state, initialExitCode);
+        }
+      } else if (!state.exited) {
+        await reconcileTerminalExit(state);
       }
     } catch (err) {
       state.hydrating = false;
       state.queued = [];
-      if (stopped || signal.aborted || isSocketAbort(err)) return watch;
+      if (stopped || signal.aborted || isSocketAbort(err)) return;
+      const code = err instanceof SocketCallError ? err.code : null;
+      if (code === 'terminal_missing') {
+        markExited(state, null);
+      }
+    } finally {
+      if (state.needsReconnectCatchUp && !stopped && !signal.aborted && !state.exited) {
+        state.needsReconnectCatchUp = false;
+        void catchUpTerminal(state, false);
+      }
     }
+  }
+
+  for (const id of uniqueIds) {
+    const info = existingById.get(id);
+    if (!info) {
+      onExit?.(id, null);
+      continue;
+    }
+
+    const state: WatchedTerminalState = {
+      id,
+      decoder: new TextDecoder('utf-8'),
+      tail: [],
+      nextOffset: 0,
+      hydrating: true,
+      hasSeenState: false,
+      needsReconnectCatchUp: false,
+      queued: [],
+      exited: false,
+      unsub: null
+    };
+    states.set(id, state);
+
+    // Subscribe FIRST before paged catch-up so no output between read and live stream is lost.
+    state.unsub = subscribeProjectActionOutput(id, (event: TopicEvent<TerminalOutputDto>) => {
+      if (stopped) return;
+      if (event.type === 'state') {
+        if (!state.hasSeenState) {
+          state.hasSeenState = true;
+          return;
+        }
+        // Subsequent state frame means `/socket/terminal` reconnected and resubscribed.
+        if (state.exited) return;
+        if (state.hydrating) {
+          state.needsReconnectCatchUp = true;
+        } else {
+          void catchUpTerminal(state, false);
+        }
+        return;
+      }
+      if (event.type === 'error') {
+        if (event.code === 'terminal_missing') {
+          markExited(state, null);
+        }
+        return;
+      }
+      if (state.hydrating) {
+        state.queued.push(event.item);
+      } else {
+        applyRow(state, event.item);
+      }
+    });
+
+    await catchUpTerminal(state, true, info.exitCode ?? null);
+    if (stopped || signal.aborted) return watch;
   }
 
   return watch;

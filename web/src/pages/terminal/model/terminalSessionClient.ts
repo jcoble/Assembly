@@ -51,6 +51,7 @@ export interface TerminalStartRequest {
 
 export interface TerminalSessionTransport {
   start(args: TerminalStartRequest, options?: { signal?: AbortSignal }): Promise<TerminalInfoDto>;
+  list?(owner?: string, options?: { signal?: AbortSignal }): Promise<TerminalInfoDto[]>;
   read(terminal: string, offset: number, options?: { signal?: AbortSignal }): Promise<TerminalReadDto>;
   write(terminal: string, base64Data: string): Promise<void>;
   resize(terminal: string, cols: number, rows: number): Promise<void>;
@@ -155,6 +156,15 @@ export function createTerminalSessionClient(options: {
   let queued: TerminalOutputDto[] = [];
   let observedExitCode: number | null = null;
   let activeGeneration = 0;
+  let activeOwner: string | undefined = undefined;
+
+  async function closeBestEffort(terminalId: string): Promise<void> {
+    try {
+      await transport.close(terminalId);
+    } catch {
+      // Best-effort cleanup of an orphaned or ended terminal.
+    }
+  }
 
   const sendInput = createTerminalInput(async (terminalId, data) => {
     await transport.write(terminalId, transport.encodeInput(data));
@@ -368,6 +378,7 @@ export function createTerminalSessionClient(options: {
   async function attach(request: TerminalStartRequest): Promise<TerminalInfoDto | null> {
     if (disposed) return null;
     resetAttachment();
+    activeOwner = request.owner;
     const generation = activeGeneration;
     const signal = controller.signal;
     update({
@@ -387,7 +398,12 @@ export function createTerminalSessionClient(options: {
         ...(request.rows !== undefined ? { rows: clampRows(request.rows) } : {})
       };
       const info = await transport.start(args, { signal });
-      if (disposed || signal.aborted || generation !== activeGeneration) return null;
+      if (disposed || signal.aborted || generation !== activeGeneration) {
+        if (!request.owner && info.id) {
+          void closeBestEffort(info.id);
+        }
+        return null;
+      }
 
       lastSize = `${info.cols}x${info.rows}`;
       observedExitCode = info.exitCode ?? null;
@@ -430,6 +446,34 @@ export function createTerminalSessionClient(options: {
     const signal = controller.signal;
     const ok = await catchUp(id, nextOffset, false, generation, signal);
     if (!ok || disposed || signal.aborted || generation !== activeGeneration) return;
+
+    if (observedExitCode === null && transport.list) {
+      try {
+        const listed = await transport.list(activeOwner, { signal });
+        if (disposed || signal.aborted || generation !== activeGeneration) return;
+        const match = listed.find((item) => item.id === id);
+        if (!match) {
+          unsub?.();
+          unsub = null;
+          update({
+            state: 'unavailable',
+            exitCode: null,
+            unavailableReason: 'terminal_missing',
+            error: 'Terminal is no longer running on its host.'
+          });
+          return;
+        }
+        if (match.exitCode !== null && match.exitCode !== undefined) {
+          observedExitCode = match.exitCode;
+        }
+      } catch (cause) {
+        if (disposed || signal.aborted || generation !== activeGeneration || transport.isAbortError(cause)) {
+          return;
+        }
+        // Keep the recovered stream state if listing fails transiently (e.g. another remote is unreachable).
+      }
+    }
+
     if (observedExitCode !== null) {
       update({ state: 'ended', exitCode: observedExitCode, unavailableReason: null, error: null });
     } else if (

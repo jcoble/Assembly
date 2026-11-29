@@ -18,6 +18,7 @@ export interface ProjectActionTerminalOps {
   startTerminal(cwd: string, command: string): Promise<StartedTerminalInfo>;
   stopTerminal(terminalId: string): Promise<void>;
   isAbortError(error: unknown): boolean;
+  isCancelled?: () => boolean;
   now?: () => number;
 }
 
@@ -47,6 +48,8 @@ export async function stopLiveRunsForAction(
 /**
  * Starts `definition` on a fresh local command terminal after closing any existing
  * live terminal for the same action so repeated triggers never leak a `.NET` PTY.
+ * If `ops.isCancelled()` becomes true while starting, closes any newly spawned terminal
+ * best-effort and returns `null` so no orphaned command PTY is left running.
  */
 export async function startOrReplaceProjectAction(
   definition: ProjectActionDefinition,
@@ -55,11 +58,20 @@ export async function startOrReplaceProjectAction(
 ): Promise<{
   info: StartedTerminalInfo;
   nextRuns: Record<string, ProjectActionRunRecord>;
-}> {
+} | null> {
   await stopLiveRunsForAction(currentRuns(), definition.id, ops);
+  if (ops.isCancelled?.()) return null;
 
   const command = commandWithEnv(definition.script, definition.env);
   const info = await ops.startTerminal(definition.cwd, command);
+  if (ops.isCancelled?.()) {
+    try {
+      await ops.stopTerminal(info.id);
+    } catch {
+      // Best-effort cleanup of an action terminal started concurrently with dispose().
+    }
+    return null;
+  }
 
   const nextRuns: Record<string, ProjectActionRunRecord> = {};
   for (const run of Object.values(currentRuns())) {

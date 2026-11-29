@@ -43,6 +43,7 @@ test('startOrReplaceProjectAction closes an existing live PTY before starting a 
     now: () => 500
   });
 
+  if (!result) assert.fail('expected non-null run result');
   assert.deepEqual(calls, ['stop:term-old', 'start:/workspace/app:pnpm dev']);
   assert.equal(result.nextRuns['term-old'], undefined);
   assert.deepEqual(result.nextRuns['term-other'], runs['term-other']);
@@ -128,4 +129,57 @@ test('stopLiveRunsForAction rethrows abort errors without swallowing cancellatio
     }),
     /aborted/
   );
+});
+
+test('startOrReplaceProjectAction closes a newly spawned PTY if disposed while startTerminal was in flight', async () => {
+  const calls: string[] = [];
+  let cancelled = false;
+
+  const result = await startOrReplaceProjectAction(SAMPLE_ACTION, () => ({}), {
+    async stopTerminal(terminalId) {
+      calls.push(`stop:${terminalId}`);
+    },
+    async startTerminal() {
+      calls.push('start');
+      // Simulate store.dispose() happening while startTerminal was awaiting the backend.
+      cancelled = true;
+      return { id: 'term-orphaned', exitCode: null };
+    },
+    isAbortError: () => false,
+    isCancelled: () => cancelled
+  });
+
+  assert.equal(result, null);
+  assert.deepEqual(calls, ['start', 'stop:term-orphaned']);
+});
+
+test('startOrReplaceProjectAction does not spawn a replacement if disposed before startTerminal runs', async () => {
+  const calls: string[] = [];
+  let cancelled = false;
+  const runs: Record<string, ProjectActionRunRecord> = {
+    'term-old': {
+      ownedId: 'term-old',
+      stackId: 'act-dev',
+      startedAt: 100,
+      exited: false,
+      exitCode: null,
+      signal: null
+    }
+  };
+
+  const result = await startOrReplaceProjectAction(SAMPLE_ACTION, () => runs, {
+    async stopTerminal(terminalId) {
+      calls.push(`stop:${terminalId}`);
+      cancelled = true;
+    },
+    async startTerminal() {
+      calls.push('start');
+      return { id: 'term-should-not-start', exitCode: null };
+    },
+    isAbortError: () => false,
+    isCancelled: () => cancelled
+  });
+
+  assert.equal(result, null);
+  assert.deepEqual(calls, ['stop:term-old']);
 });

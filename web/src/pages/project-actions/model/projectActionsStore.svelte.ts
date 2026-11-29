@@ -59,6 +59,7 @@ class ProjectActionsStore {
   unavailableReason = $state<string | null>(null);
   notice = $state<string | null>(null);
   busyIds = $state<Record<string, boolean>>({});
+  shortcutsPaused = $state(false);
 
   #requestId = 0;
   #reads = createAbortScope();
@@ -76,6 +77,10 @@ class ProjectActionsStore {
     return this.busyIds[actionId] === true;
   }
 
+  setShortcutsPaused(paused: boolean): void {
+    this.shortcutsPaused = paused;
+  }
+
   #setBusy(actionId: string, busy: boolean): void {
     const next = { ...this.busyIds };
     if (busy) next[actionId] = true;
@@ -84,6 +89,7 @@ class ProjectActionsStore {
   }
 
   setContext(input: { activeRoot: string | null; projectName?: string }): void {
+    this.#disposed = false;
     this.activeRoot = input.activeRoot;
     this.projectName = (input.projectName ?? '').trim() || folderName(input.activeRoot);
   }
@@ -279,7 +285,7 @@ class ProjectActionsStore {
   }
 
   async startAction(actionId: string): Promise<void> {
-    if (this.isBusy(actionId)) return;
+    if (this.isBusy(actionId) || this.#disposed) return;
     const definition = this.definitions.find((item) => item.id === actionId);
     if (!definition) return;
 
@@ -287,16 +293,29 @@ class ProjectActionsStore {
     this.error = null;
     try {
       // Stop any live PTY for this action before spawning a replacement over `.NET` `/socket/terminal`.
-      const { nextRuns } = await startOrReplaceProjectAction(definition, () => this.runs, {
+      // If `dispose()` fires while `startTerminal` is in flight, `startOrReplaceProjectAction`
+      // immediately closes the newly created PTY best-effort so no command is orphaned.
+      const result = await startOrReplaceProjectAction(definition, () => this.runs, {
         startTerminal: startProjectActionTerminal,
         stopTerminal: stopProjectActionTerminal,
-        isAbortError: isSocketAbort
+        isAbortError: isSocketAbort,
+        isCancelled: () => this.#disposed
       });
-      if (this.#disposed) return;
+      if (!result) return;
+      if (this.#disposed) {
+        try {
+          await stopProjectActionTerminal(result.info.id);
+        } catch {
+          // Best-effort cleanup if disposed right as start returned.
+        }
+        return;
+      }
 
-      this.runs = nextRuns;
+      this.runs = result.nextRuns;
       await this.#persistRuns();
-      await this.refresh();
+      if (this.activated) {
+        await this.refresh();
+      }
     } catch (err) {
       if (!this.#disposed && !isSocketAbort(err)) {
         this.error = `Could not start "${definition.name}": ${describeError(err)}`;
@@ -388,12 +407,21 @@ class ProjectActionsStore {
     this.notice = null;
   }
 
-  dispose(): void {
-    this.#disposed = true;
+  /**
+   * Cancels in-flight panel read polls when the Run tab is hidden without marking the
+   * shared store disposed, so global saved shortcuts keep working from other tabs.
+   */
+  deactivate(): void {
     this.activated = false;
+    this.shortcutsPaused = false;
     this.#reads.dispose();
     this.#reads = createAbortScope();
     this.loading = false;
+  }
+
+  dispose(): void {
+    this.#disposed = true;
+    this.deactivate();
   }
 }
 
