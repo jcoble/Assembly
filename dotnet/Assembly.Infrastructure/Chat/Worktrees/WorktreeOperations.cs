@@ -183,14 +183,26 @@ internal sealed class WorktreeOperations(IGit git, TimeProvider time)
     private static async Task CopyUntrackedFilesAsync(string root, string destinationRoot, IReadOnlyList<string> relativePaths, CancellationToken ct)
     {
         var fullRoot = EnsureTrailingSeparator(Path.GetFullPath(root));
+        var fullDestinationRoot = EnsureTrailingSeparator(Path.GetFullPath(destinationRoot));
         foreach (var relative in relativePaths)
         {
             ct.ThrowIfCancellationRequested();
             var source = Path.GetFullPath(Path.Combine(root, relative));
             if (!source.StartsWith(fullRoot, PathComparison)) continue;
+            var destination = Path.GetFullPath(Path.Combine(destinationRoot, relative));
+            if (!destination.StartsWith(fullDestinationRoot, PathComparison)) continue;
             var info = new FileInfo(source);
-            if (!info.Exists || info.LinkTarget is not null) continue;
-            var destination = Path.Combine(destinationRoot, relative);
+            if (info.LinkTarget is { } linkTarget)
+            {
+                if (Path.GetDirectoryName(destination) is { } linkDir)
+                    Directory.CreateDirectory(linkDir);
+                if (OperatingSystem.IsWindows() && Directory.Exists(source))
+                    Directory.CreateSymbolicLink(destination, linkTarget);
+                else
+                    File.CreateSymbolicLink(destination, linkTarget);
+                continue;
+            }
+            if (!info.Exists) continue;
             if (Path.GetDirectoryName(destination) is { } dir)
                 Directory.CreateDirectory(dir);
             await using var input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read, 64 * 1024, useAsync: true);

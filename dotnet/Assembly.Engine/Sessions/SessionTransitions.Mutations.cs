@@ -24,9 +24,9 @@ public static partial class SessionTransitions
 
     /// <summary>
     /// Removes a set of sessions and all Engine descendants/runs/steps/needs/messages referencing them inside one
-    /// transaction, respecting SQLite foreign-key constraints.
+    /// transaction, respecting SQLite foreign-key constraints and recording deletion events on the Engine stream.
     /// </summary>
-    internal static IReadOnlyList<string> DeleteTree(IWriteScope scope, IReadOnlyList<string> rootSessionIds)
+    internal static IReadOnlyList<string> DeleteTree(IWriteScope scope, IReadOnlyList<string> rootSessionIds, long nowMs)
     {
         var seeds = rootSessionIds.Where(id => !string.IsNullOrWhiteSpace(id)).Distinct(StringComparer.Ordinal).ToArray();
         if (seeds.Length == 0) return [];
@@ -44,7 +44,7 @@ public static partial class SessionTransitions
             : [];
 
         if (allIds.Count > 0)
-            DeleteEngineSessionTree(scope, allIds);
+            DeleteEngineSessionTree(scope, allIds, nowMs);
 
         var mirrorSeeds = seeds.Concat(allIds).Distinct(StringComparer.Ordinal).ToArray();
         var mirrorJson = JsonSerializer.Serialize<IReadOnlyList<string>>(mirrorSeeds, EngineJson.Default.IReadOnlyListString);
@@ -65,7 +65,7 @@ public static partial class SessionTransitions
         return allIds.Concat(mirroredIds).Distinct(StringComparer.Ordinal).ToArray();
     }
 
-    private static void DeleteEngineSessionTree(IWriteScope scope, IReadOnlyList<string> allIds)
+    private static void DeleteEngineSessionTree(IWriteScope scope, IReadOnlyList<string> allIds, long nowMs)
     {
         var idsJson = JsonSerializer.Serialize(allIds, EngineJson.Default.IReadOnlyListString);
         var runIds = TableExists(scope, "engine_run")
@@ -88,6 +88,13 @@ public static partial class SessionTransitions
                 """, row => row.Text(0), new SqlArg("$ids", idsJson), new("$runs", runsJson), new("$steps", stepsJson))
             : [];
         var needsJson = JsonSerializer.Serialize<IReadOnlyList<string>>(needIds, EngineJson.Default.IReadOnlyListString);
+        var localMachine = TableExists(scope, "engine_meta") && TableExists(scope, "engine_event")
+            ? scope.QueryFirst("SELECT machine_id FROM engine_meta WHERE singleton=1", row => row.Text(0))
+            : null;
+        var deletedEvents = localMachine is null
+            ? []
+            : CollectDeletedEvents(scope, localMachine, idsJson, runsJson, stepsJson, needsJson,
+                runIds.Count > 0, stepIds.Count > 0, needIds.Count > 0);
 
         scope.Execute("UPDATE engine_session SET run_id=NULL WHERE id IN (SELECT value FROM json_each($ids)) OR run_id IN (SELECT value FROM json_each($runs))",
             new SqlArg("$ids", idsJson), new("$runs", runsJson));
@@ -186,7 +193,96 @@ public static partial class SessionTransitions
 
         scope.Execute("UPDATE engine_session SET parent_id=NULL WHERE id IN (SELECT value FROM json_each($ids))", new SqlArg("$ids", idsJson));
         scope.Execute("DELETE FROM engine_session WHERE id IN (SELECT value FROM json_each($ids))", new SqlArg("$ids", idsJson));
+
+        if (localMachine is not null && deletedEvents.Count > 0)
+        {
+            var context = new CommandContext(Guid.NewGuid(), localMachine, new(ActorKind.Window, "owner"),
+                allIds[0], 0, 0, nowMs);
+            EngineJournal.Commit(scope, context, 0, 0, deletedEvents, []);
+        }
     }
+
+    private static List<EventDraft> CollectDeletedEvents(IWriteScope scope, string machine, string idsJson, string runsJson,
+        string stepsJson, string needsJson, bool hasRuns, bool hasSteps, bool hasNeeds)
+    {
+        List<EventDraft> drafts = [];
+        if (hasNeeds && TableExists(scope, "engine_needs_me"))
+            drafts.AddRange(scope.Query("""
+                SELECT id, version, session_id, run_id, step_id FROM engine_needs_me
+                WHERE machine=$machine AND id IN (SELECT value FROM json_each($needs)) ORDER BY id
+                """, row => new EventDraft("needs_me.deleted", "needs_me", row.Text(0), checked(row.Long(1) + 1), false,
+                    new(row.Text(2), OptionalText(row, 3), OptionalText(row, 4), null, "deleted", null)),
+                new SqlArg("$machine", machine), new("$needs", needsJson)));
+        if (TableExists(scope, "engine_message"))
+            drafts.AddRange(scope.Query("""
+                SELECT id, version, to_session_id, run_id, step_id FROM engine_message
+                WHERE machine=$machine AND (
+                    from_session_id IN (SELECT value FROM json_each($ids))
+                    OR to_session_id IN (SELECT value FROM json_each($ids))
+                    OR run_id IN (SELECT value FROM json_each($runs))
+                    OR step_id IN (SELECT value FROM json_each($steps)))
+                ORDER BY id
+                """, row => new EventDraft("message.deleted", "message", row.Text(0), checked(row.Long(1) + 1), false,
+                    new(row.Text(2), OptionalText(row, 3), OptionalText(row, 4), null, "deleted", null)),
+                new SqlArg("$machine", machine), new("$ids", idsJson), new("$runs", runsJson), new("$steps", stepsJson)));
+        if (TableExists(scope, "engine_handoff"))
+            drafts.AddRange(scope.Query("""
+                SELECT h.id, h.version, h.session_id, s.run_id FROM engine_handoff h
+                LEFT JOIN engine_session s ON s.id = h.session_id
+                WHERE h.machine=$machine AND h.session_id IN (SELECT value FROM json_each($ids)) ORDER BY h.id
+                """, row => new EventDraft("handoff.deleted", "handoff", row.Text(0), checked(row.Long(1) + 1), false,
+                    new(row.Text(2), OptionalText(row, 3), null, null, "deleted", null)),
+                new SqlArg("$machine", machine), new("$ids", idsJson)));
+        if (TableExists(scope, "engine_pr_observation"))
+            drafts.AddRange(scope.Query("""
+                SELECT id, version, session_id, run_id, step_id FROM engine_pr_observation
+                WHERE machine=$machine AND (session_id IN (SELECT value FROM json_each($ids)) OR run_id IN (SELECT value FROM json_each($runs)))
+                ORDER BY id
+                """, row => new EventDraft("pr_observation.deleted", "pr_observation", row.Text(0), checked(row.Long(1) + 1), false,
+                    new(row.Text(2), OptionalText(row, 3), OptionalText(row, 4), null, "deleted", null)),
+                new SqlArg("$machine", machine), new("$ids", idsJson), new("$runs", runsJson)));
+        if (TableExists(scope, "engine_pr"))
+        {
+            if (ColumnExists(scope, "engine_pr", "owner_session_id"))
+                drafts.AddRange(scope.Query("""
+                    SELECT id, version, owner_session_id, run_id FROM engine_pr
+                    WHERE machine=$machine AND (run_id IN (SELECT value FROM json_each($runs)) OR owner_session_id IN (SELECT value FROM json_each($ids)))
+                    ORDER BY id
+                    """, row => new EventDraft("pr.deleted", "pr", row.Text(0), checked(row.Long(1) + 1), false,
+                        new(OptionalText(row, 2), OptionalText(row, 3), null, null, "deleted", null)),
+                    new SqlArg("$machine", machine), new("$runs", runsJson), new("$ids", idsJson)));
+            else if (hasRuns)
+                drafts.AddRange(scope.Query("""
+                    SELECT id, version, run_id FROM engine_pr
+                    WHERE machine=$machine AND run_id IN (SELECT value FROM json_each($runs)) ORDER BY id
+                    """, row => new EventDraft("pr.deleted", "pr", row.Text(0), checked(row.Long(1) + 1), false,
+                        new(null, OptionalText(row, 2), null, null, "deleted", null)),
+                    new SqlArg("$machine", machine), new("$runs", runsJson)));
+        }
+        if (hasSteps && TableExists(scope, "engine_step"))
+            drafts.AddRange(scope.Query("""
+                SELECT id, version, session_id, run_id FROM engine_step
+                WHERE machine=$machine AND id IN (SELECT value FROM json_each($steps)) ORDER BY id
+                """, row => new EventDraft("step.deleted", "step", row.Text(0), checked(row.Long(1) + 1), false,
+                    new(OptionalText(row, 2), row.Text(3), row.Text(0), null, "deleted", null)),
+                new SqlArg("$machine", machine), new("$steps", stepsJson)));
+        if (hasRuns && TableExists(scope, "engine_run"))
+            drafts.AddRange(scope.Query("""
+                SELECT id, version, owner_session_id FROM engine_run
+                WHERE machine=$machine AND id IN (SELECT value FROM json_each($runs)) ORDER BY id
+                """, row => new EventDraft("run.deleted", "run", row.Text(0), checked(row.Long(1) + 1), false,
+                    new(row.Text(2), row.Text(0), null, null, "deleted", null)),
+                new SqlArg("$machine", machine), new("$runs", runsJson)));
+        drafts.AddRange(scope.Query("""
+            SELECT id, version, run_id, parent_id, epoch FROM engine_session
+            WHERE machine=$machine AND id IN (SELECT value FROM json_each($ids)) ORDER BY id
+            """, row => new EventDraft("session.deleted", "session", row.Text(0), checked(row.Long(1) + 1), false,
+                new(row.Text(0), OptionalText(row, 2), null, OptionalText(row, 3), "deleted", row.Long(4))),
+            new SqlArg("$machine", machine), new("$ids", idsJson)));
+        return drafts;
+    }
+
+    private static string? OptionalText(IRow row, int index) => row.IsNull(index) ? null : row.Text(index);
 
     private static bool TableExists(IReadScope scope, string name) =>
         scope.QueryFirst("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=$name",

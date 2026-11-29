@@ -346,6 +346,62 @@ public sealed class WorktreeOperationsRegressionTests : IDisposable
         Assert.True(run.ExitCode == 0, $"git {string.Join(' ', args)} failed: {run.Error}");
     }
 
+    [Fact]
+    public async Task Archive_preserves_untracked_symlinks_without_dereferencing_targets()
+    {
+        var repo = Path.Combine(_temp, "symlink-repo");
+        await InitRepoAsync(repo);
+        var linked = Path.Combine(_temp, "symlink-repo-wt");
+        await GitAsync(repo, "worktree", "add", "-b", "feature/symlinks", linked);
+
+        var externalFile = Path.Combine(_temp, "external-secret.txt");
+        await File.WriteAllTextAsync(externalFile, "outside-repo-content\n");
+        var externalDir = Directory.CreateDirectory(Path.Combine(_temp, "external-dir")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(externalDir, "nested.txt"), "outside-dir\n");
+
+        await File.WriteAllTextAsync(Path.Combine(linked, "plain.txt"), "regular-untracked\n");
+        File.CreateSymbolicLink(Path.Combine(linked, "ext-link"), externalFile);
+        Directory.CreateDirectory(Path.Combine(linked, "nested"));
+        File.CreateSymbolicLink(Path.Combine(linked, "nested", "broken-link"), "../does-not-exist.txt");
+        Directory.CreateSymbolicLink(Path.Combine(linked, "dir-link"), externalDir);
+
+        await using var host = new TwoHosts.Host(windowCalls: true);
+        await using var work = new BackgroundWork(host.Fixture.Time, TextWriter.Null);
+        var ops = new GitOperations(work, host.Topics, host.Fixture.Time, host.Fixture.Machine);
+        var routes = new SourceControlFeature(host.Sessions, host.Fixture.Db, ops, null, null, _git);
+        host.AdditionalFeatures = calls =>
+            new WorktreesFeature(host.Sessions, _git, new CheckoutWrites(), routes, time: host.Fixture.Time).Register(calls);
+        await host.Start();
+
+        var sessionId = host.Sessions.Create("custom-cli", linked, workingFolder: linked).SessionId;
+        using var socket = await Open(host.Address);
+        var archived = Result(await Call(socket, "archive", JsonSerializer.Serialize(new { session = sessionId, path = linked }, Camel)));
+        var archiveDir = archived.GetProperty("archivePath").GetString()!;
+
+        var manifest = await File.ReadAllTextAsync(Path.Combine(archiveDir, "untracked.txt"));
+        Assert.Contains("plain.txt", manifest);
+        Assert.Contains("ext-link", manifest);
+        Assert.Contains("nested/broken-link", manifest);
+        Assert.Contains("dir-link", manifest);
+
+        var plainArchive = new FileInfo(Path.Combine(archiveDir, "untracked", "plain.txt"));
+        Assert.True(plainArchive.Exists);
+        Assert.Null(plainArchive.LinkTarget);
+        Assert.Equal("regular-untracked\n", await File.ReadAllTextAsync(plainArchive.FullName));
+
+        var fileLinkArchive = new FileInfo(Path.Combine(archiveDir, "untracked", "ext-link"));
+        Assert.Equal(externalFile, fileLinkArchive.LinkTarget);
+        File.Delete(externalFile);
+        await Assert.ThrowsAsync<FileNotFoundException>(() => File.ReadAllTextAsync(fileLinkArchive.FullName));
+        Assert.Equal(externalFile, new FileInfo(fileLinkArchive.FullName).LinkTarget);
+
+        var brokenLinkArchive = new FileInfo(Path.Combine(archiveDir, "untracked", "nested", "broken-link"));
+        Assert.Equal("../does-not-exist.txt", brokenLinkArchive.LinkTarget);
+
+        var dirLinkArchive = new FileInfo(Path.Combine(archiveDir, "untracked", "dir-link"));
+        Assert.Equal(externalDir, dirLinkArchive.LinkTarget);
+    }
+
     private sealed class EmptyFeature : IFeature
     {
         public void Register(ICallRegistry calls) { }

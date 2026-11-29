@@ -230,14 +230,9 @@ public static class ServeRun
             var projectPrReads = new ProjectPullRequestReads(db, projectRoots, sessionSources, engine.Machine, prReader, null, null);
             var projectPrActions = new ProjectPullRequestActions(projectPrReads, gitOperations, sessionGit, null);
             var railEngine = new Assembly.Infrastructure.Engine.Sessions.SessionRailEngineBridge(engine, cutover, db, TimeProvider.System);
-            Task StopLocalRunsAsync(IReadOnlyList<string> ids, CancellationToken ct)
-            {
-                foreach (var id in ids) { ct.ThrowIfCancellationRequested(); if (registry.ActiveRun(id) is { } runId) registry.Stop(runId); }
-                return Task.CompletedTask;
-            }
             var railMutations = new Assembly.Application.Features.Chat.Sessions.Rail.SessionRailMutations(sessionStore, db, TimeProvider.System,
                 projects: null, projectUse: null, railEngine: railEngine, remote: null, recordFirstUse: null,
-                stopLocalRuns: StopLocalRunsAsync, configuredAgents: () => launcher.Agents, owningMachine: engine.Machine);
+                stopLocalRuns: registry.CloseSessionsForDeleteAsync, configuredAgents: () => launcher.Agents, owningMachine: engine.Machine);
             var worktreeStarter = new WorktreeAgentStarter(engine, launcher, projects: null, TimeProvider.System,
                 () => ReadPreferenceString(preferences, "defaultAgent"),
                 sessionId => sessionStore.Get(sessionId)?.ProjectId,

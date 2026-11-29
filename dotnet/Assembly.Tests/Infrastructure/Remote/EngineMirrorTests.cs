@@ -178,6 +178,61 @@ public sealed class EngineMirrorTests
         Assert.DoesNotContain("socket lost", remoteLog.ToString());
     }
 
+    [Fact]
+    public async Task Deleting_a_session_tree_propagates_over_engine_stream_and_drops_mirrored_rows_without_reconnect()
+    {
+        await using var h = new TwoHosts();
+        await h.Start();
+        h.Remote.Fixture.SeedSession("keep-s");
+        h.Remote.Fixture.Db.Writer.Write("test.seed-tree", s =>
+        {
+            var machine = h.Remote.Fixture.Machine;
+            s.Execute("""
+                INSERT INTO engine_session(id,version,machine,created_ms,updated_ms,provider,folder,title,state,activity_state,parent_id,holder,epoch,cancel_requested)
+                VALUES('child-s',0,$m,1000,1000,'claude','/tmp','Child','idle','idle','s','local',0,0);
+                INSERT INTO engine_run(id,version,machine,created_ms,updated_ms,owner_session_id,state,owner_loss_limit_ms)
+                VALUES('run-1',0,$m,1000,1000,'s','running',300000);
+                INSERT INTO engine_step(id,version,machine,created_ms,updated_ms,run_id,name,session_id,state,attempt,max_attempts,required,rule_skippable)
+                VALUES('step-1',0,$m,1000,1000,'run-1','build','child-s','running',1,1,1,0);
+                INSERT INTO engine_needs_me(id,version,machine,created_ms,updated_ms,session_id,run_id,step_id,kind,text,options_json,state,display_number)
+                VALUES('need-1',0,$m,1000,1000,'s','run-1','step-1','question','Confirm?','[]','open',1);
+                """, new SqlArg("$m", machine));
+            return 0;
+        });
+        await h.StartMirror();
+
+        var machine = h.Remote.Fixture.Machine;
+        var beforeGeneration = h.Mac.Fixture.Number("SELECT generation FROM engine_mirror WHERE machine=$m", new SqlArg("$m", machine));
+        var beforeThrough = h.Remote.Through;
+        Assert.Equal(1, h.Mac.Fixture.Number("SELECT COUNT(*) FROM engine_mirror_row WHERE machine=$m AND entity_kind='session' AND entity_id='s'", new SqlArg("$m", machine)));
+        Assert.Equal(1, h.Mac.Fixture.Number("SELECT COUNT(*) FROM engine_mirror_row WHERE machine=$m AND entity_kind='session' AND entity_id='child-s'", new SqlArg("$m", machine)));
+        Assert.Equal(1, h.Mac.Fixture.Number("SELECT COUNT(*) FROM engine_mirror_row WHERE machine=$m AND entity_kind='session' AND entity_id='keep-s'", new SqlArg("$m", machine)));
+        Assert.Equal(1, h.Mac.Fixture.Number("SELECT COUNT(*) FROM engine_mirror_row WHERE machine=$m AND entity_kind='run' AND entity_id='run-1'", new SqlArg("$m", machine)));
+        Assert.Equal(1, h.Mac.Fixture.Number("SELECT COUNT(*) FROM engine_mirror_row WHERE machine=$m AND entity_kind='step' AND entity_id='step-1'", new SqlArg("$m", machine)));
+        Assert.Equal(1, h.Mac.Fixture.Number("SELECT COUNT(*) FROM engine_mirror_row WHERE machine=$m AND entity_kind='needs_me' AND entity_id='need-1'", new SqlArg("$m", machine)));
+
+        var deleted = h.Remote.Fixture.Db.Writer.Write("test.delete-tree",
+            s => h.Remote.Runtime.Commands.DeleteSessionTree(s, ["s"], 5000));
+        Assert.Equal(["child-s", "s"], deleted.Order().ToArray());
+        Assert.True(h.Remote.Through > beforeThrough);
+
+        await h.Reached(h.Remote.Through);
+
+        Assert.Equal(beforeGeneration, h.Mac.Fixture.Number("SELECT generation FROM engine_mirror WHERE machine=$m", new SqlArg("$m", machine)));
+        Assert.Equal(0, h.Mac.Fixture.Number("SELECT COUNT(*) FROM engine_mirror_row WHERE machine=$m AND entity_kind='session' AND entity_id IN ('s','child-s')", new SqlArg("$m", machine)));
+        Assert.Equal(0, h.Mac.Fixture.Number("SELECT COUNT(*) FROM engine_mirror_row WHERE machine=$m AND entity_kind='run' AND entity_id='run-1'", new SqlArg("$m", machine)));
+        Assert.Equal(0, h.Mac.Fixture.Number("SELECT COUNT(*) FROM engine_mirror_row WHERE machine=$m AND entity_kind='step' AND entity_id='step-1'", new SqlArg("$m", machine)));
+        Assert.Equal(0, h.Mac.Fixture.Number("SELECT COUNT(*) FROM engine_mirror_row WHERE machine=$m AND entity_kind='needs_me' AND entity_id='need-1'", new SqlArg("$m", machine)));
+        Assert.Equal(1, h.Mac.Fixture.Number("SELECT COUNT(*) FROM engine_mirror_row WHERE machine=$m AND entity_kind='session' AND entity_id='keep-s'", new SqlArg("$m", machine)));
+        var kinds = h.Mac.Fixture.Db.Query(
+            "SELECT kind FROM engine_event WHERE machine=$m AND seq>$after ORDER BY seq",
+            r => r.Text(0), default, new SqlArg("$m", machine), new("$after", beforeThrough));
+        Assert.Contains("session.deleted", kinds);
+        Assert.Contains("run.deleted", kinds);
+        Assert.Contains("step.deleted", kinds);
+        Assert.Contains("needs_me.deleted", kinds);
+    }
+
     /// <summary>Holds the mirror's event writes (not its snapshot or bookkeeping) until released: a slow consumer.</summary>
     private sealed class HeldWriter(IAtomicWriter inner) : IAtomicWriter
     {

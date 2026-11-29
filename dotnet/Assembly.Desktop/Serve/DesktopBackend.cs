@@ -442,15 +442,10 @@ public sealed class DesktopBackend : IAsyncDisposable
             routedTerminals = new RoutedTerminals(terminals, sessionStore, machines, topics, work);
             var railEngine = new Assembly.Infrastructure.Engine.Sessions.SessionRailEngineBridge(engine, cutover, db, TimeProvider.System);
             var remoteRail = new Assembly.Infrastructure.Engine.Sessions.RemoteSessionRail(connections, db);
-            Task StopLocalRunsAsync(IReadOnlyList<string> ids, CancellationToken ct)
-            {
-                foreach (var id in ids) { ct.ThrowIfCancellationRequested(); if (registry.ActiveRun(id) is { } runId) registry.Stop(runId); }
-                return Task.CompletedTask;
-            }
             var railMutations = new Assembly.Application.Features.Chat.Sessions.Rail.SessionRailMutations(sessionStore, db, TimeProvider.System,
                 projectRoots, projectRoots, railEngine, remoteRail,
                 (session, ct) => connections.RecordFirstUseAsync(db, sessionStore, session, ct),
-                StopLocalRunsAsync, () => launcher.Agents, engine.Machine);
+                registry.CloseSessionsForDeleteAsync, () => launcher.Agents, engine.Machine);
             var projectCleanup = new Assembly.Infrastructure.Engine.Sessions.ProjectSessionCleanup(railMutations, db, remoteRail);
             var worktreeStarter = new WorktreeAgentStarter(engine, launcher, projectRoots, TimeProvider.System,
                 () => ReadPreferenceString(preferences, "defaultAgent"),

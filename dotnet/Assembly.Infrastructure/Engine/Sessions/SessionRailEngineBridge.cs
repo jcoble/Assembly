@@ -44,7 +44,7 @@ internal sealed class SessionRailEngineBridge(EngineRuntime engine, SessionCutov
     }
 
     public IReadOnlyList<string> DeleteSessionTree(IWriteScope scope, IReadOnlyList<string> sessionIds) =>
-        engine.Commands.DeleteSessionTree(scope, sessionIds);
+        engine.Commands.DeleteSessionTree(scope, sessionIds, time.GetUtcNow().ToUnixTimeMilliseconds());
 
     public (string? ProviderSessionId, string? Folder, string? Provider) ReadNativeIdentity(string sessionId, CancellationToken ct)
     {
