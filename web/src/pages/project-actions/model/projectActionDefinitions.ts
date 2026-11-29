@@ -16,6 +16,7 @@ export interface ProjectActionDefinition {
   name: string;
   script: string;
   cwd: string;
+  machine?: string;
   env?: ProjectActionEnvVar[];
   keybinding?: string;
   previewUrl?: string;
@@ -24,9 +25,13 @@ export interface ProjectActionDefinition {
 }
 
 export interface ProjectActionRunRecord {
-  /** Backend terminal id (or run-session ownedId once sessions/createRunSession lands). */
+  /** Backend terminal id (qualified when running on a remote machine). */
   ownedId: string;
   stackId: string;
+  /** Standalone Run session id created via `sessions/createRunSession`. */
+  sessionId?: string | null;
+  /** Remote machine name, or null/omitted for local. */
+  machine?: string | null;
   startedAt: number;
   exited: boolean;
   exitCode: number | null;
@@ -38,6 +43,7 @@ export interface ProjectActionProcess {
   port: number;
   command: string;
   cwd: string;
+  machine?: string | null;
 }
 
 export type ProjectActionState = 'stopped' | 'starting' | 'running' | 'failed';
@@ -60,6 +66,7 @@ export interface ProjectActionDraft {
   name: string;
   script: string;
   cwd: string;
+  machine?: string;
   env?: ProjectActionEnvVar[];
   keybinding?: string;
   previewUrl?: string;
@@ -132,6 +139,8 @@ export function parseProjectActionDefinitions(raw: unknown): ProjectActionDefini
     if (seen.has(id)) continue;
     seen.add(id);
     const definition: ProjectActionDefinition = { id, name, script, cwd };
+    const machine = trimmedString(row.machine);
+    if (machine && machine !== 'local') definition.machine = machine;
     const env = parseEnvList(row.env);
     if (env.length > 0) definition.env = env;
     const keybinding = trimmedString(row.keybinding);
@@ -156,6 +165,8 @@ export function toPersistedDefinitions(
       script: definition.script,
       cwd: definition.cwd
     };
+    const machine = (definition.machine ?? '').trim();
+    if (machine && machine !== 'local') row.machine = machine;
     if (env.length > 0) row.env = env.map((entry) => ({ key: entry.key, value: entry.value }));
     const keybinding = (definition.keybinding ?? '').trim();
     if (keybinding) row.keybinding = keybinding;
@@ -230,7 +241,9 @@ export function parseProjectActionRuns(raw: unknown): ProjectActionRunRecord[] {
     const stackId = trimmedString(row.stackId);
     if (!ownedId || !stackId || seen.has(ownedId)) continue;
     seen.add(ownedId);
-    runs.push({
+    const sessionId = trimmedString(row.sessionId) || null;
+    const machine = trimmedString(row.machine);
+    const record: ProjectActionRunRecord = {
       ownedId,
       stackId,
       startedAt: finiteNumber(row.startedAt),
@@ -238,7 +251,10 @@ export function parseProjectActionRuns(raw: unknown): ProjectActionRunRecord[] {
       exitCode:
         typeof row.exitCode === 'number' && Number.isFinite(row.exitCode) ? row.exitCode : null,
       signal: trimmedString(row.signal) || null
-    });
+    };
+    if (sessionId) record.sessionId = sessionId;
+    if (machine && machine !== 'local') record.machine = machine;
+    runs.push(record);
   }
   return runs;
 }
@@ -246,14 +262,19 @@ export function parseProjectActionRuns(raw: unknown): ProjectActionRunRecord[] {
 export function toPersistedRuns(
   runs: readonly ProjectActionRunRecord[]
 ): Record<string, unknown>[] {
-  return runs.map((run) => ({
-    ownedId: run.ownedId,
-    stackId: run.stackId,
-    startedAt: run.startedAt,
-    exited: run.exited,
-    exitCode: run.exitCode,
-    signal: run.signal
-  }));
+  return runs.map((run) => {
+    const row: Record<string, unknown> = {
+      ownedId: run.ownedId,
+      stackId: run.stackId,
+      startedAt: run.startedAt,
+      exited: run.exited,
+      exitCode: run.exitCode,
+      signal: run.signal
+    };
+    if (run.sessionId) row.sessionId = run.sessionId;
+    if (run.machine && run.machine !== 'local') row.machine = run.machine;
+    return row;
+  });
 }
 
 export function folderName(path: string | null | undefined): string {
@@ -287,6 +308,8 @@ export function buildProjectActionFromDraft(
     script: draft.script.trim(),
     cwd
   };
+  const machine = (draft.machine ?? '').trim();
+  if (machine && machine !== 'local') definition.machine = machine;
   const env = (draft.env ?? [])
     .filter((entry) => isEnvName(entry.key.trim()))
     .map((entry) => ({ key: entry.key.trim(), value: entry.value }));
@@ -306,19 +329,22 @@ export function mintProjectActionId(): string {
 }
 
 export function projectActionProcessesFor(
-  definition: { cwd: string },
+  definition: { cwd: string; machine?: string },
   processes: readonly ProjectActionProcess[]
 ): ProjectActionProcess[] {
   const root = definition.cwd.replace(/\/+$/, '');
   if (!root) return [];
+  const defMachine = (definition.machine ?? '').trim() || 'local';
   return processes.filter((process) => {
+    const procMachine = (process.machine ?? '').trim() || 'local';
+    if (procMachine !== defMachine) return false;
     const cwd = (process.cwd ?? '').replace(/\/+$/, '');
     return cwd === root || cwd.startsWith(`${root}/`);
   });
 }
 
 export function deriveProjectActionState(
-  definition: { cwd: string },
+  definition: { cwd: string; machine?: string },
   run: ProjectActionRunRecord | null | undefined,
   processes: readonly ProjectActionProcess[]
 ): ProjectActionStatus {

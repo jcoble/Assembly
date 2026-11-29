@@ -16,24 +16,29 @@ internal sealed class RoutedTerminals : ITerminals, IAsyncDisposable
     private readonly MachineSet _machines;
     private readonly ITopics _topics;
     private readonly BackgroundWork _work;
+    private readonly Func<string, CancellationToken, Task>? _recordFirstUse;
     private readonly CancellationTokenSource _stop = new();
     private readonly Lock _gate = new();
     private readonly HashSet<Task> _pending = [];
     private readonly Dictionary<string, (RemoteTerminalSocket Socket, string Id)> _followed = [];
     private bool _disposed;
 
-    internal RoutedTerminals(TerminalHost local, SessionStore sessions, MachineSet machines, ITopics topics, BackgroundWork work)
-    { _local = local; _sessions = sessions; _machines = machines; _topics = topics; _work = work; topics.Unsubscribed += Unsubscribed; }
+    internal RoutedTerminals(TerminalHost local, SessionStore sessions, MachineSet machines, ITopics topics, BackgroundWork work,
+        Func<string, CancellationToken, Task>? recordFirstUse = null)
+    { _local = local; _sessions = sessions; _machines = machines; _topics = topics; _work = work; _recordFirstUse = recordFirstUse; topics.Unsubscribed += Unsubscribed; }
 
     public async Task<TerminalInfo> StartAsync(StartArgs args, CancellationToken cancellation = default)
     {
-        if (args.Owner is not { } owner || _sessions.Get(owner)?.Machine is not { } machine) return await _local.StartAsync(args, cancellation);
+        if (args.Owner is not { } owner) return await _local.StartAsync(args, cancellation);
+        await EnsureSessionFacadeAsync(owner, cancellation);
+        if (_sessions.Get(owner)?.Machine is not { } machine) return await _local.StartAsync(args, cancellation);
         var remote = Remote(machine);
         var info = await remote.CallAsync("start", args, Json.StartArgs, Json.TerminalInfo, cancellation);
         return info with { Id = remote.Qualify(info.Id) };
     }
     public async Task<IReadOnlyList<TerminalInfo>> ListAsync(string? owner, CancellationToken cancellation)
     {
+        if (owner is not null) await EnsureSessionFacadeAsync(owner, cancellation);
         if (owner is not null && _sessions.Get(owner)?.Machine is not { }) return await _local.ListAsync(owner, cancellation);
         var all = owner is null ? _local.List().ToList() : new List<TerminalInfo>();
         var names = owner is not null ? new[] { _sessions.Get(owner)!.Machine! } : _machines.Remotes.Select(machine => machine.Name!).ToArray();
@@ -125,6 +130,13 @@ internal sealed class RoutedTerminals : ITerminals, IAsyncDisposable
         foreach (var remote in followed) await remote.Socket.UnfollowAsync(remote.Id, CancellationToken.None);
         _stop.Dispose();
     }
+    private async Task EnsureSessionFacadeAsync(string owner, CancellationToken cancellation)
+    {
+        if (_recordFirstUse is null || _sessions.Get(owner) is not null) return;
+        try { await _recordFirstUse(owner, cancellation); }
+        catch (CallFailed error) when (error.Reason == "source_changed") { }
+    }
+
     private RemoteTerminalSocket Remote(string name) => _machines.Named(name) is RemoteMachine machine
         ? machine.Terminals : throw new MachineUnreachable(name, $"{name} isn't connected here");
     private (RemoteTerminalSocket Socket, string Id)? Split(string id)

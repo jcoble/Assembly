@@ -44,6 +44,7 @@ using Assembly.Application.Common.Terminals;
 using Assembly.Infrastructure.Terminal;
 using Assembly.Infrastructure.Git;
 using Assembly.Infrastructure.Projects;
+using Assembly.Infrastructure.Processes;
 using Assembly.Infrastructure.Chat.SourceControl;
 using Assembly.Application.Features.Chat.SourceControl.PullRequests;
 using Assembly.Infrastructure.Updates;
@@ -244,7 +245,7 @@ public static class ServeRun
             }
             app = ApiServer.Build(new ApiServices(hub, sessionStore, machines, attachments, token, mcp, db.Writer, topics,
                 [new Assembly.Infrastructure.Engine.Messages.MessagesCalls(engine, db), new EngineCalls(engine, TimeProvider.System, answers, door, new WorkflowCommandRecovery(db, Path.Combine(options.Home, "workflow-proof"))), new Assembly.Infrastructure.Engine.Workflows.WorkflowCalls(engine, resolveProject: project => Assembly.Infrastructure.Engine.Workflows.WorkflowCalls.DefinitionRoot(new ProjectRoots(projectStore), project), projects: projectStore), new SessionTitleCalls(engine, sessionStore), new Assembly.Infrastructure.Engine.Sessions.SessionOpenCalls(db, engine, sessionStore, machines), ownerMachineCalls,
-                    new ProvidersFeature(challenges, localEngineMachine: engine.Machine), new ProviderRuntimeCalls(engine.Machine, agents), new InstalledCalls(launcher, TimeProvider.System), new RemoteCliLocatorCalls(() => cliLocator!), new TerminalFeature(terminals), workflowCalls,
+                    new ProvidersFeature(challenges, localEngineMachine: engine.Machine), new ProviderRuntimeCalls(engine.Machine, agents), new InstalledCalls(launcher, TimeProvider.System), new RemoteCliLocatorCalls(() => cliLocator!), new TerminalFeature(terminals), new ProcessesFeature(db, engine, sessionStore, projectStore, terminals, TimeProvider.System), workflowCalls,
                     new RowsFeature(hub, store, sessionStore, machines, new DiskPathProbe(), owningHome, sessionSources), new SessionsFeature(sessionStore, machines, sessionSources, projectRoots, engine.Machine, owningHome, remoteFolders: localFolders),
                     new SendFeature(sessionStore, machines, hub, door), new Assembly.Application.Features.Chat.Sessions.Drafts.DraftsFeature(door), new ConfigFeature(sessionStore, machines, door), machinesFeature,
                     new AttachmentsFeature(sessionStore, machines, Path.Combine(options.Home, "staging", "attachments"), sessionSources),

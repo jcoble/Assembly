@@ -50,6 +50,7 @@
   let draftScript = $state('');
   let draftPreviewUrl = $state('');
   let draftFolder = $state('');
+  let draftMachine = $state('');
   let draftEnv = $state('');
   let draftRunOnWorktreeCreation = $state(false);
   let draftOpenPreviewOnRun = $state(false);
@@ -77,6 +78,7 @@
     draftScript = action?.script ?? '';
     draftPreviewUrl = action?.previewUrl ?? '';
     draftFolder = action?.cwd ?? defaultFolder;
+    draftMachine = action ? (action.machine ?? '') : (projectActionsStore.activeMachine ?? '');
     draftEnv = formatEnvLines(action?.env);
     draftRunOnWorktreeCreation = action?.runOnWorktreeCreation === true;
     draftOpenPreviewOnRun = action?.openPreviewOnRun === true;
@@ -89,6 +91,7 @@
       name: draftName,
       script: draftScript,
       cwd: draftFolder,
+      machine: draftMachine || undefined,
       env: env.variables,
       keybinding: draftKeybinding,
       previewUrl: draftPreviewUrl,

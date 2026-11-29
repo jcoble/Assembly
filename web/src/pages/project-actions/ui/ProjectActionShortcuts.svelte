@@ -46,11 +46,34 @@
     )
   ]);
 
+  const machine = $derived(
+    target?.machine && target.machine !== 'local'
+      ? target.machine
+      : (selectedSession?.machine ?? null)
+  );
+  const sessionId = $derived(
+    target === null
+      ? (sessionSelectionStore.selectedId ?? null)
+      : target.kind === 'session'
+        ? target.sessionId
+        : null
+  );
+  const projectId = $derived(target?.kind === 'session' ? target.projectId : null);
+
   $effect(() => {
     const activeRoot = root || null;
     const name = projectName;
+    const targetMachine = machine;
+    const activeSessionId = sessionId;
+    const activeProjectId = projectId;
     untrack(() => {
-      projectActionsStore.setContext({ activeRoot, projectName: name });
+      projectActionsStore.setContext({
+        activeRoot,
+        projectName: name,
+        machine: targetMachine,
+        sessionId: activeSessionId,
+        projectId: activeProjectId
+      });
     });
   });
 

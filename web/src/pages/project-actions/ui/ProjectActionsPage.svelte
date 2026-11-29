@@ -36,11 +36,27 @@
       : (selectedProject?.title ?? selectedSession?.project ?? '')
   );
 
+  const machine = $derived(
+    target?.machine && target.machine !== 'local'
+      ? target.machine
+      : (selectedSession?.machine ?? null)
+  );
+  const projectId = $derived(target?.kind === 'session' ? target.projectId : null);
+
   $effect(() => {
     const activeRoot = root || null;
     const name = projectName;
+    const targetMachine = machine;
+    const sessionId = ownedId;
+    const activeProjectId = projectId;
     untrack(() => {
-      projectActionsStore.activate({ activeRoot, projectName: name });
+      projectActionsStore.activate({
+        activeRoot,
+        projectName: name,
+        machine: targetMachine,
+        sessionId,
+        projectId: activeProjectId
+      });
     });
   });
 

@@ -30,6 +30,7 @@
     onStop(): void;
     onRestart(): void;
     onOpenSession(): void;
+    onStopProcess?: (pid: number, command: string, machine?: string | null) => void;
   }
   let {
     row,
@@ -38,7 +39,8 @@
     canRestart = true,
     onStop,
     onRestart,
-    onOpenSession
+    onOpenSession,
+    onStopProcess
   }: Props = $props();
 
   const tone = $derived<ChipTone>(row.state === 'running' ? 'live' : 'attention');
@@ -76,11 +78,23 @@
   </header>
 
   {#if row.processes.length > 0}
-    <p class="flex flex-wrap gap-1 text-sm leading-tight text-muted-foreground">
-      {#each row.processes as process (process.pid)}
-        <span class="font-mono">port {process.port} · process {process.pid}</span>
+    <div class="flex flex-wrap items-center gap-1.5 text-sm leading-tight text-muted-foreground">
+      {#each row.processes as process (`${process.pid}:${process.port}`)}
+        <span class="inline-flex items-center gap-1 font-mono">
+          <span>port {process.port} · process {process.pid}</span>
+          {#if onStopProcess}
+            <IconButton
+              label={`Stop process ${process.pid} on port ${process.port}`}
+              size="xs"
+              disabled={busy}
+              onclick={() => onStopProcess(process.pid, process.command, process.machine ?? row.definition.machine ?? null)}
+            >
+              <Square />
+            </IconButton>
+          {/if}
+        </span>
       {/each}
-    </p>
+    </div>
   {/if}
 
   {#if lines.length > 0}
