@@ -11,7 +11,11 @@
     type PullRequestSummaryDto
   } from '@/shared/api';
   import { createAbortScope } from '@/shared/lib';
-  import { workbenchTargetSessionField, type WorkbenchTarget } from '@/shared/routing';
+  import {
+    workbenchTargetKey,
+    workbenchTargetSessionField,
+    type WorkbenchTarget
+  } from '@/shared/routing';
   import {
     dotnetPullRequestState,
     githubRepositorySlug,
@@ -139,10 +143,22 @@
     return untrack(() => engineStreamStore.watchScope({ machine, topic: 'prs', key: null }));
   });
 
+  let lastLoadKey = '';
+  const loadContextKey = $derived(
+    `${target ? workbenchTargetKey(target) : ''}\u0000${githubProjects.map((entry) => entry.slug).join(',')}`
+  );
+
   $effect(() => {
-    if (showing && untrack(() => !loaded && !loading && !error)) {
-      untrack(() => void load(true));
+    if (!showing) {
+      untrack(() => listScope.next());
+      return;
     }
+    const nextKey = loadContextKey;
+    untrack(() => {
+      if (nextKey === lastLoadKey && (loaded || loading || error)) return;
+      lastLoadKey = nextKey;
+      void load(true);
+    });
   });
 
   $effect(() => {

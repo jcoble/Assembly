@@ -185,6 +185,15 @@
     if (closedFolders[path]) delete closedFolders[path];
     else closedFolders[path] = true;
   }
+
+  async function copyPath(path: string): Promise<void> {
+    if (typeof navigator === 'undefined' || !navigator.clipboard) return;
+    try {
+      await navigator.clipboard.writeText(path);
+    } catch {
+      // Clipboard permission denied or unavailable.
+    }
+  }
 </script>
 
 {#if openMenuPath !== null}
@@ -255,9 +264,7 @@
                   Open in editor
                 </DropdownMenu.Item>
               {/if}
-              <DropdownMenu.Item
-                onSelect={() => void navigator.clipboard.writeText(file.relativePath)}
-              >
+              <DropdownMenu.Item onSelect={() => void copyPath(file.relativePath)}>
                 Copy path
               </DropdownMenu.Item>
             </DropdownMenu.Content>

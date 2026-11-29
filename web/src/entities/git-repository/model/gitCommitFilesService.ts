@@ -267,8 +267,24 @@ export function createGitCommitFilesService(
       activeTarget = null;
       filesScope.next();
       diffScope.next();
-      if (view().selectedCommitSha !== '' || panel.diffLoading) clearPanelSelection();
-      resetGitCommitFilesState(state, '', '', null);
+      const own = view();
+      const otherOwner: GitSurfaceOwner = owner === 'compact' ? 'large' : 'compact';
+      const other = gitCommitFilesView(state, otherOwner);
+      const hadSelection = own.selectedCommitSha !== '' || (panel.diffOwner === owner && panel.diffLoading);
+      own.expanded = {};
+      own.selectedCommitSha = '';
+      own.selectedRelativePath = '';
+      if (hadSelection) clearPanelSelection();
+      for (const sha of Object.keys(state.byCommit)) {
+        if (!other.expanded[sha]) delete state.byCommit[sha];
+      }
+      const otherIdle =
+        Object.keys(other.expanded).length === 0 &&
+        other.selectedCommitSha === '' &&
+        other.selectedRelativePath === '';
+      if (otherIdle) {
+        resetGitCommitFilesState(state, '', '', null);
+      }
     },
 
     async toggleCommit(sha: string, isMerge: boolean): Promise<void> {

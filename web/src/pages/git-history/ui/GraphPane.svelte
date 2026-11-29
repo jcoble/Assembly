@@ -2,7 +2,7 @@
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
-  import { onMount, untrack } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import {
     COMMIT_HISTORY_LIMIT,
     canLoadMoreGitHistory,
@@ -44,19 +44,30 @@
   let { panel, service, commitFiles, files, onShowDiff }: Props = $props();
 
   let open = $state(true);
-  let requestedKey = '';
+  let surfaceKey = '';
   const interaction = $derived(gitCommitFilesView(files));
 
-  onMount(() => {
-    void service.ensureHistorySurface();
-  });
+  function releaseHistorySurface(): void {
+    if (surfaceKey === '') return;
+    surfaceKey = '';
+    service.releaseHistorySurface();
+  }
 
   $effect(() => {
     const key = panel.targetKey;
-    if (!key || key === requestedKey) return;
-    requestedKey = key;
-    untrack(() => void service.ensureHistorySurface());
+    if (!key) {
+      untrack(() => releaseHistorySurface());
+      return;
+    }
+    if (key === surfaceKey) return;
+    untrack(() => {
+      releaseHistorySurface();
+      surfaceKey = key;
+      void service.ensureHistorySurface();
+    });
   });
+
+  onDestroy(() => releaseHistorySurface());
 
   const ROW_HEIGHT = 40;
   const LANE_SPACING = 12;

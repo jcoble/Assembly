@@ -96,9 +96,13 @@
     return file.badge === '' ? describeGitFileChange(file) : '';
   });
 
-  function copy(text: string): void {
+  async function copy(text: string): Promise<void> {
     if (typeof navigator === 'undefined' || !navigator.clipboard) return;
-    void navigator.clipboard.writeText(text);
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      // Clipboard permission denied or unavailable.
+    }
   }
 
   function showChanges(): void {
@@ -121,8 +125,8 @@
     else if (id === 'stage') onStage(file);
     else if (id === 'unstage') onUnstage(file);
     else if (id === 'discard') onRequestDiscard(file);
-    else if (id === 'copy-path') copy(absolutePath);
-    else if (id === 'copy-relative-path') copy(file.relativePath);
+    else if (id === 'copy-path') void copy(absolutePath);
+    else if (id === 'copy-relative-path') void copy(file.relativePath);
     else if (id === 'open-in-editor') {
       workbenchNavigationStore.openFile({ target: gitPanel.target, path: file.relativePath });
     } else if (id === 'reveal-in-finder') {

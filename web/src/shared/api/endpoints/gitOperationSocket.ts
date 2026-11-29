@@ -159,16 +159,39 @@ export function launchGitOperation(request: GitOperationLaunchRequest): GitOpera
     unsubscribe = null;
   }
 
+  async function sendRelease(activeHost: GitOperationHostDto): Promise<void> {
+    try {
+      await releaseGitOperation({
+        operationId,
+        instanceId: activeHost.instanceId,
+        session: request.session,
+        action: request.action,
+        projectId: request.projectId,
+        expectedSource: request.expectedSource
+      });
+    } catch {
+      // Best-effort teardown when the socket drops or the owner already released.
+    }
+  }
+
+  async function sendCancel(activeHost: GitOperationHostDto): Promise<void> {
+    try {
+      await cancelGitOperation({
+        operationId,
+        instanceId: activeHost.instanceId,
+        session: request.session,
+        action: request.action,
+        projectId: request.projectId,
+        expectedSource: request.expectedSource
+      });
+    } catch {
+      // Best-effort cancellation; socket drops or completed ops settle via the stream.
+    }
+  }
+
   function releaseOwner(): void {
     if (!host) return;
-    void releaseGitOperation({
-      operationId,
-      instanceId: host.instanceId,
-      session: request.session,
-      action: request.action,
-      projectId: request.projectId,
-      expectedSource: request.expectedSource
-    });
+    void sendRelease(host);
   }
 
   function acceptStatus(status: GitOperationStatusDto): void {
@@ -326,14 +349,7 @@ export function launchGitOperation(request: GitOperationLaunchRequest): GitOpera
         });
         return;
       }
-      void cancelGitOperation({
-        operationId,
-        instanceId: host.instanceId,
-        session: request.session,
-        action: request.action,
-        projectId: request.projectId,
-        expectedSource: request.expectedSource
-      });
+      void sendCancel(host);
     },
     dispose(): void {
       disposed = true;

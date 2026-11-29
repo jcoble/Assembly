@@ -105,6 +105,7 @@
       if (historyKey !== nextKey) {
         releaseHistorySurface();
         historyKey = nextKey;
+        void service.ensureHistorySurface();
       }
       if (
         !service.state.status &&
@@ -114,7 +115,6 @@
       ) {
         void service.refreshStatus();
       }
-      void service.ensureHistorySurface();
       if (becameVisible && panel.diffOwner !== 'compact') {
         if (commitInteraction.selectedCommitSha) void commitFiles.restoreSelection();
         else if (panel.selectedPaths.compact) {

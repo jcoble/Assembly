@@ -448,8 +448,13 @@
   }
 
   async function copyLink(url: string): Promise<void> {
-    await navigator.clipboard.writeText(url);
-    linkCopied = true;
+    if (typeof navigator === 'undefined' || !navigator.clipboard) return;
+    try {
+      await navigator.clipboard.writeText(url);
+      linkCopied = true;
+    } catch {
+      // Clipboard permission denied or unavailable; leave linkCopied false.
+    }
   }
 
   function openFile(path: string, line: number | null): void {

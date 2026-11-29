@@ -5,7 +5,7 @@
   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import Sparkles from '@lucide/svelte/icons/sparkles';
   import X from '@lucide/svelte/icons/x';
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import { resolveExpectedSourceForTarget, type GitWorkingStatus } from '@/entities/git-repository';
   import {
     fetchGitBranches,
@@ -17,7 +17,11 @@
     type PullRequestDraftDto
   } from '@/shared/api';
   import { cn, createAbortScope } from '@/shared/lib';
-  import { workbenchTargetSessionField, type WorkbenchTarget } from '@/shared/routing';
+  import {
+    workbenchTargetKey,
+    workbenchTargetSessionField,
+    type WorkbenchTarget
+  } from '@/shared/routing';
   import { buttonVariants } from '@/shared/ui/button';
   import * as DropdownMenu from '@/shared/ui/dropdown-menu';
   import { WorkingSpinner } from '@/shared/ui/working-spinner';
@@ -58,8 +62,20 @@
   const busy = $derived(model.state === 'generating' || model.state === 'pushing');
   const canCreate = $derived(canCreatePullRequest(model, canWrite));
 
-  onMount(() => {
-    void initialize();
+  let initializedTargetKey: string | null = null;
+
+  $effect(() => {
+    const nextKey = target ? workbenchTargetKey(target) : '';
+    untrack(() => {
+      if (initializedTargetKey === nextKey) return;
+      initializedTargetKey = nextKey;
+      activeOp?.dispose();
+      activeOp = null;
+      model = createPullRequestFlowModel();
+      baseChoices = [];
+      baseMenuOpen = false;
+      void initialize();
+    });
   });
 
   onDestroy(() => {

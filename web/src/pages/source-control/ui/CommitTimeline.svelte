@@ -112,7 +112,11 @@
 
   async function copyText(value: string): Promise<void> {
     if (typeof navigator === 'undefined' || !navigator.clipboard) return;
-    await navigator.clipboard.writeText(value);
+    try {
+      await navigator.clipboard.writeText(value);
+    } catch {
+      // Clipboard permission denied or unavailable.
+    }
   }
 
   async function runContextAction(action: SourceControlContextMenuAction): Promise<void> {

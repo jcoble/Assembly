@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import {
     COMMIT_HISTORY_LIMIT,
     GitContextMenu,
@@ -9,6 +9,7 @@
     createGitCommitFilesService,
     describeGitHistoryFooter,
     gitCommitFiles,
+    gitCommitFilesService,
     gitCommitFilesView,
     gitPanel,
     gitRepositoryService,
@@ -22,6 +23,7 @@
     type SourceControlContextMenuAction,
     type SourceControlMenuSnapshot
   } from '@/entities/git-repository';
+  import { createAbortScope } from '@/shared/lib';
   import {
     workbenchNavigationStore,
     workbenchTargetKey,
@@ -65,6 +67,7 @@
 
   let requestedHistory = '';
   let wasShowing = false;
+  let surfaceHeld = false;
   let contextMenu = $state.raw<SourceControlMenuSnapshot | null>(null);
   let worktrees = $state.raw<{ path: string; branch: string | null }[]>([]);
   let overrideTarget = $state<WorkbenchTarget | null>(null);
@@ -73,8 +76,33 @@
   const historyService = gitRepositoryService;
   const historyCommitFiles = gitCommitFiles;
   const historyCommitFilesService = createGitCommitFilesService({ owner: 'large' });
+  const worktreeScope = createAbortScope();
   const historyInteraction = $derived(gitCommitFilesView(historyCommitFiles, 'large'));
   const activeTarget = $derived(overrideTarget ?? target);
+
+  function acquireHistorySurface(): void {
+    if (surfaceHeld) return;
+    surfaceHeld = true;
+    void historyService.ensureHistorySurface();
+  }
+
+  function releaseHistorySurface(): void {
+    if (!surfaceHeld) return;
+    surfaceHeld = false;
+    historyService.releaseHistorySurface();
+  }
+
+  function releaseAllResources(): void {
+    requestedHistory = '';
+    releaseHistorySurface();
+    historyCommitFilesService.release();
+    worktreeScope.next();
+  }
+
+  onDestroy(() => {
+    releaseAllResources();
+    worktreeScope.dispose();
+  });
 
   $effect(() => {
     const baseKey = target ? workbenchTargetKey(target) : '';
@@ -85,14 +113,17 @@
   $effect(() => {
     const becameShowing = showing && !wasShowing;
     wasShowing = showing;
-    if (!showing) return;
+    if (!showing) {
+      untrack(() => releaseAllResources());
+      return;
+    }
     const current = rootAvailable ? activeTarget : null;
     const targetKey = current ? workbenchTargetKey(current) : '';
     const targetPath = historyPath.trim();
     const requestKey = `${targetKey}\u0000${targetPath}`;
     untrack(() => {
       if (requestKey === requestedHistory) {
-        if (current) void historyService.ensureHistorySurface();
+        if (current) acquireHistorySurface();
         if (becameShowing && historyPanel.diffOwner !== 'large') {
           void historyCommitFilesService.restoreSelection();
         }
@@ -100,15 +131,17 @@
       }
       requestedHistory = requestKey;
       if (!current) {
-        historyService.releaseHistorySurface();
+        releaseHistorySurface();
         historyCommitFilesService.release();
+        worktreeScope.next();
         worktrees = [];
         return;
       }
       historyService.activate(current);
       historyCommitFilesService.activate(current);
       if (targetPath) void historyService.showFileHistory(current, targetPath);
-      else void historyService.ensureHistorySurface();
+      else if (historyPanel.historyPath !== '') void historyService.clearHistoryPath();
+      acquireHistorySurface();
       void loadWorktrees(targetKey);
       if (becameShowing && historyPanel.diffOwner !== 'large') {
         void historyCommitFilesService.restoreSelection();
@@ -117,9 +150,10 @@
   });
 
   async function loadWorktrees(expectedKey: string): Promise<void> {
+    const signal = worktreeScope.next();
     try {
-      const list = await historyService.listWorktrees();
-      if (historyPanel.targetKey === expectedKey && list) worktrees = list;
+      const list = await historyService.listWorktrees(signal);
+      if (!signal.aborted && historyPanel.targetKey === expectedKey && list) worktrees = list;
     } catch {
       // Optional enrichment for the repository selector.
     }
@@ -182,8 +216,8 @@
 
   async function pickFile(sha: string, file: GitCommitFileEntry): Promise<void> {
     if (!rootAvailable) return;
-    historyCommitFilesService.activate(historyPanel.target);
-    const read = historyCommitFilesService.selectCommitFile(sha, file);
+    gitCommitFilesService.activate(historyPanel.target);
+    const read = gitCommitFilesService.selectCommitFile(sha, file);
     workbenchNavigationStore.openDiff({ target: historyPanel.target });
     await read;
   }
@@ -215,7 +249,11 @@
 
   async function copyText(value: string): Promise<void> {
     if (typeof navigator === 'undefined' || !navigator.clipboard) return;
-    await navigator.clipboard.writeText(value);
+    try {
+      await navigator.clipboard.writeText(value);
+    } catch {
+      // Clipboard permission denied or unavailable.
+    }
   }
 
   async function runContextAction(action: SourceControlContextMenuAction): Promise<void> {
