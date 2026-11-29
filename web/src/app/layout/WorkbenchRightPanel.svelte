@@ -12,6 +12,8 @@
     Terminal,
     X
   } from '@lucide/svelte';
+  import { OtherProjectPicker } from '@/features/other-project-picker';
+  import { FileExplorerPage } from '@/pages/file-explorer';
   import { ProjectActionShortcuts, ProjectActionsPage } from '@/pages/project-actions';
   import { SourceControlPage } from '@/pages/source-control';
   import { TerminalPage } from '@/pages/terminal';
@@ -133,8 +135,16 @@
     </div>
   </div>
 
+  {#if workbenchNavigationStore.activeRightTab === 'file-explorer' || workbenchNavigationStore.activeRightTab === 'source-control'}
+    <div class="right-picker-bar">
+      <OtherProjectPicker />
+    </div>
+  {/if}
+
   <div class="right-body">
-    {#if workbenchNavigationStore.activeRightTab === 'source-control'}
+    {#if workbenchNavigationStore.activeRightTab === 'file-explorer'}
+      <FileExplorerPage visible={workbenchNavigationStore.rightPanelOpen} />
+    {:else if workbenchNavigationStore.activeRightTab === 'source-control'}
       <SourceControlPage visible={workbenchNavigationStore.rightPanelOpen} />
     {:else if workbenchNavigationStore.activeRightTab === 'worktrees'}
       <WorktreesPage />
@@ -248,6 +258,11 @@
   .menu-item:hover,
   .menu-item.selected {
     background: var(--color-selected);
+  }
+
+  .right-picker-bar {
+    flex-shrink: 0;
+    padding: 6px 8px 0;
   }
 
   .right-body {
