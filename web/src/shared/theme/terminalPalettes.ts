@@ -1,12 +1,14 @@
 /**
  * terminalPalettes.ts — each app theme's terminal colours, applied to Ghostty
- * terminal instances via `registerTerminalApplier`.
+ * terminal instances via `registerTerminalApplier` or `terminalThemeForMode`.
  *
  * Every slot except `selectionBackground` is `#rrggbb` so Ghostty's WASM
  * `parseColorToHex` parses it cleanly. `selectionBackground` may be `rgba()`.
  */
 
 import type { TerminalTheme } from './themeRegistryPalettes.ts';
+
+export type { TerminalTheme as TerminalThemePalette } from './themeRegistryPalettes.ts';
 
 export const GLASS_TERMINAL: TerminalTheme = {
   background: '#181a1f',
@@ -158,3 +160,25 @@ export const GRAPHITE_TERMINAL: TerminalTheme = {
   brightCyan: '#6cc4d0',
   brightWhite: '#ffffff'
 };
+
+export function terminalThemeForMode(mode: string): TerminalTheme {
+  switch (mode) {
+    case 'houston':
+      return HOUSTON_TERMINAL;
+    case 'dracula':
+      return DRACULA_TERMINAL;
+    case 'tokyo-night':
+      return TOKYO_NIGHT_TERMINAL;
+    case 'graphite':
+      return GRAPHITE_TERMINAL;
+    case 'assembly':
+    case 'amy':
+    case 'ayu-light':
+    case 'cobalt':
+    case 'rose-pine-dawn':
+    case 'tomorrow':
+      return ASSEMBLY_TERMINAL;
+    default:
+      return GLASS_TERMINAL;
+  }
+}

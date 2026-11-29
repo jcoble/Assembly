@@ -21,7 +21,9 @@ export {
   GLASS_TERMINAL,
   GRAPHITE_TERMINAL,
   HOUSTON_TERMINAL,
-  TOKYO_NIGHT_TERMINAL
+  TOKYO_NIGHT_TERMINAL,
+  terminalThemeForMode,
+  type TerminalThemePalette
 } from './terminalPalettes.ts';
 export {
   applyTheme,

@@ -12,7 +12,10 @@
     Terminal,
     X
   } from '@lucide/svelte';
+  import { ProjectActionShortcuts, ProjectActionsPage } from '@/pages/project-actions';
   import { SourceControlPage } from '@/pages/source-control';
+  import { TerminalPage } from '@/pages/terminal';
+  import { WorktreesPage } from '@/pages/worktrees';
   import {
     RIGHT_CORE_TABS,
     RIGHT_OVERFLOW_TABS,
@@ -20,7 +23,6 @@
     type RightCoreTabId,
     type RightOverflowTabId
   } from '@/shared/routing';
-  import { WorktreesPage } from '@/pages/worktrees';
 
   let overflowOpen = $state(false);
 
@@ -52,6 +54,8 @@
     }
   }}
 />
+
+<ProjectActionShortcuts />
 
 <aside class="right-panel card-panel">
   <!-- 4 hanging icon tabs (Files, Git, Agents, Tasks) + `...` overflow + `×` close (matches old app 1:1) -->
@@ -134,6 +138,10 @@
       <SourceControlPage visible={workbenchNavigationStore.rightPanelOpen} />
     {:else if workbenchNavigationStore.activeRightTab === 'worktrees'}
       <WorktreesPage />
+    {:else if workbenchNavigationStore.activeRightTab === 'terminal'}
+      <TerminalPage />
+    {:else if workbenchNavigationStore.activeRightTab === 'project-actions'}
+      <ProjectActionsPage />
     {:else}
       <div class="empty-hint">
         <strong>{workbenchNavigationStore.activeRightTab}</strong> — Wave 1 lane mounts here (1:1 port of old app).
