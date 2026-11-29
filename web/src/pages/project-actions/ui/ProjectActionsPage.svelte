@@ -3,6 +3,7 @@
   import { projectDirectoryStore } from '@/entities/project';
   import { sessionInspectedTargetStore, sessionSelectionStore } from '@/entities/session';
   import { PREFERENCE_KEYS, preferencesStore } from '@/shared/config';
+  import { resolveProjectActionContextMachine } from '../model/projectActionMachine';
   import { projectActionsStore } from '../model/projectActionsStore.svelte';
   import RunPanel from './RunPanel.svelte';
 
@@ -36,11 +37,7 @@
       : (selectedProject?.title ?? selectedSession?.project ?? '')
   );
 
-  const machine = $derived(
-    target?.machine && target.machine !== 'local'
-      ? target.machine
-      : (selectedSession?.machine ?? null)
-  );
+  const machine = $derived(resolveProjectActionContextMachine(target, selectedSession));
   const projectId = $derived(target?.kind === 'session' ? target.projectId : null);
 
   $effect(() => {

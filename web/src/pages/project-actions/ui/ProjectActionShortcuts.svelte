@@ -13,6 +13,7 @@
   import { workbenchNavigationStore } from '@/shared/routing';
   import { matchKeybinding } from '../model/keybindingCapture.ts';
   import type { ProjectActionDefinition } from '../model/projectActionDefinitions';
+  import { resolveProjectActionContextMachine } from '../model/projectActionMachine';
   import { projectActionsStore } from '../model/projectActionsStore.svelte';
 
   const target = $derived(sessionInspectedTargetStore.target);
@@ -46,11 +47,7 @@
     )
   ]);
 
-  const machine = $derived(
-    target?.machine && target.machine !== 'local'
-      ? target.machine
-      : (selectedSession?.machine ?? null)
-  );
+  const machine = $derived(resolveProjectActionContextMachine(target, selectedSession));
   const sessionId = $derived(
     target === null
       ? (sessionSelectionStore.selectedId ?? null)

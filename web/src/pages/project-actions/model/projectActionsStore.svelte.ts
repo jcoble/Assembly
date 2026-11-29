@@ -43,6 +43,10 @@ import {
   type ProjectActionRow,
   type ProjectActionRunRecord
 } from './projectActionDefinitions';
+import {
+  normalizeProjectActionMachine,
+  resolveProjectActionDefinitionMachine
+} from './projectActionMachine';
 import { persistProjectActionPreference } from './projectActionPersistence';
 import {
   startOrReplaceProjectAction,
@@ -51,11 +55,6 @@ import {
 
 function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-function normalizeMachine(machine: string | null | undefined): string | null {
-  const clean = (machine ?? '').trim();
-  return clean && clean !== 'local' ? clean : null;
 }
 
 class ProjectActionsStore {
@@ -112,7 +111,7 @@ class ProjectActionsStore {
   }): void {
     this.#disposed = false;
     this.activeRoot = input.activeRoot;
-    this.activeMachine = normalizeMachine(input.machine);
+    this.activeMachine = normalizeProjectActionMachine(input.machine);
     this.activeSessionId = input.sessionId ?? null;
     this.activeProjectId = input.projectId ?? null;
     this.projectName = (input.projectName ?? '').trim() || folderName(input.activeRoot);
@@ -178,12 +177,7 @@ class ProjectActionsStore {
   }
 
   #machineForDefinition(definition: ProjectActionDefinition): string | null {
-    const explicit = normalizeMachine(definition.machine);
-    if (explicit) return explicit;
-    if (this.activeMachine && this.activeRoot && isInsideRoot(definition.cwd, this.activeRoot)) {
-      return this.activeMachine;
-    }
-    return null;
+    return resolveProjectActionDefinitionMachine(definition);
   }
 
   #projectsToScanByMachine(): Array<{ machine: string | null; projects: ProjectScanTarget[] }> {
@@ -473,7 +467,7 @@ class ProjectActionsStore {
     machine?: string | null
   ): Promise<void> {
     this.error = null;
-    const targetMachine = normalizeMachine(machine);
+    const targetMachine = normalizeProjectActionMachine(machine);
     try {
       const outcome = await killListeningProcess(pid, expectedCommand, {
         machine: targetMachine,
