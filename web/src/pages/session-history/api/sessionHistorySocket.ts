@@ -44,11 +44,19 @@ export interface HistoryRailEntryDto {
   subagentDone?: number | null;
 }
 
+export interface HistoryRailCursorDto {
+  section: number;
+  group: string;
+  repoUrl: string;
+  header: number;
+  ordering: string;
+}
+
 export interface HistoryRailPageDto {
   totals: { needs: number };
   agents: string[];
   sessions: HistoryRailEntryDto[];
-  next?: Record<string, unknown> | null;
+  next?: HistoryRailCursorDto | null;
   start?: number;
 }
 
@@ -106,6 +114,7 @@ export async function fetchSessionHistoryRail(
   args: {
     filter?: string | null;
     limit?: number;
+    after?: HistoryRailCursorDto | null;
     statuses?: ('working' | 'done' | 'settled')[];
   } = {},
   options: { signal?: AbortSignal; key?: string } = {}
@@ -122,7 +131,7 @@ export async function fetchSessionHistoryRail(
       dir: 'desc',
       folded: ['+done'],
       filter: args.filter?.trim() ? args.filter.trim() : null,
-      after: null,
+      after: args.after ?? null,
       limit: args.limit ?? 200,
       anchor: null,
       above: 0

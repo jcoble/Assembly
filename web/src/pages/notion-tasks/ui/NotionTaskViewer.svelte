@@ -34,6 +34,7 @@
     updateNotionTaskStatus
   } from '../model/notionTaskDetailModel';
   import {
+    buildNotionTitleUpdate,
     notionErrorText,
     splitTaskTitle,
     taskPriorityTone,
@@ -154,16 +155,15 @@
   }
 
   async function saveTitle(node: HTMLElement): Promise<void> {
-    const text = (node.textContent ?? '').replace(/\s+/g, ' ').trim();
-    if (!text || text === title.text || !detail) {
+    const plan = buildNotionTitleUpdate(task, node.textContent ?? '');
+    if (!plan || !detail) {
       node.textContent = title.text;
       return;
     }
     const revision = detail.revision;
-    const full = title.key ? `[${title.key}] ${text}` : text;
     const saved = await save(
-      (signal) => updateNotionTaskProperty(taskRef, 'title', full, revision, signal),
-      { title: full }
+      (signal) => updateNotionTaskProperty(taskRef, 'title', plan.wireTitle, revision, signal),
+      { title: plan.displayTitle, titleHasKeyPrefix: plan.titleHasKeyPrefix }
     );
     if (!saved && !disposed) node.textContent = title.text;
   }

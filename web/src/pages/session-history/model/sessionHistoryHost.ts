@@ -15,6 +15,7 @@ import {
   type HistorySessionItemDto
 } from '../api/sessionHistorySocket';
 import type { HistoryOwnedSession, SessionLibraryRecord } from './sessionLibraryModel';
+import { scanAllHistorySources } from './sessionHistoryScan';
 import {
   createSessionLibraryService,
   registerSessionLibraryHost,
@@ -202,24 +203,17 @@ export function createDotnetSessionHistoryHost(
     const gen = ++scanGeneration;
     options.onScanningChanged(true);
     try {
-      const [railRes, openPageRes, settledPageRes] = await Promise.allSettled([
-        fetchSessionHistoryRail({ limit: 200 }, { signal: stopSignal, key: 'sessionHistory:rail' }),
-        fetchSessionHistoryPage(
-          { limit: 200, group: 'open' },
-          { signal: stopSignal, key: 'sessionHistory:page:open' }
-        ),
-        fetchSessionHistoryPage(
-          { limit: 200, group: 'settled' },
-          { signal: stopSignal, key: 'sessionHistory:page:settled' }
-        )
-      ]);
-      if (stopSignal?.aborted || gen !== scanGeneration) return;
-      const railEntries = railRes.status === 'fulfilled' ? (railRes.value.sessions ?? []) : [];
-      const openItems = openPageRes.status === 'fulfilled' ? openPageRes.value.sessions : [];
-      const settledItems = settledPageRes.status === 'fulfilled' ? settledPageRes.value.sessions : [];
+      const scanned = await scanAllHistorySources(
+        {
+          fetchRail: fetchSessionHistoryRail,
+          fetchPage: fetchSessionHistoryPage
+        },
+        stopSignal
+      );
+      if (scanned.aborted || stopSignal?.aborted || gen !== scanGeneration) return;
       latestOwned = mergeDotnetHistorySessions(
-        railEntries,
-        [...openItems, ...settledItems],
+        scanned.railEntries,
+        scanned.pageItems,
         options.getProjects()
       );
       options.onOwnedUpdated(latestOwned);

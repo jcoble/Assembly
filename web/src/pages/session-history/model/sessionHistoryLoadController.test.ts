@@ -8,6 +8,8 @@ import {
 } from './sessionLibraryModel.ts';
 import { createSessionLibraryService } from './sessionLibraryService.ts';
 import { buildSessionHistoryViewModel } from './sessionHistoryViewModel.ts';
+import { scanAllHistorySources, type HistoryScanTransport } from './sessionHistoryScan.ts';
+import type { HistoryRailCursorDto, HistoryRailEntryDto } from '../api/sessionHistorySocket.ts';
 
 function makeTestAbortScope() {
   let controller = new AbortController();
@@ -206,4 +208,142 @@ test('Kind 2: owned sessions in the same folder and provider with null nativeSes
     records.map((record) => record.ownedId),
     ['s1', 's2']
   );
+});
+
+function sampleRailEntry(id: string): HistoryRailEntryDto {
+  return {
+    sessionId: id,
+    kind: 'session',
+    section: 'done',
+    agent: 'codex',
+    repoUrl: '',
+    group: 'Assembly',
+    count: 1,
+    machines: ['local'],
+    title: `Session ${id}`,
+    machine: 'local',
+    updatedAt: 1700000000000,
+    running: false,
+    failed: false,
+    unread: false,
+    icon: 'icons/square-terminal.svg',
+    depth: 0
+  };
+}
+
+test('Kind 2: sessionHistory scan follows multi-page sessions/page and sessions/rail cursors beyond 200 sessions and guards duplicate cursors', async () => {
+  const railCursor1: HistoryRailCursorDto = {
+    section: 1,
+    group: 'Assembly',
+    repoUrl: 'repo:assembly',
+    header: 0,
+    ordering: '200'
+  };
+  const railCursorsSeen: Array<HistoryRailCursorDto | null> = [];
+  const pageCursorsSeen: Array<{ group: string; before?: number; beforeId?: string }> = [];
+
+  const transport: HistoryScanTransport = {
+    async fetchRail(args) {
+      railCursorsSeen.push(args.after ?? null);
+      if (!args.after) {
+        return {
+          totals: { needs: 0 },
+          agents: ['codex'],
+          sessions: Array.from({ length: 200 }, (_, i) => sampleRailEntry(`r-${i}`)),
+          next: railCursor1
+        };
+      }
+      // Return second page with same cursor to verify non-advancing cursor guard terminates cleanly.
+      return {
+        totals: { needs: 0 },
+        agents: ['codex'],
+        sessions: [sampleRailEntry('r-200'), sampleRailEntry('r-201')],
+        next: railCursor1
+      };
+    },
+    async fetchPage(args) {
+      pageCursorsSeen.push({ group: args.group, before: args.before, beforeId: args.beforeId });
+      if (args.group === 'open') {
+        if (args.before === undefined) {
+          return {
+            sessions: Array.from({ length: 200 }, (_, i) => ({ id: `open-${i}` })),
+            nextBefore: 1700000000100,
+            nextBeforeId: 'open-199'
+          };
+        }
+        return {
+          sessions: [{ id: 'open-200' }, { id: 'open-201' }],
+          nextBefore: null,
+          nextBeforeId: null
+        };
+      }
+      if (args.before === undefined) {
+        return {
+          sessions: Array.from({ length: 200 }, (_, i) => ({ id: `settled-${i}` })),
+          nextBefore: 1699999999000,
+          nextBeforeId: 'settled-199'
+        };
+      }
+      // Repeat same cursor to verify duplicate cursor guard breaks without looping.
+      return {
+        sessions: [{ id: 'settled-200' }],
+        nextBefore: 1699999999000,
+        nextBeforeId: 'settled-199'
+      };
+    }
+  };
+
+  const result = await scanAllHistorySources(transport);
+  assert.equal(result.aborted, false);
+  assert.equal(result.railEntries.length, 202);
+  assert.equal(result.pageItems.length, 403);
+  assert.equal(railCursorsSeen.length, 2);
+  assert.deepEqual(railCursorsSeen[1], railCursor1);
+  assert.deepEqual(pageCursorsSeen, [
+    { group: 'open', before: undefined, beforeId: undefined },
+    { group: 'settled', before: undefined, beforeId: undefined },
+    { group: 'open', before: 1700000000100, beforeId: 'open-199' },
+    { group: 'settled', before: 1699999999000, beforeId: 'settled-199' }
+  ]);
+});
+
+test('Kind 2: sessionHistory scan aborts cleanly mid-pagination without requesting subsequent pages', async () => {
+  const controller = new AbortController();
+  const page1Gate = deferred<void>();
+  let railCalls = 0;
+  let openCalls = 0;
+  let settledCalls = 0;
+
+  const transport: HistoryScanTransport = {
+    async fetchRail() {
+      railCalls += 1;
+      await page1Gate.promise;
+      return {
+        totals: { needs: 0 },
+        agents: [],
+        sessions: [sampleRailEntry('r-0')],
+        next: { section: 0, group: 'g', repoUrl: '', header: 0, ordering: '1' }
+      };
+    },
+    async fetchPage(args) {
+      if (args.group === 'open') openCalls += 1;
+      else settledCalls += 1;
+      await page1Gate.promise;
+      return {
+        sessions: [{ id: `${args.group}-0` }],
+        nextBefore: 1700000000000,
+        nextBeforeId: `${args.group}-0`
+      };
+    }
+  };
+
+  const pending = scanAllHistorySources(transport, controller.signal);
+  controller.abort();
+  page1Gate.resolve();
+
+  const result = await pending;
+  assert.equal(result.aborted, true);
+  assert.equal(railCalls, 1);
+  assert.equal(openCalls, 1);
+  assert.equal(settledCalls, 1);
 });

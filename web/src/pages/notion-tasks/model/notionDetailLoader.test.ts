@@ -6,6 +6,11 @@ import {
   runNotionImageUploadWithTransport,
   type NotionImageUploadFlowTransport
 } from './notionDetailLoader.ts';
+import {
+  buildNotionTitleUpdate,
+  decorateNotionTaskTitle,
+  hasLiteralTaskKeyPrefix
+} from './notionTitleCodec.ts';
 
 const SOURCE: NotionTaskRefDto = {
   dataSourceId: '11111111-1111-1111-1111-111111111111',
@@ -214,4 +219,35 @@ test('Kind 3: multi-page scripted notion/detail response assembles properties, b
   assert.equal(detail.comments.length, 1);
   assert.equal(detail.comments[0].author, 'Jesse');
   assert.equal(detail.comments[0].text, 'Looks good');
+});
+
+test('Kind 2: editing a Notion task with a separate unique-ID key never writes synthetic [taskKey] into the Notion title', () => {
+  const rawTitle = 'Fix login redirect';
+  const taskKey = 'TSK-1736';
+  const row = {
+    title: decorateNotionTaskTitle(rawTitle, taskKey),
+    taskKey,
+    titleHasKeyPrefix: hasLiteralTaskKeyPrefix(rawTitle)
+  };
+  assert.equal(row.title, '[TSK-1736] Fix login redirect');
+  assert.equal(row.titleHasKeyPrefix, false);
+
+  const plan = buildNotionTitleUpdate(row, 'Fix OAuth redirect');
+  assert.ok(plan);
+  assert.equal(plan.wireTitle, 'Fix OAuth redirect');
+  assert.equal(plan.displayTitle, '[TSK-1736] Fix OAuth redirect');
+  assert.equal(plan.titleHasKeyPrefix, false);
+
+  // A page whose Notion title genuinely contained a literal [KEY] prefix keeps it.
+  const literalRaw = '[TSK-12] Legacy prefixed title';
+  const literalRow = {
+    title: decorateNotionTaskTitle(literalRaw, 'TSK-12'),
+    taskKey: 'TSK-12',
+    titleHasKeyPrefix: hasLiteralTaskKeyPrefix(literalRaw)
+  };
+  const literalPlan = buildNotionTitleUpdate(literalRow, 'Renamed legacy title');
+  assert.ok(literalPlan);
+  assert.equal(literalPlan.wireTitle, '[TSK-12] Renamed legacy title');
+  assert.equal(literalPlan.displayTitle, '[TSK-12] Renamed legacy title');
+  assert.equal(literalPlan.titleHasKeyPrefix, true);
 });

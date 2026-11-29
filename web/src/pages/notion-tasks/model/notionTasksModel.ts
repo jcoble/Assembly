@@ -7,6 +7,15 @@ import type {
 } from '@/shared/api';
 import { SocketCallError } from '@/shared/api';
 import type { ChipTone } from '@/shared/ui/chip';
+import {
+  buildNotionTitleUpdate,
+  decorateNotionTaskTitle,
+  hasLiteralTaskKeyPrefix,
+  splitTaskTitle,
+  type NotionTitleUpdatePlan
+} from './notionTitleCodec';
+
+export { buildNotionTitleUpdate, splitTaskTitle, type NotionTitleUpdatePlan };
 
 export interface NotionTaskSettings {
   dataSourceId: string;
@@ -21,6 +30,7 @@ export interface NotionTaskRow {
   sourceTaskId: string;
   taskKey: string;
   title: string;
+  titleHasKeyPrefix: boolean;
   projectId: string;
   project: string;
   status: string;
@@ -55,13 +65,14 @@ export function mapNotionSettings(dto: NotionSettingsViewDto): NotionTaskSetting
 
 export function mapNotionTaskRow(dto: NotionTaskRowDto): NotionTaskRow {
   const rawTitle = dto.title ?? '';
-  const hasPrefix = /^\[([A-Z]+-\d+)\]\s*/.test(rawTitle);
-  const title = dto.taskKey && !hasPrefix ? `[${dto.taskKey}] ${rawTitle}` : rawTitle;
+  const titleHasKeyPrefix = hasLiteralTaskKeyPrefix(rawTitle);
+  const title = decorateNotionTaskTitle(rawTitle, dto.taskKey ?? '');
   return {
     sourceId: dto.sourceId,
     sourceTaskId: dto.pageId,
     taskKey: dto.taskKey ?? '',
     title,
+    titleHasKeyPrefix,
     projectId: dto.projectId ?? '',
     project: dto.projectTitle ?? '',
     status: dto.status ?? '',
@@ -124,12 +135,6 @@ export function taskPriorityTone(priority: string): ChipTone {
     default:
       return 'neutral';
   }
-}
-
-/** A title that starts with its task key, like "[TSK-12] Fix login", shows the key apart. */
-export function splitTaskTitle(title: string): { key: string; text: string } {
-  const match = /^\[([A-Z]+-\d+)\]\s*/.exec(title);
-  return match ? { key: match[1], text: title.slice(match[0].length) } : { key: '', text: title };
 }
 
 export function isNotionTokenFailure(code: string): boolean {
