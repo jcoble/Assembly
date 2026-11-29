@@ -12,7 +12,10 @@
     Terminal,
     X
   } from '@lucide/svelte';
+  import { NotionTasksPage } from '@/pages/notion-tasks';
   import { ProjectActionShortcuts, ProjectActionsPage } from '@/pages/project-actions';
+  import { SessionContextPage } from '@/pages/session-context';
+  import { SessionHistoryPage } from '@/pages/session-history';
   import { SourceControlPage } from '@/pages/source-control';
   import { TerminalPage } from '@/pages/terminal';
   import { WorktreesPage } from '@/pages/worktrees';
@@ -136,12 +139,18 @@
   <div class="right-body">
     {#if workbenchNavigationStore.activeRightTab === 'source-control'}
       <SourceControlPage visible={workbenchNavigationStore.rightPanelOpen} />
+    {:else if workbenchNavigationStore.activeRightTab === 'notion-tasks'}
+      <NotionTasksPage />
     {:else if workbenchNavigationStore.activeRightTab === 'worktrees'}
       <WorktreesPage />
     {:else if workbenchNavigationStore.activeRightTab === 'terminal'}
       <TerminalPage />
     {:else if workbenchNavigationStore.activeRightTab === 'project-actions'}
       <ProjectActionsPage />
+    {:else if workbenchNavigationStore.activeRightTab === 'session-context'}
+      <SessionContextPage visible={workbenchNavigationStore.rightPanelOpen} />
+    {:else if workbenchNavigationStore.activeRightTab === 'session-history'}
+      <SessionHistoryPage visible={workbenchNavigationStore.rightPanelOpen} />
     {:else}
       <div class="empty-hint">
         <strong>{workbenchNavigationStore.activeRightTab}</strong> — Wave 1 lane mounts here (1:1 port of old app).
