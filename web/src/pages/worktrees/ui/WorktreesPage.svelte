@@ -56,9 +56,8 @@
     const root = resolveRoot(target);
     const projectName = resolveProjectName(target, root);
     const connected = socketConnectionStore.status === 'connected';
-    if (!connected && !target) return;
     untrack(() => {
-      activateWorktrees({ target, root, projectName, sessions });
+      activateWorktrees({ target, root, projectName, sessions, connected });
     });
   });
 

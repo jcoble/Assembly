@@ -210,3 +210,99 @@ test('createWorktreeActivator skips backend refresh on session-state-only update
   );
   assert.equal(refreshCount, 4);
 });
+
+test('createWorktreeActivator cancels in-flight load on disconnect and restarts read for the same target on reconnect', async () => {
+  type Input = {
+    target: { kind: 'session'; machine: string; sessionId: string; projectId: string | null; checkoutRoot: string | null } | null;
+    root: string | null;
+    connected: boolean;
+  };
+
+  const firstRead = deferred<ProjectWorktree[] | null>();
+  const secondRead = deferred<ProjectWorktree[] | null>();
+  let fetchCalls = 0;
+
+  const controller = createWorktreeRefreshController({
+    createScope: makeTestAbortScope,
+    remoteUnlinkedMessage: 'unlinked',
+    fetchWorktrees: () => {
+      fetchCalls += 1;
+      return fetchCalls === 1 ? firstRead.promise : secondRead.promise;
+    },
+    fetchSummaries: async () => []
+  });
+
+  let activated = false;
+  let loading = false;
+  let requestId = 0;
+  let loadedWorktrees: ProjectWorktree[] = [];
+  let pendingRun: Promise<void> | null = null;
+
+  const target = {
+    kind: 'session' as const,
+    machine: 'local',
+    sessionId: 's1',
+    projectId: 'p1',
+    checkoutRoot: '/repo'
+  };
+
+  const runRefresh = async (ticket: number) => {
+    const outcome = await controller.run({ target, root: '/repo', repoName: 'repo' });
+    if (requestId !== ticket) return;
+    if (outcome.status === 'aborted') {
+      loading = false;
+      return;
+    }
+    if (outcome.status === 'ok') {
+      loadedWorktrees = outcome.worktrees;
+      loading = false;
+    }
+  };
+
+  const startRefresh = () => {
+    requestId += 1;
+    loading = true;
+    pendingRun = runRefresh(requestId);
+  };
+
+  const activator = createWorktreeActivator<Input>({
+    isActivated: () => activated,
+    targetKey: (t) =>
+      t.kind === 'session'
+        ? `session/${t.machine}/${t.sessionId}/${t.checkoutRoot ?? '-'}`
+        : `folder-view/${t.machine}/${t.projectId}/${t.folder}`,
+    applyInput: () => {
+      activated = true;
+    },
+    refresh: startRefresh,
+    cancel: () => {
+      controller.cancel();
+      loading = false;
+    }
+  });
+
+  // 1. Initial connect starts read #1 (still in-flight -> loading is true).
+  assert.equal(activator.activate({ target, root: '/repo', connected: true }), true);
+  assert.equal(fetchCalls, 1);
+  assert.equal(loading, true);
+
+  // 2. Transport aborts read #1 on disconnect (before status flips): loading clears immediately.
+  firstRead.reject(new DOMException('WebSocket connection closed', 'AbortError'));
+  await pendingRun;
+  assert.equal(loading, false);
+
+  // 3. Connection status reports disconnected: loadedKey invalidates without restarting while offline.
+  assert.equal(activator.activate({ target, root: '/repo', connected: false }), false);
+  assert.equal(fetchCalls, 1);
+  assert.equal(loading, false);
+
+  // 4. WebSocket reconnects for the exact same (target, root): restarts read #2 and completes cleanly.
+  assert.equal(activator.activate({ target, root: '/repo', connected: true }), true);
+  assert.equal(fetchCalls, 2);
+  assert.equal(loading, true);
+  secondRead.resolve([sampleWorktree('/repo', 'main')]);
+  await pendingRun;
+  assert.equal(loading, false);
+  assert.equal(loadedWorktrees.length, 1);
+  assert.equal(loadedWorktrees[0].path, '/repo');
+});

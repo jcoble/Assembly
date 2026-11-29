@@ -111,6 +111,12 @@ export function failWorktreeLoad(requestId: number, message: string): boolean {
   return true;
 }
 
+export function cancelWorktreeLoad(requestId: number): boolean {
+  if (worktreeManager.requestId !== requestId) return false;
+  worktreeManager.loading = false;
+  return true;
+}
+
 export function markWorktreesUnavailable(requestId: number, reason: string): boolean {
   if (worktreeManager.requestId !== requestId) return false;
   worktreeManager.worktrees = [];

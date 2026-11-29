@@ -19,6 +19,7 @@ import {
   applyWorktreeLoad,
   beginWorktreeAction,
   beginWorktreeLoad,
+  cancelWorktreeLoad,
   failWorktreeAction,
   failWorktreeLoad,
   finishWorktreeAction,
@@ -40,6 +41,7 @@ interface WorktreeActivationInput {
   root: string | null;
   projectName?: string;
   sessions: WorktreeSessionInput[];
+  connected: boolean;
 }
 
 let refreshController: WorktreeRefreshController = buildController();
@@ -61,6 +63,10 @@ const activator = createWorktreeActivator<WorktreeActivationInput>({
   applyInput: setWorktreeManagerInput,
   refresh: () => {
     void refreshWorktrees();
+  },
+  cancel: () => {
+    refreshController.cancel();
+    cancelWorktreeLoad(worktreeManager.requestId);
   }
 });
 
@@ -82,7 +88,10 @@ export async function refreshWorktrees(): Promise<void> {
   const repoName = worktreeManager.projectName || worktreeFolderName(root) || 'repository';
   const outcome = await refreshController.run({ target, root, repoName });
 
-  if (outcome.status === 'aborted') return;
+  if (outcome.status === 'aborted') {
+    cancelWorktreeLoad(ticket);
+    return;
+  }
   if (outcome.status === 'unavailable') {
     markWorktreesUnavailable(ticket, outcome.reason);
     return;
@@ -140,4 +149,5 @@ export function disposeWorktrees(): void {
   refreshController.dispose();
   refreshController = buildController();
   activator.reset();
+  cancelWorktreeLoad(worktreeManager.requestId);
 }
