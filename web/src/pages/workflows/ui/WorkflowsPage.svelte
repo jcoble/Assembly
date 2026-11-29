@@ -59,13 +59,15 @@
 
   interface Props {
     root: string;
+    machine?: string | null;
     onBack: () => void;
   }
 
-  let { root, onBack }: Props = $props();
+  let { root, machine: explicitMachine = null, onBack }: Props = $props();
 
-  const machine = $derived(parseRemoteWorkspacePath(root)?.machine ?? null);
   const localMachine = $derived(socketConnectionStore.localEngineMachine);
+  const machine = $derived(explicitMachine ?? parseRemoteWorkspacePath(root)?.machine ?? null);
+  const isLocalMachine = $derived(!machine || machine === 'local' || machine === localMachine);
   const now = $derived(backendClockStore.nowMs);
 
   let screen: HTMLDivElement | undefined = $state();
@@ -100,11 +102,6 @@
 
   $effect(() =>
     untrack(() => {
-      const initial = snapshotWorkflowRunsFromStream(machine);
-      if (initial.length > 0 && runs.length === 0) {
-        runs = initial;
-      }
-      void readAll();
       const stopReconnect = socketConnectionStore.onReconnected(() => void readAll());
       return () => {
         stopReconnect();
@@ -115,6 +112,31 @@
       };
     })
   );
+
+  $effect(() => {
+    const targetMachine = machine;
+    if (!targetMachine || targetMachine === 'local' || targetMachine === localMachine) return;
+    return untrack(() => {
+      const stopRemoteRuns = engineStreamStore.watchScope({ machine: targetMachine, topic: 'runs', key: null });
+      return () => stopRemoteRuns();
+    });
+  });
+
+  $effect(() => {
+    const targetMachine = machine;
+    untrack(() => {
+      runs = snapshotWorkflowRunsFromStream(targetMachine);
+      loaded = false;
+      error = '';
+      openRunId = null;
+      chosenStepId = null;
+      closeupId = null;
+      timeline = null;
+      boardUsage = [];
+      runUsage = null;
+      void readAll();
+    });
+  });
 
   $effect(() => {
     const rev = engineStreamStore.revision;
@@ -300,9 +322,18 @@
       void loadBoardUsage(runs);
     }
   }
+  function handleWindowKeydown(event: KeyboardEvent): void {
+    if (event.key !== 'Escape' || event.defaultPrevented) return;
+    if (document.querySelector('[data-occludes-chat]')) return;
+    event.preventDefault();
+    if (closeupId) closeupId = null;
+    else if (openRun) openRunPage(null);
+    else onBack();
+  }
 </script>
 
-<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+<svelte:window onkeydown={handleWindowKeydown} />
+
 <div
   bind:this={screen}
   class="workflows-screen"
@@ -310,13 +341,6 @@
   role="region"
   aria-label="Workflows"
   data-testid="workflows-screen"
-  onkeydown={(event) => {
-    if (event.key === 'Escape') {
-      if (closeupId) closeupId = null;
-      else if (openRun) openRunPage(null);
-      else onBack();
-    }
-  }}
 >
   <header class="flex min-w-0 items-center gap-3">
     <Button
@@ -398,7 +422,7 @@
           node={step}
           {now}
           {busy}
-          local={!machine}
+          local={isLocalMachine}
           timeline={timeline?.runId === run.id ? timeline : { items: [], loading: true, error: '' }}
           onAnswer={(decision) => answer(run, step.nodeId, step.engineStepId, decision)}
           onApprove={() => void control('Approve', () => approveWorkflowGate({ runId: run.id, nodeId: step.nodeId, engineStepId: step.engineStepId, expectedVersion: run.engineVersion, epoch: run.engineOwnerEpoch, approval: { approved: true }, idempotencyKey: key('approve') }, machine))}

@@ -103,6 +103,7 @@
 <svelte:window
   onkeydown={(event) => {
     if (open && event.key === 'Escape') {
+      event.preventDefault();
       event.stopPropagation();
       open = false;
     }

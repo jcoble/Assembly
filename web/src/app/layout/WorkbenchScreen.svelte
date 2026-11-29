@@ -81,6 +81,7 @@
         <section class="full-frame-card">
           <WorkflowsPage
             root={sessionSelectionStore.selected?.checkoutRoot ?? sessionSelectionStore.selected?.root ?? ''}
+            machine={sessionSelectionStore.selected?.machine ?? null}
             onBack={() => workbenchNavigationStore.openFullFrame(null)}
           />
         </section>

@@ -19,9 +19,16 @@
   $effect(() => {
     screen?.focus();
   });
+  function handleWindowKeydown(event: KeyboardEvent): void {
+    if (event.key !== 'Escape' || event.defaultPrevented) return;
+    if (document.querySelector('[data-occludes-chat]')) return;
+    event.preventDefault();
+    onBack();
+  }
 </script>
 
-<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+<svelte:window onkeydown={handleWindowKeydown} />
+
 <div
   bind:this={screen}
   class="messages-screen"
@@ -29,9 +36,6 @@
   role="region"
   aria-label="Messages"
   data-testid="messages-screen"
-  onkeydown={(event) => {
-    if (event.key === 'Escape') onBack();
-  }}
 >
   <div class="mx-auto flex min-h-0 w-full max-w-[1180px] flex-1 flex-col gap-1">
     <header class="-ml-2 pb-2">

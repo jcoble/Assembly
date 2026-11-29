@@ -50,6 +50,7 @@
   function keydown(event: KeyboardEvent): void {
     if (event.key === 'Enter') void save();
     if (event.key === 'Escape' && onDone) {
+      event.preventDefault();
       event.stopPropagation();
       body = '';
       onDone();

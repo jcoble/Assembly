@@ -150,7 +150,19 @@
     })
   );
 
-  const inboxStepCount = $derived(inboxStepCountOverride ?? inboxWaitingStepCount);
+  $effect(() => {
+    if (!visible || view !== 'inbox') {
+      untrack(() => {
+        inboxStepCountOverride = null;
+      });
+    }
+  });
+
+  const inboxStepCount = $derived(
+    visible && view === 'inbox' && inboxStepCountOverride !== null
+      ? inboxStepCountOverride
+      : inboxWaitingStepCount
+  );
   const inboxCount = $derived(inboxStepCount + waitingSessions.length);
 
   const VIEW_OPTIONS = $derived([
@@ -234,7 +246,9 @@
     {@render inboxTab({
       visible: visible && view === 'inbox',
       sessions: waitingSessions,
-      onStepCountChange: (count) => (inboxStepCountOverride = count)
+      onStepCountChange: (count) => {
+        if (visible && view === 'inbox') inboxStepCountOverride = count;
+      }
     })}
   {:else if visible && selectedRow && ownedId}
     <div class="flex min-w-0 items-center gap-2 px-2 pb-2" data-testid="agent-transcript-header">

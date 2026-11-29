@@ -81,9 +81,16 @@
   );
 
   const badge = $derived(boardNeedsCount + waitingSteps + waitingSessions.length);
+  function handleWindowKeydown(event: KeyboardEvent): void {
+    if (event.key !== 'Escape' || event.defaultPrevented) return;
+    if (document.querySelector('[data-occludes-chat]')) return;
+    event.preventDefault();
+    onBack();
+  }
 </script>
 
-<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+<svelte:window onkeydown={handleWindowKeydown} />
+
 <div
   bind:this={screen}
   class="board-screen"
@@ -91,9 +98,6 @@
   role="region"
   aria-label="Build Board"
   data-testid="build-board-screen"
-  onkeydown={(event) => {
-    if (event.key === 'Escape') onBack();
-  }}
 >
   <div class="mx-auto flex min-h-0 w-full max-w-[1180px] flex-1 flex-col overflow-hidden rounded-(--radius-lg) border border-(--color-border) bg-(--color-surface)">
     <BuildBoardContent
