@@ -15,7 +15,9 @@ export type GitOperationAction =
   | 'merge'
   | 'draftCommitMessage'
   | 'draftPr'
-  | 'draftReview';
+  | 'draftReview'
+  | 'createProject'
+  | 'prepareProjectFolder';
 
 export function isTerminalGitOperation(state: string): boolean {
   return state === 'succeeded' || state === 'failed' || state === 'cancelled' || state === 'uncertain';

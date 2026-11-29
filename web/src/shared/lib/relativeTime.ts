@@ -1,4 +1,4 @@
-import { formatFullDateTime, formatMonthDayTime, formatMonthDayYear } from './dateFormat';
+import { formatFullDateTime, formatMonthDayTime, formatMonthDayYear } from './dateFormat.ts';
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -48,6 +48,7 @@ function isYesterday(when: Date, now: Date): boolean {
   );
 }
 
+/** A stamp inside the last day as a relative distance ("5m ago"), older as a local date. */
 export function formatLastActivity(
   lastActivity: string | null | undefined,
   nowInput: Date | number
@@ -64,6 +65,7 @@ export function formatLastActivity(
   return formatMonthDayYear(when);
 }
 
+/** Short age label ("now", "5m", "3h", "2d", "1w", "1mo", "1y"). */
 export function formatAge(
   stamp: string | null | undefined,
   nowInput: Date | number
@@ -81,6 +83,7 @@ export function formatAge(
   return `${Math.floor(elapsed / (365 * DAY))}y`;
 }
 
+/** Full local date and time for tooltips. */
 export function exactLocalTime(lastActivity: string | null | undefined): string {
   const when = parseStamp(lastActivity);
   return when ? formatFullDateTime(when) : '';

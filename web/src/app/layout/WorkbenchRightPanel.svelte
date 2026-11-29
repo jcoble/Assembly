@@ -20,6 +20,7 @@
     type RightCoreTabId,
     type RightOverflowTabId
   } from '@/shared/routing';
+  import { WorktreesPage } from '@/pages/worktrees';
 
   let overflowOpen = $state(false);
 
@@ -128,17 +129,17 @@
     </div>
   </div>
 
-  {#if workbenchNavigationStore.activeRightTab === 'source-control'}
-    <div class="right-body full-bleed">
+  <div class="right-body">
+    {#if workbenchNavigationStore.activeRightTab === 'source-control'}
       <SourceControlPage visible={workbenchNavigationStore.rightPanelOpen} />
-    </div>
-  {:else}
-    <div class="right-body">
+    {:else if workbenchNavigationStore.activeRightTab === 'worktrees'}
+      <WorktreesPage />
+    {:else}
       <div class="empty-hint">
         <strong>{workbenchNavigationStore.activeRightTab}</strong> — Wave 1 lane mounts here (1:1 port of old app).
       </div>
-    </div>
-  {/if}
+    {/if}
+  </div>
 </aside>
 
 <style>
@@ -244,18 +245,13 @@
   .right-body {
     flex: 1;
     min-height: 0;
-    padding: 12px;
-    overflow-y: auto;
-  }
-
-  .right-body.full-bleed {
-    padding: 0;
-    overflow: hidden;
     display: flex;
     flex-direction: column;
+    overflow: hidden;
   }
 
   .empty-hint {
+    padding: 12px;
     color: var(--color-text-3);
     font-size: 12px;
     text-transform: capitalize;

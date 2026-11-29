@@ -1,5 +1,4 @@
-// Every toLocaleTimeString call secretly builds a whole new locale formatter;
-// doing that for hundreds of turns during one render froze the app.
+// Cached Intl formatters so list rows never construct formatters per render.
 
 const clockTimeFormatter = new Intl.DateTimeFormat(undefined, {
   hour: 'numeric',
@@ -30,10 +29,9 @@ const monthDayFormatter = new Intl.DateTimeFormat(undefined, {
 });
 const fullTimeFormatter = new Intl.DateTimeFormat(undefined, {
   hour: 'numeric',
-  minute: 'numeric',
-  second: 'numeric'
+  minute: '2-digit',
+  second: '2-digit'
 });
-
 const weekdayTimeFormatter = new Intl.DateTimeFormat(undefined, {
   weekday: 'long',
   hour: 'numeric',

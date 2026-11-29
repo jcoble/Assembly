@@ -4,7 +4,9 @@
   import { SessionRail } from '@/features/session-rail';
   import { GitChangesPage } from '@/pages/git-changes';
   import { GitHistoryPage } from '@/pages/git-history';
+  import { ProjectsPage } from '@/pages/projects';
   import { PullRequestsPage } from '@/pages/pull-requests';
+  import { SettingsPage } from '@/pages/settings';
   import { engineStreamStore, socketConnectionStore } from '@/shared/api';
   import { getNativeChatSlotBridge } from '@/shared/native-host';
   import { workbenchNavigationStore } from '@/shared/routing';
@@ -65,7 +67,16 @@
     {/if}
 
     <main class="center-area" bind:this={centerAreaEl}>
-      {#if workbenchNavigationStore.fullFrameScreen !== null}
+      {#if workbenchNavigationStore.fullFrameScreen === 'projects'}
+        <section class="full-frame-card">
+          <ProjectsPage />
+        </section>
+      {:else if workbenchNavigationStore.fullFrameScreen === 'settings'}
+        <SettingsPage
+          initialSection={workbenchNavigationStore.settingsSection}
+          onClose={() => workbenchNavigationStore.openFullFrame(null)}
+        />
+      {:else if workbenchNavigationStore.fullFrameScreen !== null}
         <section class="overlay-card">
           <h2>{workbenchNavigationStore.fullFrameScreen}</h2>
           <p class="muted">Wave 1/2 page mounts here (1:1 port of mac-command-bar).</p>
@@ -154,6 +165,7 @@
   .rail-card { display: flex; flex-direction: column; background: var(--color-rail); border-radius: var(--radius-md); overflow: hidden; flex-shrink: 0; min-height: 0; }
   .center-area { display: flex; flex: 1; min-width: 0; min-height: 0; background: transparent; }
   .native-chat-slot { min-width: 280px; min-height: 0; background: transparent; border-radius: var(--radius-md); pointer-events: none; }
+  .full-frame-card { flex: 1; min-width: 0; min-height: 0; position: relative; display: flex; flex-direction: column; border-radius: var(--radius-md); overflow: hidden; background: var(--color-bg); }
   .secondary-card { flex: 1; min-width: 0; min-height: 0; background: var(--color-surface-solid); border-radius: var(--radius-md); overflow: hidden; display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; }
   .overlay-card { flex: 1; min-width: 0; min-height: 0; background: var(--color-surface-solid); border-radius: var(--radius-md); overflow: hidden; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 20px; text-align: center; }
   .secondary-placeholder { max-width: 420px; margin: auto; padding: 20px; text-align: center; display: flex; flex-direction: column; gap: 6px; }

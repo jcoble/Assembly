@@ -82,13 +82,8 @@
   --color-focus-solid: var(--color-accent);
   --focus-border: color-mix(in srgb, var(--color-accent) 60%, transparent);
   --focus-ring: 0 0 0 2px var(--color-focus);
-  --font-ui: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', system-ui, sans-serif;
-  --font-mono: ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  --text-body: 13px;
-  --text-quiet: 12px;
-  --text-heading: 15px;
-  --text-heading-weight: 600;
   --color-selected: rgba(255, 255, 255, 0.11);
+  --color-selected-border: #1ed760;
   --color-hover: rgba(255, 255, 255, 0.06);
 
   --color-live: #54b9ff;
@@ -97,12 +92,23 @@
   --color-attention: #f5b95b;
   --color-merged: #a371f7;
   --color-idle: #a7aebd;
+  --color-status-idle: #a7aebd;
   --color-attention-bg: rgba(245, 185, 91, 0.16);
   --color-live-bg: rgba(84, 185, 255, 0.14);
   --color-good-bg: rgba(30, 215, 96, 0.14);
   --color-bad-bg: rgba(255, 109, 145, 0.14);
   --color-bad-bg-strong: rgba(255, 109, 145, 0.22);
   --color-scrim: rgba(6, 8, 12, 0.56);
+  --color-text-selection: rgba(84, 185, 255, 0.45);
+  --color-section-header-text: #a7aebd;
+  --color-section-focus-ring: #1ed760;
+  --color-tab-unfocused-surface: #181a1f;
+  --color-tab-unfocused-text: #a7aebd;
+
+  /* Typography */
+  --font-ui: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --app-font-size: 13px;
 
   /* Elevation & menu sheets (used by shared shadcn-svelte UI kit primitives) */
   --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.22);
@@ -140,6 +146,13 @@
   --space-4: 16px;
   --space-5: 24px;
   --space-6: 32px;
+
+  /* Typography scale matching mac-command-bar /next shell */
+  --text-heading: 16px;
+  --text-heading-weight: 700;
+  --text-body: 14px;
+  --text-quiet: 13px;
+  --color-surface-raised: var(--color-elevated);
 
   /* Shared scrollbar tokens */
   --scrollbar-size: 8px;
@@ -219,10 +232,24 @@ body {
   overflow: hidden;
   background: transparent;
   color: var(--color-text);
-  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', system-ui, sans-serif;
-  font-size: 13px;
+  font-family: var(--font-ui);
+  font-size: var(--app-font-size, 13px);
   line-height: 1.4;
   -webkit-font-smoothing: antialiased;
+}
+
+code,
+pre,
+.font-mono {
+  font-family: var(--font-mono);
+}
+
+.dismiss-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 85;
+  background: transparent;
+  pointer-events: auto;
 }
 
 .glass-panel {
@@ -240,12 +267,4 @@ body {
   box-shadow:
     0 14px 36px rgba(0, 0, 0, 0.48),
     inset 0 1px 0 var(--color-glass-highlight);
-}
-
-.dismiss-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 85;
-  background: transparent;
-  pointer-events: auto;
 }

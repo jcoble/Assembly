@@ -1,5 +1,8 @@
 export const PREFERENCE_KEYS = {
   webTheme: 'web.theme',
+  workbenchSettings: 'workbench.settings',
+  helperAutoDoneMinutes: 'helper_auto_done_minutes',
+  helpersPerSession: 'sessions.childLimit',
   railFilters: 'rail.filters',
   railView: 'rail.view',
   projectActions: 'projectActions',

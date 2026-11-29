@@ -46,6 +46,7 @@ export function extractGitTaskIDs(input: string | null | undefined): GitTaskID[]
       taskIDs.push(taskID);
     }
   }
+
   return taskIDs;
 }
 
@@ -55,6 +56,7 @@ export function buildGitTaskLink(
 ): GitTaskLink | null {
   const taskID = normalizeGitTaskID(input) ?? extractGitTaskIDs(input)[0] ?? null;
   if (!taskID) return null;
+
   const href = buildGitTaskHref(taskID, options.baseURL);
   return href ? { id: taskID, label: taskID, href } : { id: taskID, label: taskID };
 }
@@ -86,6 +88,7 @@ function matchExplicitGitTaskIDs(text: string): GitTaskMatch[] {
       .split('-')
       .filter(Boolean)
       .map((taskID) => `TSK-${Number.parseInt(taskID, 10)}`);
+
     return taskIDs.length > 0 ? [{ index: match.index ?? 0, taskIDs }] : [];
   });
 }
@@ -98,23 +101,31 @@ function matchHumanGitTaskIDs(text: string): GitTaskMatch[] {
 }
 
 function gitTaskSearchTarget(taskID: GitTaskID): GitTaskSearchTarget {
-  return { kind: 'notion-search', id: taskID, label: taskID, query: taskID };
+  return {
+    kind: 'notion-search',
+    id: taskID,
+    label: taskID,
+    query: taskID
+  };
 }
 
 function uniqueGitTaskIDs(taskIDs: GitTaskID[]): GitTaskID[] {
   const seen = new Set<GitTaskID>();
   const uniqueTaskIDs: GitTaskID[] = [];
+
   for (const taskID of taskIDs) {
     if (seen.has(taskID)) continue;
     seen.add(taskID);
     uniqueTaskIDs.push(taskID);
   }
+
   return uniqueTaskIDs;
 }
 
 function buildGitTaskHref(taskID: GitTaskID, baseURL: string | URL | null | undefined): string | null {
   const rawBaseURL = String(baseURL ?? '').trim();
   if (!rawBaseURL) return null;
+
   try {
     const url = new URL(rawBaseURL);
     const basePath = url.pathname.endsWith('/') ? url.pathname : `${url.pathname}/`;

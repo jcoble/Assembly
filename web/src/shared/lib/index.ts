@@ -14,7 +14,7 @@ export {
   formatMonthDayTime,
   formatMonthDayYear,
   formatWeekdayTime
-} from './dateFormat';
+} from './dateFormat.ts';
 export {
   exactLocalTime,
   formatAge,
@@ -22,7 +22,7 @@ export {
   formatLastActivity,
   formatRelativeAge,
   toEpochMs
-} from './relativeTime';
+} from './relativeTime.ts';
 export { presentError, type PresentedError } from './errorPresentation';
 export {
   encodeRemoteWorkspacePath,
