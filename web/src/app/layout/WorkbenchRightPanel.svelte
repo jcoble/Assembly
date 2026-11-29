@@ -12,6 +12,7 @@
     Terminal,
     X
   } from '@lucide/svelte';
+  import { SourceControlPage } from '@/pages/source-control';
   import {
     RIGHT_CORE_TABS,
     RIGHT_OVERFLOW_TABS,
@@ -127,11 +128,17 @@
     </div>
   </div>
 
-  <div class="right-body">
-    <div class="empty-hint">
-      <strong>{workbenchNavigationStore.activeRightTab}</strong> — Wave 1 lane mounts here (1:1 port of old app).
+  {#if workbenchNavigationStore.activeRightTab === 'source-control'}
+    <div class="right-body full-bleed">
+      <SourceControlPage visible={workbenchNavigationStore.rightPanelOpen} />
     </div>
-  </div>
+  {:else}
+    <div class="right-body">
+      <div class="empty-hint">
+        <strong>{workbenchNavigationStore.activeRightTab}</strong> — Wave 1 lane mounts here (1:1 port of old app).
+      </div>
+    </div>
+  {/if}
 </aside>
 
 <style>
@@ -236,8 +243,16 @@
 
   .right-body {
     flex: 1;
+    min-height: 0;
     padding: 12px;
     overflow-y: auto;
+  }
+
+  .right-body.full-bleed {
+    padding: 0;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
   }
 
   .empty-hint {

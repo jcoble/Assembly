@@ -79,8 +79,15 @@
   --color-border: rgba(255, 255, 255, 0.09);
   --color-field-border: rgba(255, 255, 255, 0.13);
   --color-focus: rgba(30, 215, 96, 0.42);
+  --color-focus-solid: var(--color-accent);
   --focus-border: color-mix(in srgb, var(--color-accent) 60%, transparent);
   --focus-ring: 0 0 0 2px var(--color-focus);
+  --font-ui: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', system-ui, sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --text-body: 13px;
+  --text-quiet: 12px;
+  --text-heading: 15px;
+  --text-heading-weight: 600;
   --color-selected: rgba(255, 255, 255, 0.11);
   --color-hover: rgba(255, 255, 255, 0.06);
 
@@ -233,4 +240,12 @@ body {
   box-shadow:
     0 14px 36px rgba(0, 0, 0, 0.48),
     inset 0 1px 0 var(--color-glass-highlight);
+}
+
+.dismiss-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 85;
+  background: transparent;
+  pointer-events: auto;
 }
