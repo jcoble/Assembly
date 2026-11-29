@@ -113,8 +113,11 @@
   }
 
   async function revealInFinder(): Promise<void> {
+    onActionError?.('');
     try {
-      await revealPathInHost(absolutePath);
+      await revealPathInHost(absolutePath, {
+        machine: isRemote ? (gitPanel.target?.machine ?? 'remote') : 'local'
+      });
     } catch (error) {
       onActionError?.(error instanceof Error ? error.message : String(error));
     }

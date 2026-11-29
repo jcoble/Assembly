@@ -1,4 +1,3 @@
-import { backendGap } from '../socket/backendGap';
 import { socketClient } from '../socket/socketClient';
 import type {
   ExpectedSourceDto,
@@ -309,11 +308,18 @@ export async function dropGitStash(
   return await socketClient.call<GitWriteResultDto>('git', 'dropStash', compactArgs(args), options);
 }
 
+export type PullRequestWireState = 'open' | 'mine' | 'review' | 'merged' | 'closed' | 'all';
+
+export interface RevealInFinderResultDto {
+  revealed: boolean;
+  path: string;
+}
+
 export async function fetchPullRequests(
   args: {
     session?: string | null;
     repositories?: string[] | null;
-    state: 'open' | 'mine' | 'review';
+    state: PullRequestWireState;
     search?: string | null;
     cursor?: string | null;
     expectedSource?: ExpectedSourceDto | null;
@@ -356,11 +362,14 @@ export async function fetchPullRequestFile(
   });
 }
 
-/** Native Finder/File Manager reveal is not wired via .NET/hybrid IPC yet. */
-export async function revealPathInHost(_path: string): Promise<void> {
-  backendGap(
+export async function revealPathInHost(
+  path: string,
+  options: { machine?: string | null; signal?: AbortSignal } = {}
+): Promise<RevealInFinderResultDto> {
+  return await socketClient.call<RevealInFinderResultDto>(
     'native',
     'revealInFinder',
-    'mac-command-bar/src/lib/shell/git/components/sourceControl/ChangedFileRow.svelte'
+    compactArgs({ path, machine: options.machine }),
+    { signal: options.signal }
   );
 }

@@ -26,6 +26,8 @@ export interface CommitFilesLoaderDeps<TFile> {
  */
 export function createCommitFilesLoader<TFile>(deps: CommitFilesLoaderDeps<TFile>) {
   const controllers = new Map<string, AbortController>();
+  const tokens = new Map<string, number>();
+  let nextToken = 0;
 
   function abort(sha: string): void {
     const existing = controllers.get(sha);
@@ -45,12 +47,15 @@ export function createCommitFilesLoader<TFile>(deps: CommitFilesLoaderDeps<TFile
     if (sha.trim() === '') return;
 
     const revisionKey = deps.getRevisionKey();
-    const entry: CommitFilesLoadEntry<TFile> = {
+    const token = ++nextToken;
+    tokens.set(sha, token);
+
+    const initial: CommitFilesLoadEntry<TFile> = {
       ...deps.createEntry(sha),
       loading: true,
       error: ''
     };
-    deps.setEntry(sha, entry);
+    deps.setEntry(sha, initial);
 
     abort(sha);
     const controller = new AbortController();
@@ -59,26 +64,31 @@ export function createCommitFilesLoader<TFile>(deps: CommitFilesLoaderDeps<TFile
 
     const stillCurrent = () =>
       !signal.aborted &&
-      deps.getEntry(sha) === entry &&
+      tokens.get(sha) === token &&
       deps.getRevisionKey() === revisionKey &&
-      deps.isExpanded(sha);
+      deps.isExpanded(sha) &&
+      deps.getEntry(sha) !== undefined;
 
     try {
       const files = await deps.readFiles(sha, signal);
       if (!stillCurrent()) return;
+      const current = deps.getEntry(sha);
+      if (!current) return;
       if (!files) {
-        Object.assign(entry, {
+        Object.assign(current, {
           files: [],
           loaded: false,
           error: deps.desktopOnlyMessage
         });
         return;
       }
-      Object.assign(entry, { files, loaded: true, error: '' });
+      Object.assign(current, { files, loaded: true, error: '' });
     } catch (error) {
       deps.onError?.(error);
       if (!stillCurrent() || deps.isAbortError(error)) return;
-      Object.assign(entry, {
+      const current = deps.getEntry(sha);
+      if (!current) return;
+      Object.assign(current, {
         files: [],
         loaded: false,
         error: deps.formatError(error)
@@ -87,8 +97,12 @@ export function createCommitFilesLoader<TFile>(deps: CommitFilesLoaderDeps<TFile
       if (controllers.get(sha) === controller) {
         controllers.delete(sha);
       }
-      if (deps.getEntry(sha) === entry) {
-        entry.loading = false;
+      if (tokens.get(sha) === token) {
+        tokens.delete(sha);
+        if (deps.getRevisionKey() === revisionKey) {
+          const current = deps.getEntry(sha);
+          if (current) current.loading = false;
+        }
       }
     }
   }
