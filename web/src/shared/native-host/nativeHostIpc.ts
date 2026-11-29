@@ -27,3 +27,71 @@ export function openNativeNewSession(): void {
 export function focusNativeWebView(): void {
   postHybridIpc({ t: 'focus_web' });
 }
+
+export type HybridHostEvent =
+  | {
+      type: 'sessionCommitted';
+      id: string;
+      machine: string | null;
+      readOnly: boolean;
+      offlineCached: boolean;
+    }
+  | {
+      type: 'sessionOpenFailed';
+      id: string | null;
+      code: string;
+      message: string;
+    };
+
+type HybridHostListener = (event: HybridHostEvent) => void;
+
+const hostListeners = new Set<HybridHostListener>();
+
+function parseHybridHostEvent(raw: unknown): HybridHostEvent | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const candidate = raw as Record<string, unknown>;
+  if (candidate.type === 'sessionCommitted' && typeof candidate.id === 'string') {
+    return {
+      type: 'sessionCommitted',
+      id: candidate.id,
+      machine: typeof candidate.machine === 'string' ? candidate.machine : null,
+      readOnly: Boolean(candidate.readOnly),
+      offlineCached: Boolean(candidate.offlineCached)
+    };
+  }
+  if (
+    candidate.type === 'sessionOpenFailed' &&
+    typeof candidate.code === 'string' &&
+    typeof candidate.message === 'string'
+  ) {
+    return {
+      type: 'sessionOpenFailed',
+      id: typeof candidate.id === 'string' ? candidate.id : null,
+      code: candidate.code,
+      message: candidate.message
+    };
+  }
+  return null;
+}
+
+function ensureHostSyncGlobal(): void {
+  if (typeof window === 'undefined' || window.__assemblyHybridSync) return;
+  window.__assemblyHybridSync = (raw: unknown) => {
+    const parsed = parseHybridHostEvent(raw);
+    if (!parsed) return;
+    for (const listener of hostListeners) {
+      listener(parsed);
+    }
+  };
+}
+
+/**
+ * Subscribes to native GPUIKit `HybridFrame` sync events (`sessionCommitted`, `sessionOpenFailed`).
+ */
+export function subscribeHybridHostEvents(listener: HybridHostListener): () => void {
+  ensureHostSyncGlobal();
+  hostListeners.add(listener);
+  return () => {
+    hostListeners.delete(listener);
+  };
+}

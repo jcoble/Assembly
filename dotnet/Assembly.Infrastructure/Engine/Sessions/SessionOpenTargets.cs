@@ -15,7 +15,11 @@ internal sealed record SessionOpenTargetRead(string Kind, string Machine, long G
     // A live session's saved draft, read with the open on the machine it runs on, so the box doesn't show empty first.
     // A remote's answer passes through as it came; an older remote's carries none.
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    Assembly.Application.Features.Chat.Sessions.Drafts.SessionDraft? Draft = null)
+    Assembly.Application.Features.Chat.Sessions.Drafts.SessionDraft? Draft = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    bool OfflineCached = false,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    bool? HistoryReady = null)
 {
     public ExpectedSource ExpectedSource => new(Machine, Generation, RouteMachine);
     // Recorded metadata only: this neither authorizes filesystem access nor activates a workspace.

@@ -25,6 +25,8 @@ public abstract class RowSourceBinding : IExpectedSourceGuard
     public abstract void Watch();
     public abstract string? ActiveRun { get; }
     public abstract Task<JsonElement> PageAsync(long before, int limit, CancellationToken ct);
+    public virtual Task<JsonElement> PageAsync(long before, int limit, int? maxBytes, CancellationToken ct) =>
+        PageAsync(before, limit, ct);
     public abstract Task<SubagentPage> SubagentsAsync(string? after, int limit, CancellationToken ct);
     public abstract IAsyncEnumerable<JsonElement> WatchAsync(long? after, CancellationToken ct);
     public virtual Task<IReadOnlyList<FileTouched>> FilesAsync(CancellationToken ct) =>

@@ -69,7 +69,7 @@ export async function disconnectMachine(name: string, options: { signal?: AbortS
 }
 
 export async function saveMachine(
-  args: { name: string; ssh: string; port?: number; tokenFile: string },
+  args: { name: string; ssh: string; port?: number; tokenFile?: string },
   options: { signal?: AbortSignal } = {}
 ): Promise<MachineDto> {
   return await socketClient.call<MachineDto>('machines', 'set', args, options);

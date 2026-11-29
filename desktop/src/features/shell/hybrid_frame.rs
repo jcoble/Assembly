@@ -71,8 +71,10 @@ pub struct HybridFrame {
     _gtk_pump: Option<Task<()>>,
     /// Releases the shared WebView handle cleanly before window teardown.
     _release: Subscription,
-    /// Logs session open refusals from `SessionPane` so hybrid diagnostics never fail silently.
+    /// Logs and forwards session open refusals from `SessionPane` to SvelteKit so the rail never drifts.
     _open_results: Subscription,
+    /// Forwards committed GPUI selection changes (new sessions, deep links, live reconnect upgrades) to SvelteKit.
+    _selected: Subscription,
 }
 
 impl HybridFrame {
@@ -81,17 +83,30 @@ impl HybridFrame {
         cx.set_global(HybridChatPane(Some(chat.downgrade())));
         let (tx, mut rx) = unbounded::<HybridIpcMessage>();
         let webview_id = SharedWebView::open_hybrid(tx, window, cx);
-        let _open_results = cx.subscribe(
-            &SelectedSession::global(cx),
-            |_, _, event: &SessionOpenResult, _| {
+        let selected_entity = SelectedSession::global(cx);
+        let _open_results =
+            cx.subscribe(&selected_entity, |_, _, event: &SessionOpenResult, cx| {
                 if let Err(error) = &event.result {
                     eprintln!(
                         "[hybrid] session open failed ({:?}): {}: {}",
                         event.key, error.code, error.message
                     );
+                    if error.code != "cancelled" {
+                        SharedWebView::push_hybrid_event(
+                            &serde_json::json!({
+                                "type": "sessionOpenFailed",
+                                "id": event.key.as_ref().map(|key| key.id.as_str()),
+                                "code": error.code,
+                                "message": error.message,
+                            }),
+                            cx,
+                        );
+                    }
                 }
-            },
-        );
+            });
+        let _selected = cx.observe(&selected_entity, |_, selected, cx| {
+            push_selected_session(selected.read(cx), cx);
+        });
         let _release = cx.on_release(|_, cx| {
             if cx.has_global::<HybridChatPane>() {
                 cx.global_mut::<HybridChatPane>().0 = None;
@@ -121,6 +136,8 @@ impl HybridFrame {
                     }
                     HybridIpcMessage::Ready => {
                         SharedWebView::push_backend(cx);
+                        let selected = SelectedSession::global(cx);
+                        push_selected_session(selected.read(cx), cx);
                     }
                     HybridIpcMessage::FocusWeb => {
                         SharedWebView::focus_webview(cx);
@@ -157,6 +174,7 @@ impl HybridFrame {
             _gtk_pump,
             _release,
             _open_results,
+            _selected,
         }
     }
 
@@ -239,6 +257,27 @@ impl HybridFrame {
                     })
             })
     }
+}
+
+/// Pushes the currently committed GPUI session selection to SvelteKit so the rail stays synchronized across
+/// new-session creation, deep links, offline cached opens, and live reconnect upgrades.
+fn push_selected_session(selected: &SelectedSession, cx: &App) {
+    let Some(id) = selected.session_id() else {
+        return;
+    };
+    let machine = selected
+        .source()
+        .and_then(|source| source.route_machine.as_deref());
+    SharedWebView::push_hybrid_event(
+        &serde_json::json!({
+            "type": "sessionCommitted",
+            "id": id,
+            "machine": machine,
+            "readOnly": selected.read_only(),
+            "offlineCached": selected.offline_cached(),
+        }),
+        cx,
+    );
 }
 
 impl Render for HybridFrame {

@@ -21,7 +21,7 @@ impl SessionPane {
     /// The machine comes from the sessions list, which has it the moment a session opens (the header's own item
     /// arrives later); from the header for a session the list hasn't loaded.
     pub(super) fn tell_offline(&mut self, cx: &mut Context<Self>) {
-        if self.read_only {
+        if self.read_only && !self.offline_cached {
             return;
         }
         let Some(source) = self.row_source.as_ref() else {
@@ -29,6 +29,18 @@ impl SessionPane {
         };
         let agent = self.active_provider.clone();
         let machine = source.route_machine.clone();
+        if self.offline_cached {
+            // Only upgrade an offline cached transcript once the remote is explicitly confirmed reachable.
+            let is_online = machine
+                .as_deref()
+                .is_some_and(|name| Machines::reachable(name, cx));
+            if !is_online {
+                self.source_reopens = 0;
+            } else if self.source_lost {
+                self.reopen_lost_source(cx);
+            }
+            return;
+        }
         let route = Machines::try_global(cx)
             .and_then(|machines| {
                 machines

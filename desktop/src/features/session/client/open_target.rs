@@ -27,6 +27,10 @@ pub(crate) struct OpenTarget {
     pub recorded_checkout_root: Option<String>,
     /// The session's saved draft, read with the open from the machine it runs on; an older remote's answer carries none.
     pub saved_draft: Option<SavedDraft>,
+    /// True when serving a cached remote transcript from local SQLite while its remote machine is offline.
+    pub offline_cached: bool,
+    /// True once local cache coverage has reached at least 20% (or is not needed, e.g. local sessions).
+    pub history_ready: bool,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -49,6 +53,10 @@ struct Read {
     transcript_only: bool,
     #[serde(default)]
     draft: Option<SavedDraft>,
+    #[serde(default)]
+    offline_cached: bool,
+    #[serde(default)]
+    history_ready: Option<bool>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -88,7 +96,15 @@ pub(crate) fn parse_response(
     let read: Read = serde_json::from_value(value)
         .map_err(|error| refused("invalid_open_target_reply", &error.to_string()))?;
     let source = &read.expected_source;
-    let tuple_valid = if source.generation == 0 {
+    let tuple_valid = if matches!(request.target, SessionOpenTarget::Cached { .. }) {
+        read.offline_cached
+            && read.read_only
+            && source.generation == 0
+            && source
+                .route_machine
+                .as_ref()
+                .is_some_and(|route| !route.is_empty())
+    } else if source.generation == 0 {
         source.route_machine.is_none()
     } else {
         source
@@ -161,6 +177,21 @@ pub(crate) fn parse_response(
                 ));
             }
         }
+        SessionOpenTarget::Cached { route_machine } => {
+            if read.session_id != request.key.id
+                || !read.read_only
+                || !read.offline_cached
+                || read.route_machine.as_deref() != Some(route_machine.as_str())
+                || read.item_id.is_some()
+                || read.seq.is_some()
+                || read.payload_session_id.is_some()
+            {
+                return Err(refused(
+                    "source_changed",
+                    "The cached session identity or disposition changed.",
+                ));
+            }
+        }
     }
     Ok(OpenTarget {
         key: SessionKey {
@@ -172,13 +203,48 @@ pub(crate) fn parse_response(
         has_history_rows: read.has_history_rows,
         recorded_checkout_root: read.checkout_root,
         saved_draft: read.draft.filter(|_| !read.read_only),
+        offline_cached: read.offline_cached,
+        history_ready: read.history_ready.unwrap_or(true),
     })
 }
+
+/// Validates a `sessions/open_cached` reply for an offline remote session and returns both the derived canonical
+/// `SessionOpenRequest` (keyed by the cached durable remote engine ID) and its validated `OpenTarget`.
+pub(crate) fn parse_cached_response(
+    value: Value,
+    route_machine: &str,
+    session_id: &str,
+    request_id: String,
+    serial: u64,
+) -> Result<(SessionOpenRequest, OpenTarget), EngineRefusal> {
+    let read: Read = serde_json::from_value(value.clone())
+        .map_err(|error| refused("invalid_open_target_reply", &error.to_string()))?;
+    if read.machine.trim().is_empty() || read.session_id != session_id {
+        return Err(refused(
+            "source_changed",
+            "The cached session identity or owner changed.",
+        ));
+    }
+    let request = SessionOpenRequest {
+        key: SessionKey {
+            machine: read.machine,
+            id: read.session_id,
+        },
+        request_id,
+        target: SessionOpenTarget::Cached {
+            route_machine: route_machine.to_string(),
+        },
+    };
+    let target = parse_response(value, &request, serial)?;
+    Ok((request, target))
+}
+
 fn kind(target: &SessionOpenTarget) -> &'static str {
     match target {
         SessionOpenTarget::Engine => "engine",
         SessionOpenTarget::Native { .. } => "native",
         SessionOpenTarget::Historical => "historical",
+        SessionOpenTarget::Cached { .. } => "cached",
     }
 }
 fn refused(code: &str, message: &str) -> EngineRefusal {

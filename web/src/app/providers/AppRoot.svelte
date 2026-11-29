@@ -8,7 +8,11 @@
   import { socketConnectionStore } from '@/shared/api';
   import { appSettingsStore, preferencesStore } from '@/shared/config';
   import { backendClockStore } from '@/shared/lib';
-  import { createNativeChatSlotBridge, setNativeChatSlotBridge } from '@/shared/native-host';
+  import {
+    createNativeChatSlotBridge,
+    setNativeChatSlotBridge,
+    subscribeHybridHostEvents
+  } from '@/shared/native-host';
   import { workbenchNavigationStore } from '@/shared/routing';
   import { applyAppFontSize, applyMonoFont, applyTheme, applyUiFont } from '@/shared/theme';
   import * as Tooltip from '@/shared/ui/tooltip';
@@ -29,8 +33,12 @@
       });
       const stopMachines = machineDirectoryStore.acquire();
       const stopProjects = projectDirectoryStore.acquire();
+      const stopHostSync = subscribeHybridHostEvents((event) => {
+        sessionSelectionStore.syncFromNative(event);
+      });
 
       return () => {
+        stopHostSync();
         stopProjects();
         stopMachines();
         stopAutoPick();

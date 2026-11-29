@@ -11,4 +11,8 @@ pub struct RowPage {
     pub has_before: bool,
     /// The run going now when the page was read, if any.
     pub active_run_id: Option<String>,
+    /// Approximate UTF-8 wire bytes returned by this byte-budget page.
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub transfer_bytes: usize,
 }

@@ -292,9 +292,27 @@ impl Render for SessionPane {
             self.grow_asked = true;
             cx.on_next_frame(window, |pane, window, cx| pane.grow_frame(window, cx));
         }
+        if let Some(progress) = self
+            .pending_open
+            .as_ref()
+            .filter(|pending| pending.waiting_for_history_ready)
+            .and_then(|pending| pending.history_progress.clone())
+        {
+            return self.render_initial_download(progress, cx);
+        }
         let answer = self.answer_panel(window, cx);
         self.composer
             .update(cx, |composer, _| composer.set_answer(answer));
+        let bg_download = (!self.offline_cached)
+            .then(|| self.history_download.clone())
+            .flatten()
+            .filter(|progress| progress.phase != "complete");
+        let offline_machine = self.offline_cached.then(|| {
+            self.row_source
+                .as_ref()
+                .and_then(|source| source.route_machine.clone())
+                .unwrap_or_else(|| "Remote machine".into())
+        });
         div()
             .size_full()
             .flex()
@@ -306,6 +324,9 @@ impl Render for SessionPane {
                 }
             }))
             .child(self.header.clone())
+            .when_some(bg_download, |pane, progress| {
+                pane.child(Self::render_download_strip(progress, cx))
+            })
             .child(div().flex_1().min_h_0().child(self.timeline.clone()))
             .when_some(self.plan_chip(), |pane, chip| pane.child(chip))
             .when(!self.status.is_empty(), |pane| {
@@ -332,6 +353,9 @@ impl Render for SessionPane {
                 )
             })
             .when(!self.read_only, |pane| pane.child(self.composer.clone()))
+            .when_some(offline_machine, |pane, machine| {
+                pane.child(self.render_offline_cached_footer(machine, cx))
+            })
             .into_any_element()
     }
 }

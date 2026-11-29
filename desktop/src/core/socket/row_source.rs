@@ -11,6 +11,19 @@ pub struct ExpectedRowSource {
     pub route_machine: Option<String>,
 }
 
+/// Builds `rows/page` arguments with an optional UTF-8 byte budget so large chats page by exact size instead of only item count.
+pub(crate) fn page_args_with_bytes(
+    session: &str,
+    before: i64,
+    limit: usize,
+    max_bytes: usize,
+    source: Option<&ExpectedRowSource>,
+) -> Value {
+    let mut args = page_args(session, before, limit, source);
+    args["maxBytes"] = json!(max_bytes);
+    args
+}
+
 pub(crate) fn page_args(
     session: &str,
     before: i64,

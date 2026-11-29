@@ -12,8 +12,8 @@ use super::SessionPane;
 impl SessionPane {
     /// `running`: a turn is going in the open session.
     pub(super) fn tell_read(&mut self, running: bool, cx: &mut Context<Self>) {
-        // Historical journal authority does not grant an unqualified presentation write.
-        if self.read_only && self.row_source.is_none() {
+        // Historical journal authority and offline cached transcripts never issue presentation writes.
+        if self.offline_cached || (self.read_only && self.row_source.is_none()) {
             return;
         }
         let Some(session) = self.session.clone() else {

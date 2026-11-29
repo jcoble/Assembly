@@ -253,7 +253,10 @@ impl SessionPane {
         }
         let (key, state) = (item.key.clone(), tool.state);
         self.reading.insert(key.clone(), state);
-        let args = json!({ "session": session, "item": item_id });
+        let mut args = json!({ "session": session, "item": item_id });
+        if let Some(source) = &self.row_source {
+            args["expectedSource"] = json!(source);
+        }
         let call = self.client.call(
             "rows",
             "tool",

@@ -1,10 +1,15 @@
-import { selectNativeSession } from '@/shared/native-host';
+import { selectNativeSession, type HybridHostEvent } from '@/shared/native-host';
 import { sessionDirectoryStore } from './sessionDirectoryStore.svelte';
 import type { SessionSummary } from './sessionSummary';
 
 class SessionSelectionStore {
   selectedId = $state<string | null>(null);
+  readOnly = $state(false);
+  offlineCached = $state(false);
+  lastOpenError = $state<string | null>(null);
   #selectedOverride = $state<SessionSummary | null>(null);
+  #committedId: string | null = null;
+  #committedOverride: SessionSummary | null = null;
 
   get selected(): SessionSummary | null {
     if (!this.selectedId) return null;
@@ -20,6 +25,7 @@ class SessionSelectionStore {
   select(id: string, machine?: string | null, title?: string | null): void {
     const known = sessionDirectoryStore.getById(id);
     const resolvedMachine = machine !== undefined ? machine : (known?.machine ?? null);
+    this.lastOpenError = null;
     this.selectedId = id;
     this.#selectedOverride = known ?? {
       id,
@@ -27,6 +33,36 @@ class SessionSelectionStore {
       title: title ?? null
     };
     selectNativeSession(id, resolvedMachine);
+  }
+
+  /**
+   * Applies authoritative session transitions pushed from native GPUIKit `HybridFrame` without
+   * echoing `selectNativeSession` back to the host.
+   */
+  syncFromNative(event: HybridHostEvent): void {
+    if (event.type === 'sessionCommitted') {
+      const known = sessionDirectoryStore.getById(event.id);
+      const summary = known ?? {
+        id: event.id,
+        machine: event.machine,
+        title: null
+      };
+      this.#committedId = event.id;
+      this.#committedOverride = summary;
+      this.selectedId = event.id;
+      this.#selectedOverride = summary;
+      this.readOnly = event.readOnly;
+      this.offlineCached = event.offlineCached;
+      this.lastOpenError = null;
+      return;
+    }
+    this.selectedId = this.#committedId;
+    this.#selectedOverride = this.#committedOverride;
+    this.lastOpenError = event.message;
+  }
+
+  clearOpenError(): void {
+    this.lastOpenError = null;
   }
 }
 

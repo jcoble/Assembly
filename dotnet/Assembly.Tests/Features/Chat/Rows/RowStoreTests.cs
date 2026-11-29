@@ -247,6 +247,39 @@ public sealed class RowStoreTests : IDisposable
     }
 
     [Fact]
+    public void Byte_budget_pages_walk_back_without_gaps_and_never_stall_on_an_oversized_item()
+    {
+        var large = new string('x', 2000);
+        var medium = new string('m', 600);
+        _store.Commit("t", Batch(medium, medium, large, medium, medium));
+        var whole = _store.PageBefore("t", long.MaxValue, 100);
+
+        // Budget smaller than `large` (2000 B) and smaller than two `medium` items combined:
+        // guarantees multi-page byte slicing AND single oversized item progress without stalling.
+        const int budget = 1000;
+        var walked = new List<StoredRow>();
+        var pages = 0;
+        long before = long.MaxValue;
+        while (true)
+        {
+            var page = _store.PageBefore("t", before, 100, budget);
+            Assert.NotEmpty(page.Rows);
+            Assert.True(page.TransferBytes > 0);
+            if (page.Rows.Count > 1)
+                Assert.True(page.TransferBytes <= budget);
+            walked.InsertRange(0, page.Rows);
+            pages++;
+            if (!page.HasBefore)
+                break;
+            Assert.True(page.Before!.Value < before);
+            before = page.Before.Value;
+        }
+
+        Assert.True(pages >= 4);
+        Assert.Equal(whole.Rows.Select(Json), walked.Select(Json));
+    }
+
+    [Fact]
     public void An_unfinished_message_comes_back_as_one_delta_with_all_its_text()
     {
         CommitEvents([new TurnStarted(0, "run-1", "go"), new TextChunk(1000, "m", "One.\n\n"), new TextChunk(1200, "m", "Two.")]);

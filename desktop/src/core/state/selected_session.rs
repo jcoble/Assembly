@@ -52,6 +52,12 @@ impl SelectedSession {
     pub fn read_only(&self) -> bool {
         self.read_only
     }
+    /// Whether the currently committed session is an offline cached remote transcript served from local SQLite.
+    pub fn offline_cached(&self) -> bool {
+        self.source
+            .as_ref()
+            .is_some_and(|source| source.generation == 0 && source.route_machine.is_some())
+    }
     /// Only the navigator's already prepared workspace commit changes qualified selection.
     pub(crate) fn commit_open(
         &mut self,

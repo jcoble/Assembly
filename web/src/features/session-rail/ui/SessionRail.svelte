@@ -9,15 +9,12 @@
   import {
     connectMachine,
     engineStreamStore,
-    isSocketAbort,
-    resolveSessionSource,
     socketConnectionStore
   } from '@/shared/api';
   import { machineChipLabel, machineDirectoryStore } from '@/entities/machine';
   import { preferencesStore } from '@/shared/config';
   import { sessionSelectionStore } from '@/entities/session';
   import { workbenchNavigationStore } from '@/shared/routing';
-  import { createAbortScope } from '@/shared/lib';
   import { openNativeNewSession } from '@/shared/native-host';
   import { projectInitials, projectLabel } from '@/entities/project';
   import {
@@ -37,7 +34,6 @@
   import { hasActiveFilters, type RailEntry } from '../model/sessionRailView';
 
   const rail = new SessionRailStore();
-  const selectScope = createAbortScope();
 
   let searchOpen = $state(false);
   let connectingMachine = $state<string | null>(null);
@@ -47,7 +43,6 @@
     untrack(() => {
       const stopRail = rail.start();
       return () => {
-        selectScope.dispose();
         stopRail();
       };
     })
@@ -64,6 +59,21 @@
   $effect(() => {
     const rev = engineStreamStore.revision;
     if (rev > 0) {
+      untrack(() => rail.notifyExternalChange());
+    }
+  });
+
+  // Re-query rail whenever remote machine connectivity changes (connect / disconnect / remove).
+  const machinePresenceKey = $derived(
+    machineDirectoryStore.list
+      .map((m) => `${m.name ?? 'local'}:${m.reachable ?? m.connected ?? false}`)
+      .join('|')
+  );
+  let lastMachinePresenceKey = '';
+  $effect(() => {
+    const key = machinePresenceKey;
+    if (key && key !== lastMachinePresenceKey) {
+      lastMachinePresenceKey = key;
       untrack(() => rail.notifyExternalChange());
     }
   });
@@ -88,21 +98,9 @@
     return Boolean(entry.machine && offlineMachines.has(entry.machine));
   }
 
-  async function handleSelect(entry: RailEntry): Promise<void> {
-    const signal = selectScope.next();
+  function handleSelect(entry: RailEntry): void {
     rail.clearRowError();
-
-    if (entry.machine) {
-      try {
-        await resolveSessionSource(entry.machine, { signal, key: 'sessions/resolve_source' });
-      } catch (err) {
-        if (signal.aborted || isSocketAbort(err)) return;
-        rail.setRowError(`That session is on ${entry.machine}, which this app isn't connected to.`);
-        return;
-      }
-      if (signal.aborted) return;
-    }
-
+    sessionSelectionStore.clearOpenError();
     sessionSelectionStore.select(entry.sessionId, entry.machine ?? null, entry.title ?? entry.group ?? null);
     workbenchNavigationStore.openFullFrame(null);
     if (searchOpen && rail.filterText) {
@@ -146,11 +144,11 @@
           if (entry.worktree) copyToClipboard(entry.worktree);
           return;
         case 'open-in-editor':
-          await handleSelect(entry);
+          handleSelect(entry);
           workbenchNavigationStore.selectRightTab('file-explorer');
           return;
         case 'open-source-control':
-          await handleSelect(entry);
+          handleSelect(entry);
           workbenchNavigationStore.selectRightTab('source-control');
           return;
         case 'rename':
@@ -254,11 +252,18 @@
     onChange={(filters) => rail.setFilters(filters)}
   />
 
-  {#if rail.error || rail.rowError}
+  {#if rail.error || rail.rowError || sessionSelectionStore.lastOpenError}
     <div class="rail-error" role="alert">
-      <span class="error-text">{rail.rowError ?? rail.error}</span>
-      {#if rail.rowError}
-        <button type="button" class="dismiss-btn" onclick={() => rail.clearRowError()}>
+      <span class="error-text">{rail.rowError ?? sessionSelectionStore.lastOpenError ?? rail.error}</span>
+      {#if rail.rowError || sessionSelectionStore.lastOpenError}
+        <button
+          type="button"
+          class="dismiss-btn"
+          onclick={() => {
+            rail.clearRowError();
+            sessionSelectionStore.clearOpenError();
+          }}
+        >
           <X size={12} />
         </button>
       {/if}
@@ -319,7 +324,7 @@
             selected={sessionSelectionStore.selectedId === item.entry.sessionId}
             offline={isEntryOffline(item.entry)}
             connecting={Boolean(item.entry.machine && connectingMachine === item.entry.machine)}
-            onSelect={(entry) => void handleSelect(entry)}
+            onSelect={(entry) => handleSelect(entry)}
             onConnect={(machine) => void handleConnectMachine(machine)}
             onContextMenu={(entry, event) =>
               (contextMenu = { entry, x: event.clientX, y: event.clientY })}

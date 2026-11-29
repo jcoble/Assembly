@@ -201,6 +201,7 @@ impl SessionPane {
         let key = target.key.clone();
         let source = target.source.clone();
         let read_only = target.read_only;
+        let offline_cached = target.offline_cached;
         let saved_draft = target.saved_draft.clone();
         let parent = match pending.request.as_ref().map(|request| &request.target) {
             Some(crate::core::intents::session_open::SessionOpenTarget::Native {
@@ -225,6 +226,12 @@ impl SessionPane {
         pending.committed = true;
         // Every fallible identity/page check precedes mutation. The prepared watch becomes the live watch unchanged.
         self._rows = pending.rows.take();
+        self._history_download = pending.history_download.take();
+        self.history_download = pending
+            .history_progress
+            .take()
+            .filter(|progress| progress.phase != "complete");
+        self._connect_task = None;
         self._page = None;
         self._loads.clear();
         self._source_connections.clear();
@@ -236,6 +243,10 @@ impl SessionPane {
         self.session = Some(key.id.clone());
         self.row_source = Some(source.clone());
         self.read_only = read_only;
+        self.offline_cached = offline_cached;
+        // Offline cached transcripts watch for their remote machine to become reachable so they upgrade live.
+        self.source_lost = offline_cached;
+        self.source_reopens = 0;
         self.active_provider = provider;
         self.active_open_serial = Some(serial);
         self.view = prepared.view;

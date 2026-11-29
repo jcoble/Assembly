@@ -1,6 +1,8 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { workflowRunStore } from '@/entities/workflow-run';
+  import { ProviderUpdateControl } from '@/features/provider-updates';
+  import { RemoteConnections } from '@/features/remote-connections';
   import { SessionRail } from '@/features/session-rail';
   import { GitChangesPage } from '@/pages/git-changes';
   import { GitHistoryPage } from '@/pages/git-history';
@@ -72,9 +74,17 @@
           <ProjectsPage />
         </section>
       {:else if workbenchNavigationStore.fullFrameScreen === 'settings'}
+        {#snippet remoteConnections()}
+          <RemoteConnections>
+            {#snippet remoteProviders(machineName)}
+              <ProviderUpdateControl profileId={machineName} {machineName} />
+            {/snippet}
+          </RemoteConnections>
+        {/snippet}
         <SettingsPage
           initialSection={workbenchNavigationStore.settingsSection}
           onClose={() => workbenchNavigationStore.openFullFrame(null)}
+          {remoteConnections}
         />
       {:else if workbenchNavigationStore.fullFrameScreen !== null}
         <section class="overlay-card">

@@ -130,7 +130,7 @@ async fn opening_subscribes_then_the_jump_loads_the_page_below_it_and_live_rows_
     assert_eq!(pages.len(), 1);
     assert_eq!(
         pages[0]["args"],
-        json!({"session":"s1","before":6,"limit":100,"expectedSource":{"machine":"owner","generation":0,"routeMachine":null}})
+        json!({"session":"s1","before":6,"limit":500,"maxBytes":524288,"expectedSource":{"machine":"owner","generation":0,"routeMachine":null}})
     );
     let mut row = user(6, "three");
     row["prevSeq"] = json!(5);
@@ -464,6 +464,65 @@ fn the_composers_ring_shows_the_newest_context_report(cx: &mut TestAppContext) {
         meter(&pane, cx),
         None,
         "another session's ring waits for its own report"
+    );
+}
+
+// Kind 2 regression: scrolling to row 0 while a byte-budget page prepends only a few rows must
+// keep paging automatically rather than stalling at item_ix == 0 until the reader scrolls down first,
+// and prepending a larger page while anchored on the loading row must keep the reader on the first
+// surviving item rather than snapping back to index 0.
+#[gpui::test]
+fn staying_near_top_after_an_older_page_keeps_paging_without_scrolling_down(
+    cx: &mut TestAppContext,
+) {
+    let (pane, client, cx) = open(cx);
+    show(&pane, "s1", cx);
+    // Enough rows to overflow the test viewport so scrolling to row 0 stays scrolled up.
+    client.queue_answer(Ok(page(users(30..=60), true, None)));
+    jump(&client, 60, cx);
+    // First older page has only 2 rows (< LOAD_OLDER_WITHIN), so paging must continue automatically
+    // into the second older page (12 rows) and anchor on the first surviving row instead of index 0.
+    client.queue_answer(Ok(page(users(28..=29), true, None)));
+    client.queue_answer(Ok(page(users(16..=27), false, None)));
+    pane.update(cx, |pane, cx| {
+        pane.timeline
+            .update(cx, |timeline, cx| timeline.scroll_to_row(0, cx));
+    });
+    cx.run_until_parked();
+    let loaded = keys(&pane, cx);
+    assert_eq!(loaded.first().map(String::as_str), Some("seq:16"));
+    assert_eq!(loaded.last().map(String::as_str), Some("seq:60"));
+    assert_eq!(loaded.len(), 45);
+    assert_eq!(
+        top(&pane, cx),
+        14,
+        "reader stays anchored on seq:30 after prepending 2 + 12 older rows"
+    );
+}
+
+// Kind 2 regression (Codex P1): an empty older page with hasBefore=true must never spin on_page in a loop.
+#[gpui::test]
+fn empty_older_page_with_has_before_stops_paging_instead_of_looping(cx: &mut TestAppContext) {
+    let (pane, client, cx) = open(cx);
+    show(&pane, "s1", cx);
+    client.queue_answer(Ok(page(users(30..=60), true, None)));
+    jump(&client, 60, cx);
+    client.queue_answer(Ok(page(vec![], true, None)));
+    client.queue_answer(Ok(page(vec![], true, None)));
+    pane.update(cx, |pane, cx| {
+        pane.timeline
+            .update(cx, |timeline, cx| timeline.scroll_to_row(0, cx));
+    });
+    cx.run_until_parked();
+    let pages: Vec<_> = client
+        .calls()
+        .into_iter()
+        .filter(|(call, _)| call == "rows/page")
+        .collect();
+    assert_eq!(
+        pages.len(),
+        2,
+        "initial page + one empty older page, no spin loop"
     );
 }
 

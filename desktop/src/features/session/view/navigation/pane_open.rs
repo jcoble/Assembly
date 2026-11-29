@@ -82,6 +82,13 @@ pub(super) struct PendingOpen {
     pub target: Option<OpenTarget>,
     pub stage: Option<OpenStage>,
     pub rows: Option<Subscription>,
+    /// Live `historyDownload` subscription while preparing a remote session (transferred on commit).
+    pub history_download: Option<Subscription>,
+    /// Latest download progress while waiting for the 20% readiness threshold (or finishing post-20%).
+    pub history_progress:
+        Option<crate::features::session::client::session_client::HistoryDownloadUpdate>,
+    /// True while holding row subscription until the initial remote history download reaches 20%.
+    pub waiting_for_history_ready: bool,
     pub read: Option<Task<()>>,
     pub page: Option<Task<()>>,
     pub connections: Vec<Subscription>,
@@ -231,8 +238,10 @@ impl SessionPane {
         cx: &App,
     ) -> bool {
         let same_disposition = matches!(
-            (&request.target, self.read_only),
-            (SessionOpenTarget::Engine, false) | (SessionOpenTarget::Historical, true)
+            (&request.target, self.read_only, self.offline_cached),
+            (SessionOpenTarget::Engine, false, false)
+                | (SessionOpenTarget::Historical, true, false)
+                | (SessionOpenTarget::Cached { .. }, true, true)
         );
         same_disposition
             && self._rows.is_some()
@@ -319,6 +328,9 @@ impl SessionPane {
             target: None,
             stage: None,
             rows: None,
+            history_download: None,
+            history_progress: None,
+            waiting_for_history_ready: false,
             read: None,
             page: None,
             connections,

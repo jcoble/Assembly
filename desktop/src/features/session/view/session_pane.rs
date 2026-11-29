@@ -23,7 +23,9 @@ use crate::core::ui::ask::ask_questionnaire::AskQuestionnaire;
 use crate::core::ui::expand_row::ExpandRow;
 #[cfg(test)]
 use crate::features::session::client::session_client::RowsSink;
-use crate::features::session::client::session_client::{RowUpdate, SessionClient};
+use crate::features::session::client::session_client::{
+    HistoryDownloadUpdate, RowUpdate, SessionClient,
+};
 use crate::features::session::composer::composer_view::{Composer, ComposerEvent};
 use crate::features::session::composer::shape::pending_answer;
 use crate::features::session::model::change::Change;
@@ -53,6 +55,15 @@ pub struct SessionPane {
     )>,
     reopen_queued: Option<u64>,
     read_only: bool,
+    /// True while viewing a locally cached remote session whose owning machine is offline; automatically upgrades to
+    /// the live writable session once that machine becomes reachable.
+    offline_cached: bool,
+    /// Live background remote-history download progress for the committed session (cleared when `"complete"`).
+    history_download: Option<HistoryDownloadUpdate>,
+    /// Subscription to `historyDownload` updates for the committed remote session.
+    _history_download: Option<Subscription>,
+    /// In-flight `machines/connect` triggered from the offline cached read-only banner.
+    _connect_task: Option<Task<()>>,
     active_provider: Option<String>,
     _source_connections: Vec<Subscription>,
     active_source_cut: Option<opening::ConnectionCut>,
@@ -422,6 +433,8 @@ impl SessionPane {
 mod actions;
 #[path = "pane_construct.rs"]
 mod construct;
+#[path = "navigation/pane_download.rs"]
+mod download;
 #[path = "pane_expand.rs"]
 mod expand;
 #[path = "../context/pane_live.rs"]
@@ -450,8 +463,10 @@ fn fade_in(key: String, row: AnyElement, window: &mut Window, cx: &mut App) -> A
     div().opacity(shown.progress).child(row).into_any_element()
 }
 
-/// Rows a page holds, as the web view asks for.
-const PAGE_ROWS: usize = 100;
+/// Maximum candidate items a byte-budget page may carry; exact size is bounded by `PAGE_BYTES`.
+const PAGE_ROWS: usize = 500;
+/// UTF-8 wire byte budget per conversation page (512 KB), matching old app byte-budget paging.
+const PAGE_BYTES: usize = 512 * 1024;
 
 #[cfg(test)]
 #[path = "tests/session_pane_action_tests.rs"]

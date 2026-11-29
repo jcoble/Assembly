@@ -101,6 +101,17 @@ impl Machines {
         })
     }
 
+    /// Whether the remote machine `name` is explicitly known to be reachable right now.
+    /// Unlike `!offline(...)`, this stays false while the machine has not been probed yet or is absent from the list.
+    pub fn reachable(name: &str, cx: &App) -> bool {
+        Machines::try_global(cx).is_some_and(|machines| {
+            machines
+                .read(cx)
+                .machines()
+                .any(|held| held.name.as_deref() == Some(name) && held.reachable)
+        })
+    }
+
     /// Whether the loaded list has no machine `name`. This machine (`None`) and a list not loaded yet aren't missing.
     pub fn missing(name: Option<&str>, cx: &App) -> bool {
         let Some(name) = name else {
