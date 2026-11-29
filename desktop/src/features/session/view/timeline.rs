@@ -30,8 +30,8 @@ pub struct Timeline {
     /// The entries on the list, each with its key.
     entries: Rc<Vec<(String, Entry)>>,
     follow: Follow,
-    /// The top row on screen when the scroller last changed.
-    top: usize,
+    /// The top row and in-row pixel offset when the scroller last changed; reset on session switch.
+    last_offset: Option<ListOffset>,
     _scrolled: Subscription,
     _appearance: Option<Subscription>,
     /// How many times the entries were worked out again, for tests.
@@ -48,16 +48,15 @@ pub enum TimelineEvent {
 impl Timeline {
     pub fn new(render_row: RenderRow, cx: &mut Context<Self>) -> Self {
         let scroller = cx.new(|cx| MessageScrollerState::new(0, cx));
-        // Only the reader moving the top row counts: while the list follows its end, rows added there don't load
-        // older ones.
+        // Only the reader moving the scroll position counts: while the list follows its end, rows added there don't
+        // load older ones. Comparing the full `ListOffset` (both `item_ix` and `offset_in_item`) ensures scrolling
+        // upward inside a tall top item still emits `NearTop` instead of stalling at `item_ix == 0`.
         let scrolled = cx.observe(&scroller, |timeline: &mut Timeline, scroller, cx| {
-            let (top, following) = (
-                scroller.read(cx).logical_scroll_top().item_ix,
-                scroller.read(cx).is_following_tail(),
-            );
-            if top != timeline.top {
-                timeline.top = top;
-                if top < LOAD_OLDER_WITHIN && !following {
+            let offset = scroller.read(cx).logical_scroll_top();
+            let following = scroller.read(cx).is_following_tail();
+            if timeline.last_offset != Some(offset) {
+                timeline.last_offset = Some(offset);
+                if offset.item_ix < LOAD_OLDER_WITHIN && !following {
                     cx.emit(TimelineEvent::NearTop);
                 }
             }
@@ -86,7 +85,7 @@ impl Timeline {
             session: None,
             entries: Rc::default(),
             follow: Follow::default(),
-            top: 0,
+            last_offset: None,
             _scrolled: scrolled,
             _appearance: appearance,
             #[cfg(test)]
@@ -105,6 +104,7 @@ impl Timeline {
     ) {
         self.session = session;
         self.follow = Follow::default();
+        self.last_offset = None;
         let count = entries.len();
         self.entries = Rc::new(entries);
         self.scroller
@@ -139,10 +139,21 @@ impl Timeline {
         }
         let removed = start..old.len() - end;
         let added = entries.len() - start - end;
+        let replacing_loading_top = start == 0
+            && !removed.is_empty()
+            && added > 0
+            && end > 0
+            && old.first().is_some_and(|(key, _)| key == "line:loading");
         let remeasure = changed.and_then(|key| entries.iter().position(|(entry, _)| entry == key));
         self.entries = Rc::new(entries);
         self.scroller.update(cx, |scroller, cx| {
-            if !removed.is_empty() || added > 0 {
+            if replacing_loading_top {
+                // Remove the transient "Loading older messages…" prefix first so the anchor lands
+                // on the first surviving item, then prepend strictly above it so the reader stays
+                // in place instead of snapping to index 0.
+                scroller.splice(removed, 0, cx);
+                scroller.prepend(added, cx);
+            } else if !removed.is_empty() || added > 0 {
                 scroller.splice(removed, added, cx);
             }
             if let Some(at) = remeasure {
@@ -150,6 +161,12 @@ impl Timeline {
             }
         });
         cx.notify();
+    }
+
+    /// True when the reader has scrolled away from the tail and is still within `LOAD_OLDER_WITHIN` rows of the top.
+    pub fn is_near_top(&self, cx: &App) -> bool {
+        let scroller = self.scroller.read(cx);
+        !scroller.is_following_tail() && scroller.logical_scroll_top().item_ix < LOAD_OLDER_WITHIN
     }
 
     pub(super) fn workspace_place(&self, cx: &App) -> super::session_pane::chat_codec::ChatPlace {

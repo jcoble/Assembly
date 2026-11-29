@@ -30,6 +30,19 @@ public static class MirrorApply
         return Read(s, machine);
     }
 
+    /// <summary>Retires any mirrored Engine state for a removed remote machine so stale rows leave the rail.</summary>
+    public static void RetireByName(IWriteScope s, string name, long nowMs)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return;
+        if (s.QueryFirst("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='engine_mirror'", r => r.Long(0)) == 0)
+            return;
+        s.Execute("""
+            DELETE FROM engine_mirror_row WHERE machine IN (SELECT machine FROM engine_mirror WHERE name=$name);
+            DELETE FROM engine_event WHERE machine IN (SELECT machine FROM engine_mirror WHERE name=$name);
+            UPDATE engine_mirror SET state='retired', updated_ms=$now WHERE name=$name;
+            """, new("$name", name), new("$now", nowMs));
+    }
+
     public static MirrorCursor BeginSnapshot(IWriteScope s, string machine, long nowMs)
     {
         var cursor = Read(s, machine);

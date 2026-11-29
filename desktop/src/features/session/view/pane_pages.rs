@@ -92,5 +92,15 @@ impl SessionPane {
             }
         }
         self.refresh(Change::Nothing, cx);
+        // If the reader is still near the top after an older page prepends (e.g. a few tall rows filled
+        // the 512 KB byte budget, or they reached row 0 while loading), keep paging instead of stalling.
+        if !first
+            && self.view.has_before
+            && !self.loading
+            && self.failed_before != self.view.oldest
+            && self.timeline.read(cx).is_near_top(cx)
+        {
+            self.load_older(cx);
+        }
     }
 }

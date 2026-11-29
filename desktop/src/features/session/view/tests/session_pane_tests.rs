@@ -467,6 +467,39 @@ fn the_composers_ring_shows_the_newest_context_report(cx: &mut TestAppContext) {
     );
 }
 
+// Kind 2 regression: scrolling to row 0 while a byte-budget page prepends only a few rows must
+// keep paging automatically rather than stalling at item_ix == 0 until the reader scrolls down first,
+// and prepending a larger page while anchored on the loading row must keep the reader on the first
+// surviving item rather than snapping back to index 0.
+#[gpui::test]
+fn staying_near_top_after_an_older_page_keeps_paging_without_scrolling_down(
+    cx: &mut TestAppContext,
+) {
+    let (pane, client, cx) = open(cx);
+    show(&pane, "s1", cx);
+    // Enough rows to overflow the test viewport so scrolling to row 0 stays scrolled up.
+    client.queue_answer(Ok(page(users(30..=60), true, None)));
+    jump(&client, 60, cx);
+    // First older page has only 2 rows (< LOAD_OLDER_WITHIN), so paging must continue automatically
+    // into the second older page (12 rows) and anchor on the first surviving row instead of index 0.
+    client.queue_answer(Ok(page(users(28..=29), true, None)));
+    client.queue_answer(Ok(page(users(16..=27), false, None)));
+    pane.update(cx, |pane, cx| {
+        pane.timeline
+            .update(cx, |timeline, cx| timeline.scroll_to_row(0, cx));
+    });
+    cx.run_until_parked();
+    let loaded = keys(&pane, cx);
+    assert_eq!(loaded.first().map(String::as_str), Some("seq:16"));
+    assert_eq!(loaded.last().map(String::as_str), Some("seq:60"));
+    assert_eq!(loaded.len(), 45);
+    assert_eq!(
+        top(&pane, cx),
+        14,
+        "reader stays anchored on seq:30 after prepending 2 + 12 older rows"
+    );
+}
+
 #[path = "session_pane_reading_tests.rs"]
 mod reading_tests;
 #[path = "session_pane_recovery_tests.rs"]

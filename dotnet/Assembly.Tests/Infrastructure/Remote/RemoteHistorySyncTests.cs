@@ -6,6 +6,7 @@ using Assembly.Application.Features.Chat.Rows.History;
 using Assembly.Application.Features.Chat.Sessions;
 using Assembly.Domain.Events;
 using Assembly.Domain.Rows;
+using Assembly.Engine.Mirror;
 using Assembly.Infrastructure.Chat;
 using Assembly.Infrastructure.Engine.Sessions;
 using Assembly.Infrastructure.Remote;
@@ -215,5 +216,40 @@ public sealed class RemoteHistorySyncTests
         Assert.Equal(expectedFacts.HighSeq!.Value, stateFrame.GetProperty("seq").GetInt64());
         Assert.Equal(JsonValueKind.Array, stateFrame.GetProperty("items").ValueKind);
         await watchCts.CancelAsync();
+    }
+
+    // Kind 2 regression: removing a saved remote machine must retire its engine_mirror entry and
+    // drop mirrored rail rows so removed machines never leave stale NEEDS YOU / rail items behind.
+    [Fact]
+    public void RetireByName_retires_mirror_and_removes_mirrored_rows_for_removed_machine()
+    {
+        using var f = new EngineFixture();
+        using var rowDoc = JsonDocument.Parse(
+            """{"entityKind":"session","id":"s-ghost","machine":"remote-owner","version":1,"title":"Ghost"}""");
+        var remoteRow = rowDoc.RootElement.Clone();
+        f.Db.Writer.Write("test.mirror-seed", s =>
+        {
+            MirrorApply.Open(s, "remote-owner", "Workbox-test", 1000);
+            MirrorApply.BeginSnapshot(s, "remote-owner", 1000);
+            MirrorApply.SnapshotPage(s, "remote-owner", [remoteRow]);
+            MirrorApply.EndSnapshot(s, "remote-owner", 1, null, 1000);
+            return 0;
+        });
+
+        var before = f.Db.Writer.Write("test.count-before", s =>
+            s.QueryFirst("SELECT COUNT(*) FROM engine_mirror_row WHERE machine='remote-owner'", r => r.Long(0)));
+        Assert.Equal(1, before);
+
+        f.Db.Writer.Write("test.mirror-retire", s =>
+        {
+            MirrorApply.RetireByName(s, "Workbox-test", 2000);
+            return 0;
+        });
+
+        var (after, state) = f.Db.Writer.Write("test.state-after", s => (
+            s.QueryFirst("SELECT COUNT(*) FROM engine_mirror_row WHERE machine='remote-owner'", r => r.Long(0)),
+            s.QueryFirst("SELECT state FROM engine_mirror WHERE machine='remote-owner'", r => r.Text(0))));
+        Assert.Equal(0, after);
+        Assert.Equal("retired", state);
     }
 }

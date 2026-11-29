@@ -251,7 +251,18 @@ internal sealed partial class RemoteConnections : IAsyncDisposable
                     await CleanupAsync(name);
                     var capturedProfile = _store.CaptureProfile(name, stop.Token);
                     var profile = capturedProfile?.Profile;
-                    if (profile is null) { _status.Remove(name); return; }
+                    if (profile is null)
+                    {
+                        _writer.Write("machines.retire_mirror", scope =>
+                        {
+                            Assembly.Engine.Mirror.MirrorApply.RetireByName(scope, name, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                            return 0;
+                        });
+                        _topics.Publish(SessionsFeature.RailTopic, "mirror:" + name,
+                            JsonSerializer.Serialize(new SessionsFeature.RailChange("mirror:" + name), SessionsJson.Default.RailChange));
+                        _status.Remove(name);
+                        return;
+                    }
                     _status.Profile(profile);
                     var scoped = _status.Scope(name);
                     if (!connect) { scoped.Unreachable(name, "disconnected"); return; }
