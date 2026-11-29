@@ -12,6 +12,8 @@
     Terminal,
     X
   } from '@lucide/svelte';
+  import { ProjectActionsPage } from '@/pages/project-actions';
+  import { TerminalPage } from '@/pages/terminal';
   import {
     RIGHT_CORE_TABS,
     RIGHT_OVERFLOW_TABS,
@@ -128,9 +130,15 @@
   </div>
 
   <div class="right-body">
-    <div class="empty-hint">
-      <strong>{workbenchNavigationStore.activeRightTab}</strong> — Wave 1 lane mounts here (1:1 port of old app).
-    </div>
+    {#if workbenchNavigationStore.activeRightTab === 'terminal'}
+      <TerminalPage />
+    {:else if workbenchNavigationStore.activeRightTab === 'project-actions'}
+      <ProjectActionsPage />
+    {:else}
+      <div class="empty-hint">
+        <strong>{workbenchNavigationStore.activeRightTab}</strong> — Wave 1 lane mounts here (1:1 port of old app).
+      </div>
+    {/if}
   </div>
 </aside>
 
@@ -236,11 +244,14 @@
 
   .right-body {
     flex: 1;
-    padding: 12px;
-    overflow-y: auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
   }
 
   .empty-hint {
+    padding: 12px;
     color: var(--color-text-3);
     font-size: 12px;
     text-transform: capitalize;

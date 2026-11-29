@@ -1,5 +1,25 @@
+import { bytesToBase64 } from '../bulk-transfer/bulkTransfer.ts';
 import { socketClient } from '../socket/socketClient';
 import type { TopicEvent } from '../socket/socketFrames';
+
+export const TERMINAL_READ_LIMIT = 1024 * 1024;
+export const TERMINAL_REPLAY_MAX_BYTES = 4 * 1024 * 1024;
+
+const utf8Encoder = new TextEncoder();
+
+export function encodeTerminalInput(text: string): string {
+  return bytesToBase64(utf8Encoder.encode(text));
+}
+
+export function decodeTerminalBytes(base64: string | null | undefined): Uint8Array {
+  if (!base64) return new Uint8Array(0);
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
 
 export interface TerminalInfoDto {
   id: string;
