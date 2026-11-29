@@ -11,7 +11,10 @@
   import { GitHistoryPage } from '@/pages/git-history';
   import { ProjectsPage } from '@/pages/projects';
   import { PullRequestsPage } from '@/pages/pull-requests';
+  import { ResourceManagerPage, type ResourceManagerTab } from '@/pages/resource-manager';
   import { SettingsPage } from '@/pages/settings';
+  import { UsagePage } from '@/pages/usage';
+  import { WebBrowserPage } from '@/pages/web-browser';
   import { WorkflowsPage } from '@/pages/workflows';
   import { engineStreamStore, socketConnectionStore } from '@/shared/api';
   import { getNativeChatSlotBridge } from '@/shared/native-host';
@@ -25,6 +28,8 @@
   const nativeBridge = getNativeChatSlotBridge();
   let chatSlotEl = $state<HTMLDivElement | null>(null);
   let centerAreaEl = $state<HTMLElement | null>(null);
+  let resourceOverlayTab = $state<ResourceManagerTab | null>(null);
+  let usageOverlayOpen = $state(false);
 
   let dragStartRailWidth = 0;
   let dragStartRightWidth = 0;
@@ -160,6 +165,8 @@
                 target={secondary.payload?.target ?? null}
                 prNumber={secondary.payload?.number ?? null}
               />
+            {:else if secondary.kind === 'web-browser'}
+              <WebBrowserPage initialUrl={secondary.payload?.url ?? ''} />
             {:else}
               <div class="secondary-placeholder">
                 <h3>{secondary.title}</h3>
@@ -187,7 +194,27 @@
     {/if}
   </div>
 
-  <WorkbenchStatusStrip />
+  <WorkbenchStatusStrip
+    onOpenResourceWorkspace={(tab) => {
+      usageOverlayOpen = false;
+      resourceOverlayTab = tab;
+    }}
+    onOpenUsageWorkspace={() => {
+      resourceOverlayTab = null;
+      usageOverlayOpen = true;
+    }}
+  />
+
+  {#if resourceOverlayTab !== null}
+    <ResourceManagerPage
+      initialTab={resourceOverlayTab}
+      onClose={() => (resourceOverlayTab = null)}
+    />
+  {/if}
+
+  {#if usageOverlayOpen}
+    <UsagePage onClose={() => (usageOverlayOpen = false)} />
+  {/if}
 </div>
 
 <style>

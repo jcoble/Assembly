@@ -1,13 +1,30 @@
 <script lang="ts">
   /**
-   * Bottom utility bar matching the old SvelteKit app's `UtilityStrip.svelte` 1:1:
+   * Bottom utility bar matching `mac-command-bar`'s `UtilityStrip.svelte` 1:1:
    * Settings gear · Resources CPU & live stats · Machine location dot · Usage button.
+   * Exclusively hosts ResourcePopover, UsagePopover, and AssistanceHost.
    */
-  import { Cpu, Settings, X } from '@lucide/svelte';
-  import { engineStreamStore, socketConnectionStore } from '@/shared/api';
-    import { machineDirectoryStore } from '@/entities/machine';
+  import { Cpu, Settings } from '@lucide/svelte';
+  import { machineDirectoryStore } from '@/entities/machine';
   import { sessionDirectoryStore, sessionSelectionStore } from '@/entities/session';
+  import { AssistanceHost } from '@/pages/assistance';
+  import {
+    formatResourceBytes,
+    formatResourceCpu,
+    ResourcePopover,
+    resourceSampleState,
+    type ResourceManagerTab
+  } from '@/pages/resource-manager';
+  import { UsagePopover } from '@/pages/usage';
+  import { engineStreamStore, socketConnectionStore } from '@/shared/api';
   import { workbenchNavigationStore } from '@/shared/routing';
+
+  interface Props {
+    onOpenResourceWorkspace?: (tab: ResourceManagerTab) => void;
+    onOpenUsageWorkspace?: () => void;
+  }
+
+  let { onOpenResourceWorkspace, onOpenUsageWorkspace }: Props = $props();
 
   const activeLocation = $derived.by(() => {
     const selected = sessionSelectionStore.selected;
@@ -20,6 +37,19 @@
 
   const isConnected = $derived(socketConnectionStore.status === 'connected');
   const isRemote = $derived(Boolean(sessionSelectionStore.selected?.machine));
+  const sampleTotals = $derived(
+    resourceSampleState.totals ?? resourceSampleState.snapshot?.native.totals ?? null
+  );
+
+  function openResourceWorkspace(tab: ResourceManagerTab): void {
+    workbenchNavigationStore.closeUtility();
+    onOpenResourceWorkspace?.(tab);
+  }
+
+  function openUsageWorkspace(): void {
+    workbenchNavigationStore.closeUtility();
+    onOpenUsageWorkspace?.();
+  }
 </script>
 
 <svelte:window
@@ -38,6 +68,7 @@
     class:open={workbenchNavigationStore.fullFrameScreen === 'settings'}
     aria-label="Settings"
     title="Settings"
+    data-testid="settings-gear"
     onclick={() =>
       workbenchNavigationStore.openFullFrame(
         workbenchNavigationStore.fullFrameScreen === 'settings' ? null : 'settings'
@@ -51,25 +82,40 @@
     class="utility resources"
     class:open={workbenchNavigationStore.openUtility === 'resource-manager'}
     aria-expanded={workbenchNavigationStore.openUtility === 'resource-manager'}
+    data-testid="utility-resources"
     onclick={() => workbenchNavigationStore.toggleUtility('resource-manager')}
   >
     <Cpu size={13} strokeWidth={1.6} aria-hidden="true" />
     <span class="values">
-      <span class="value">
-        Backend <b>{isConnected ? `:${socketConnectionStore.snapshot.port}` : socketConnectionStore.status}</b>
-      </span>
-      <span class="sep" aria-hidden="true">·</span>
-      <span class="value">Sessions <b>{sessionDirectoryStore.list.length}</b></span>
-      <span class="sep" aria-hidden="true">·</span>
-      <span class="value">Machines <b>{machineDirectoryStore.list.length}</b></span>
-      {#if engineStreamStore.needCount > 0}
+      {#if sampleTotals}
+        <span class="value">CPU <b>{formatResourceCpu(sampleTotals.cpuPercent)}</b></span>
         <span class="sep" aria-hidden="true">·</span>
-        <span class="value">Needs <b>{engineStreamStore.needCount}</b></span>
+        <span class="value">
+          Memory <b>{formatResourceBytes(sampleTotals.physicalFootprintBytes)}</b>
+        </span>
+        <span class="sep" aria-hidden="true">·</span>
+        <span class="value">RSS <b>{formatResourceBytes(sampleTotals.rssBytes)}</b></span>
+      {:else}
+        <span class="value">
+          Backend <b>{isConnected ? `:${socketConnectionStore.snapshot.port}` : socketConnectionStore.status}</b>
+        </span>
+        <span class="sep" aria-hidden="true">·</span>
+        <span class="value">Sessions <b>{sessionDirectoryStore.list.length}</b></span>
+        <span class="sep" aria-hidden="true">·</span>
+        <span class="value">Machines <b>{machineDirectoryStore.list.length}</b></span>
+        {#if engineStreamStore.needCount > 0}
+          <span class="sep" aria-hidden="true">·</span>
+          <span class="value">Needs <b>{engineStreamStore.needCount}</b></span>
+        {/if}
       {/if}
     </span>
   </button>
 
-  <span class="location" title={isRemote ? 'Remote session machine' : 'Running on this Mac'}>
+  <span
+    class="location"
+    data-testid="utility-location"
+    title={isRemote ? 'Remote session machine' : 'Running on this machine'}
+  >
     <span class="location-dot" class:ok={isConnected} aria-hidden="true"></span>
     <span>{activeLocation}</span>
   </span>
@@ -79,6 +125,8 @@
     class="utility usage"
     class:open={workbenchNavigationStore.openUtility === 'usage'}
     aria-expanded={workbenchNavigationStore.openUtility === 'usage'}
+    aria-label="Usage and limits"
+    data-testid="utility-usage"
     onclick={() => workbenchNavigationStore.toggleUtility('usage')}
   >
     <span class="label">Usage</span>
@@ -97,51 +145,19 @@
   {/if}
 
   {#if workbenchNavigationStore.openUtility === 'resource-manager'}
-    <div class="utility-popover popover-left glass-popover" role="dialog" data-occludes-chat>
-      <div class="popover-head">
-        <span>Resource Manager</span>
-        <button type="button" class="close-btn" onclick={() => workbenchNavigationStore.closeUtility()}>
-          <X size={13} />
-        </button>
-      </div>
-      <div class="popover-body">
-        <div class="stat-row">
-          <span>Socket status</span>
-          <strong>{socketConnectionStore.status}</strong>
-        </div>
-        <div class="stat-row">
-          <span>Backend port</span>
-          <strong>{socketConnectionStore.snapshot.port ?? '—'}</strong>
-        </div>
-        <div class="stat-row">
-          <span>Loaded sessions</span>
-          <strong>{sessionDirectoryStore.list.length}</strong>
-        </div>
-        <div class="stat-row">
-          <span>Connected machines</span>
-          <strong>{machineDirectoryStore.list.length}</strong>
-        </div>
-        <p class="popover-note">
-          Live CPU / physical memory / RSS telemetry wires in Wave 1 Resources & Settings lane.
-        </p>
-      </div>
-    </div>
+    <ResourcePopover
+      onClose={() => workbenchNavigationStore.closeUtility()}
+      onOpenWorkspace={openResourceWorkspace}
+    />
   {:else if workbenchNavigationStore.openUtility === 'usage'}
-    <div class="utility-popover popover-right glass-popover" role="dialog" data-occludes-chat>
-      <div class="popover-head">
-        <span>Usage &amp; Limits</span>
-        <button type="button" class="close-btn" onclick={() => workbenchNavigationStore.closeUtility()}>
-          <X size={13} />
-        </button>
-      </div>
-      <div class="popover-body">
-        <p class="popover-note">
-          Provider usage &amp; subscription limits card wires in Wave 1 Settings &amp; Usage lane.
-        </p>
-      </div>
-    </div>
+    <UsagePopover
+      onClose={() => workbenchNavigationStore.closeUtility()}
+      onOpenWorkspace={openUsageWorkspace}
+    />
   {/if}
 </footer>
+
+<AssistanceHost />
 
 <style>
   .utility-strip {
@@ -242,75 +258,5 @@
 
   .location-dot.ok {
     background: var(--color-accent);
-  }
-
-  .utility-popover {
-    position: absolute;
-    bottom: calc(100% + 6px);
-    width: 280px;
-    border-radius: var(--radius-md);
-    padding: 10px 12px;
-    z-index: 90;
-    color: var(--color-text);
-  }
-
-  .popover-left {
-    left: 34px;
-  }
-
-  .popover-right {
-    right: 10px;
-  }
-
-  .popover-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    font-size: 12px;
-    font-weight: 600;
-    margin-bottom: 8px;
-  }
-
-  .close-btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 20px;
-    height: 20px;
-    border: none;
-    border-radius: 5px;
-    background: transparent;
-    color: var(--color-text-2);
-    cursor: pointer;
-  }
-
-  .close-btn:hover {
-    background: var(--color-hover);
-    color: var(--color-text);
-  }
-
-  .popover-body {
-    display: flex;
-    flex-direction: column;
-    gap: 5px;
-  }
-
-  .stat-row {
-    display: flex;
-    justify-content: space-between;
-    font-size: 11.5px;
-    color: var(--color-text-2);
-  }
-
-  .stat-row strong {
-    color: var(--color-text);
-    font-weight: 500;
-  }
-
-  .popover-note {
-    margin: 6px 0 0;
-    font-size: 11px;
-    color: var(--color-text-3);
-    line-height: 1.4;
   }
 </style>
