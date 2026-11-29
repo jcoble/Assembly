@@ -204,6 +204,8 @@ public sealed class PullRequestStateFilterTests
                 PullRequestCallsJson.Default.ListArgs));
         Assert.Equal("bad_args", invalid.GetProperty("code").GetString());
 
+        // Per TSK-1743, Desktop executes all GitHub API requests using the user's local OAuth token while remote
+        // machines only resolve the verified origin/repo slug and make zero GitHub API calls.
         Assert.Equal(0, remoteCalls);
     }
 
