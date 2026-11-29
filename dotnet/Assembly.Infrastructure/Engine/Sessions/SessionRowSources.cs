@@ -182,7 +182,7 @@ internal sealed class SessionRowSources(IAppDatabase db, SessionStore sessions, 
         public override async IAsyncEnumerable<JsonElement> WatchAsync(long? after, [EnumeratorCancellation] CancellationToken ct)
         {
             var seq = cache.LastSeq(source.Machine, session, ct);
-            using var state = JsonDocument.Parse($"{{\"t\":\"state\",\"seq\":{seq}}}");
+            using var state = JsonDocument.Parse($"{{\"t\":\"state\",\"sub\":0,\"seq\":{seq},\"items\":[]}}");
             yield return state.RootElement.Clone();
             try { await Task.Delay(Timeout.InfiniteTimeSpan, ct); }
             catch (OperationCanceledException) { }

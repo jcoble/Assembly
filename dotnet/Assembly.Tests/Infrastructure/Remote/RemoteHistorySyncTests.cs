@@ -200,5 +200,20 @@ public sealed class RemoteHistorySyncTests
         Assert.NotEmpty(offlinePage.Rows);
         Assert.Contains(offlinePage.Rows, row => row.Kind == RowKind.Message && row.Payload.GetRawText().Contains("Answer 5"));
         Assert.Contains(events, progress => progress.Phase == "complete" && progress.Ready);
+
+        // Regression test (Kind 2): CachedRemoteBinding.WatchAsync must emit a complete state frame
+        // with "sub", "seq", and "items" so SourceBoundRows rewrites "sub" and GPUI accepts the Jump.
+        var macMachines = new MachineSet(new FakeMachine(null, hosts.Mac.Sessions));
+        var sources = new SessionRowSources(hosts.Mac.Fixture.Db, hosts.Mac.Sessions, macMachines, hosts.Connections, sync);
+        using var binding = await sources.CaptureAsync(new ExpectedSource(live.Machine, 0, coverage.RouteMachine), "s-hist", default);
+        using var watchCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await using var enumerator = binding.WatchAsync(null, watchCts.Token).GetAsyncEnumerator(watchCts.Token);
+        Assert.True(await enumerator.MoveNextAsync());
+        var stateFrame = enumerator.Current;
+        Assert.Equal("state", stateFrame.GetProperty("t").GetString());
+        Assert.True(stateFrame.TryGetProperty("sub", out _), "Cached state frame must include 'sub' for SourceBoundRows rewriting.");
+        Assert.Equal(expectedFacts.HighSeq!.Value, stateFrame.GetProperty("seq").GetInt64());
+        Assert.Equal(JsonValueKind.Array, stateFrame.GetProperty("items").ValueKind);
+        await watchCts.CancelAsync();
     }
 }
