@@ -202,6 +202,9 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
       - run: bash scripts/lint.sh
         env:
           LINT_BASE: ${{ github.event.pull_request.base.sha }}

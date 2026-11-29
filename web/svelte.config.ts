@@ -9,7 +9,15 @@ const config: Config = {
       pages: 'build',
       assets: 'build',
       fallback: 'index.html'
-    })
+    }),
+    alias: {
+      '@/app': 'src/app/index.ts',
+      '@/app/*': 'src/app/*',
+      '@/pages': 'src/pages',
+      '@/features': 'src/features',
+      '@/entities': 'src/entities',
+      '@/shared': 'src/shared'
+    }
   }
 };
 

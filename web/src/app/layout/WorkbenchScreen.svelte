@@ -1,0 +1,144 @@
+<script lang="ts">
+  import { untrack } from 'svelte';
+  import { workflowRunStore } from '@/entities/workflow-run';
+  import { SessionRail } from '@/features/session-rail';
+  import { engineStreamStore, socketConnectionStore } from '@/shared/api';
+  import { getNativeChatSlotBridge } from '@/shared/native-host';
+  import { workbenchNavigationStore } from '@/shared/routing';
+  import { SplitSash } from '@/shared/ui/split-sash';
+  import { workbenchLayoutStore } from './workbenchLayoutStore.svelte';
+  import WorkbenchRightPanel from './WorkbenchRightPanel.svelte';
+  import WorkbenchStatusStrip from './WorkbenchStatusStrip.svelte';
+  import WorkbenchTopBar from './WorkbenchTopBar.svelte';
+
+  const nativeBridge = getNativeChatSlotBridge();
+  let chatSlotEl = $state<HTMLDivElement | null>(null);
+  let centerAreaEl = $state<HTMLElement | null>(null);
+
+  let dragStartRailWidth = 0;
+  let dragStartRightWidth = 0;
+  let dragStartChatRatio = 0.46;
+
+  const chatVisible = $derived(
+    workbenchNavigationStore.fullFrameScreen === null && !workbenchNavigationStore.secondaryExpanded
+  );
+
+  $effect(() => {
+    const machine = socketConnectionStore.localEngineMachine;
+    if (!machine) return;
+    return untrack(() => {
+      const stopRuns = workflowRunStore.watchMachine(machine);
+      const stopNeeds = engineStreamStore.watchScope({ machine, topic: 'needs_me', key: null });
+      return () => {
+        stopNeeds();
+        stopRuns();
+      };
+    });
+  });
+
+  $effect(() => {
+    if (chatVisible && chatSlotEl) {
+      nativeBridge?.setChatSlotElement(chatSlotEl);
+    } else {
+      nativeBridge?.setChatSlotElement(null);
+    }
+  });
+</script>
+
+<div class="workbench">
+  <WorkbenchTopBar />
+
+  <div class="body-row">
+    {#if workbenchLayoutStore.railOpen}
+      <aside class="rail-card" style:width={`${workbenchLayoutStore.railWidth}px`}>
+        <SessionRail />
+      </aside>
+
+      <SplitSash
+        ariaLabel="Resize sessions sidebar"
+        onDragStart={() => (dragStartRailWidth = workbenchLayoutStore.railWidth)}
+        onDragDelta={(dx) => workbenchLayoutStore.setRailWidth(dragStartRailWidth + dx)}
+      />
+    {/if}
+
+    <main class="center-area" bind:this={centerAreaEl}>
+      {#if workbenchNavigationStore.fullFrameScreen !== null}
+        <section class="overlay-card">
+          <h2>{workbenchNavigationStore.fullFrameScreen}</h2>
+          <p class="muted">Wave 1/2 page mounts here (1:1 port of mac-command-bar).</p>
+          <button
+            type="button"
+            class="return-btn"
+            onclick={() => workbenchNavigationStore.openFullFrame(null)}
+          >
+            Back to Workspace
+          </button>
+        </section>
+      {:else}
+        {#if chatVisible}
+          <div
+            id="native-chat-slot"
+            class="native-chat-slot"
+            class:split={workbenchNavigationStore.hasSecondaryPane}
+            style:flex={workbenchNavigationStore.hasSecondaryPane
+              ? `0 0 ${(workbenchLayoutStore.chatSplitRatio * 100).toFixed(2)}%`
+              : '1 1 0%'}
+            bind:this={chatSlotEl}
+          ></div>
+        {/if}
+
+        {#if chatVisible && workbenchNavigationStore.hasSecondaryPane && workbenchNavigationStore.activeSecondaryTab}
+          <SplitSash
+            ariaLabel="Resize chat and secondary pane"
+            onDragStart={() => (dragStartChatRatio = workbenchLayoutStore.chatSplitRatio)}
+            onDragDelta={(dx) => {
+              const width = centerAreaEl?.clientWidth ?? 0;
+              if (width > 120) {
+                workbenchLayoutStore.setChatSplitRatio(dragStartChatRatio + dx / width);
+              }
+            }}
+          />
+        {/if}
+
+        {#if workbenchNavigationStore.hasSecondaryPane && workbenchNavigationStore.activeSecondaryTab}
+          <section class="secondary-card">
+            <div class="secondary-placeholder">
+              <h3>{workbenchNavigationStore.activeSecondaryTab.title}</h3>
+              <p class="muted">
+                Side-by-side split pane ({workbenchNavigationStore.activeSecondaryTab.kind}) —
+                Wave 1/2 page mounts here while native GPUIKit Chat stays live on the left.
+              </p>
+            </div>
+          </section>
+        {/if}
+      {/if}
+    </main>
+
+    {#if workbenchNavigationStore.rightPanelOpen}
+      <SplitSash
+        ariaLabel="Resize right panel"
+        onDragStart={() => (dragStartRightWidth = workbenchLayoutStore.rightPanelWidth)}
+        onDragDelta={(dx) => workbenchLayoutStore.setRightPanelWidth(dragStartRightWidth - dx)}
+      />
+
+      <div class="right-column" style:width={`${workbenchLayoutStore.rightPanelWidth}px`}>
+        <WorkbenchRightPanel />
+      </div>
+    {/if}
+  </div>
+
+  <WorkbenchStatusStrip />
+</div>
+
+<style>
+  .workbench { display: flex; flex-direction: column; width: 100%; height: 100%; background: transparent; overflow: hidden; }
+  .body-row { display: flex; flex: 1; min-height: 0; padding: 0 6px; background: transparent; }
+  .rail-card { display: flex; flex-direction: column; background: var(--color-rail); border-radius: var(--radius-md); overflow: hidden; flex-shrink: 0; min-height: 0; }
+  .center-area { display: flex; flex: 1; min-width: 0; min-height: 0; background: transparent; }
+  .native-chat-slot { min-width: 280px; min-height: 0; background: transparent; border-radius: var(--radius-md); pointer-events: none; }
+  .secondary-card, .overlay-card { flex: 1; min-width: 0; min-height: 0; background: var(--color-surface-solid); border-radius: var(--radius-md); overflow: hidden; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 20px; text-align: center; }
+  .secondary-placeholder { max-width: 420px; display: flex; flex-direction: column; gap: 6px; }
+  .right-column { flex-shrink: 0; min-height: 0; height: 100%; }
+  .return-btn { height: 30px; padding: 0 12px; border-radius: var(--radius-sm); border: 1px solid var(--color-field-border); background: var(--color-selected); color: var(--color-text); font-size: 12px; cursor: pointer; }
+  .muted { color: var(--color-text-3); font-size: 11.5px; }
+</style>
