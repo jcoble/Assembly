@@ -12,6 +12,8 @@
     Terminal,
     X
   } from '@lucide/svelte';
+  import { OtherProjectPicker } from '@/features/other-project-picker';
+  import { FileExplorerPage } from '@/pages/file-explorer';
   import { NotionTasksPage } from '@/pages/notion-tasks';
   import { agentMailFilterStore } from '@/features/agent-mail';
   import { AgentsPage } from '@/pages/agents';
@@ -154,8 +156,16 @@
     </div>
   </div>
 
+  {#if workbenchNavigationStore.activeRightTab === 'file-explorer' || workbenchNavigationStore.activeRightTab === 'source-control'}
+    <div class="right-picker-bar">
+      <OtherProjectPicker />
+    </div>
+  {/if}
+
   <div class="right-body">
-    {#if workbenchNavigationStore.activeRightTab === 'source-control'}
+    {#if workbenchNavigationStore.activeRightTab === 'file-explorer'}
+      <FileExplorerPage visible={workbenchNavigationStore.rightPanelOpen} />
+    {:else if workbenchNavigationStore.activeRightTab === 'source-control'}
       <SourceControlPage visible={workbenchNavigationStore.rightPanelOpen} />
     {:else if workbenchNavigationStore.activeRightTab === 'notion-tasks'}
       <NotionTasksPage />
@@ -298,6 +308,11 @@
   .menu-item:hover,
   .menu-item.selected {
     background: var(--color-selected);
+  }
+
+  .right-picker-bar {
+    flex-shrink: 0;
+    padding: 6px 8px 0;
   }
 
   .right-body {

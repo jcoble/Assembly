@@ -20,7 +20,14 @@
   } from '@lucide/svelte';
   import { sessionSelectionStore } from '@/entities/session';
   import { BuildBoardButton } from '@/pages/build-board';
-  import { workbenchNavigationStore, type SecondaryTabKind } from '@/shared/routing';
+  import {
+    disposeCodeEditorTab,
+    isCodeEditorPathDirty,
+    requestCloseCodeEditorTab
+  } from '@/pages/code-editor';
+  import { requestFileExplorerFilterFocus } from '@/pages/file-explorer';
+  import { engineStreamStore } from '@/shared/api';
+  import { workbenchNavigationStore, type SecondaryTab, type SecondaryTabKind } from '@/shared/routing';
   import { workbenchLayoutStore } from './workbenchLayoutStore.svelte';
 
   let addMenuOpen = $state(false);
@@ -51,6 +58,29 @@
   const leftSpacerWidth = $derived(
     workbenchLayoutStore.railOpen ? Math.max(12, workbenchLayoutStore.railWidth - 116) : 12
   );
+
+  function openAddMenuItem(item: { kind: SecondaryTabKind; tabTitle: string }): void {
+    addMenuOpen = false;
+    if (item.kind === 'code-editor') {
+      workbenchNavigationStore.openFullFrame(null);
+      workbenchNavigationStore.selectRightTab('file-explorer');
+      requestFileExplorerFilterFocus();
+      return;
+    }
+    workbenchNavigationStore.openSecondaryTab(item.kind, item.tabTitle);
+  }
+
+  function closeTab(tab: SecondaryTab): void {
+    if (tab.kind === 'code-editor' && tab.payload?.path) {
+      if (isCodeEditorPathDirty(tab.payload.path, tab.payload.target, tab.id)) {
+        workbenchNavigationStore.selectSecondaryTab(tab.id);
+        requestCloseCodeEditorTab(tab.id, tab.payload.path, tab.payload.target);
+        return;
+      }
+      disposeCodeEditorTab(tab.payload.path, tab.payload.target, tab.id);
+    }
+    workbenchNavigationStore.closeSecondaryTab(tab.id);
+  }
 </script>
 
 <svelte:window
@@ -169,12 +199,15 @@
         >
           <Icon size={13} />
           <span>{tab.title}</span>
+          {#if tab.kind === 'code-editor' && isCodeEditorPathDirty(tab.payload?.path, tab.payload?.target, tab.id)}
+            <span class="tab-dirty-dot" title="Unsaved changes" aria-label="Unsaved changes"></span>
+          {/if}
         </button>
         <button
           type="button"
           class="chrome-tab-close"
           title="Close tab"
-          onclick={() => workbenchNavigationStore.closeSecondaryTab(tab.id)}
+          onclick={() => closeTab(tab)}
         >
           <X size={11} />
         </button>
@@ -207,10 +240,7 @@
               <button
                 type="button"
                 class="menu-item"
-                onclick={() => {
-                  addMenuOpen = false;
-                  workbenchNavigationStore.openSecondaryTab(item.kind, item.tabTitle);
-                }}
+                onclick={() => openAddMenuItem(item)}
               >
                 <Icon size={14} />
                 <span>{item.label}</span>
@@ -255,10 +285,7 @@
               <button
                 type="button"
                 class="menu-item"
-                onclick={() => {
-                  addMenuOpen = false;
-                  workbenchNavigationStore.openSecondaryTab(item.kind, item.tabTitle);
-                }}
+                onclick={() => openAddMenuItem(item)}
               >
                 <Icon size={14} />
                 <span>{item.label}</span>
@@ -437,6 +464,14 @@
     font-size: 12px;
     cursor: pointer;
     padding: 0;
+  }
+
+  .tab-dirty-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: var(--color-attention);
+    flex-shrink: 0;
   }
 
   .chrome-tab-close {
