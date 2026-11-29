@@ -1,7 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { workflowRunStore } from '@/entities/workflow-run';
-  import { ProviderUpdateControl } from '@/features/provider-updates';
+  import { ProviderCliUpdateControl, ProviderUpdateControl } from '@/features/provider-updates';
   import { RemoteConnections } from '@/features/remote-connections';
   import { SessionRail } from '@/features/session-rail';
   import { GitChangesPage } from '@/pages/git-changes';
@@ -78,6 +78,7 @@
           <RemoteConnections>
             {#snippet remoteProviders(machineName)}
               <ProviderUpdateControl profileId={machineName} {machineName} />
+              <ProviderCliUpdateControl profileId={machineName} {machineName} />
             {/snippet}
           </RemoteConnections>
         {/snippet}

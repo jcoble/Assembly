@@ -13,8 +13,19 @@ internal sealed record RemoteCliCaptureData(string MachineId, string Installatio
 internal sealed record RemoteCliReadResult(string MachineId, string InstallationId, string ProviderId,
     string AccountContext, string ConfigurationTargetId, string? InstalledVersion, string Manager, string Source, string? Reason);
 
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+internal sealed record RemoteCliUpdateRequest([property: JsonRequired] string MachineId, [property: JsonRequired] string ProviderId,
+    [property: JsonRequired] string AccountContext, [property: JsonRequired] string ConfigurationTargetId, string? TargetVersion = null);
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+internal sealed record RemoteCliUpdateResult(string MachineId, string InstallationId, string ProviderId,
+    string AccountContext, string ConfigurationTargetId, string? PreviousVersion, string? InstalledVersion, bool Updated,
+    string Message, string? Reason);
+
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow)]
 [JsonSerializable(typeof(RemoteCliCaptureData))]
 [JsonSerializable(typeof(RemoteCliReadResult))]
+[JsonSerializable(typeof(RemoteCliUpdateRequest))]
+[JsonSerializable(typeof(RemoteCliUpdateResult))]
 internal sealed partial class RemoteCliJson : JsonSerializerContext;

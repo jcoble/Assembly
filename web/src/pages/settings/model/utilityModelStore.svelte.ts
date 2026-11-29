@@ -42,16 +42,20 @@ class UtilityModelStore {
     }
   }
 
-  async chooseVendor(value: string): Promise<void> {
+  async chooseVendor(value: string, preferredModel?: string): Promise<void> {
     const before = this.helper;
     const vendor = value as HelperVendor;
     const models = this.helper.modelsByVendor[vendor] ?? [];
-    const model = models[0] ?? this.helper.model;
+    const model = preferredModel ?? models[0] ?? this.helper.model;
     this.helper = { ...this.helper, vendor, model };
     this.note = null;
     this.helperKey = '';
     try {
-      await writeHelperSettings({ vendor, model, route: this.helper.route }, this.#scope.signal);
+      const next = await writeHelperSettings(
+        { vendor, model, route: this.helper.route },
+        this.#scope.signal
+      );
+      this.helper = next;
     } catch (error) {
       this.helper = before;
       this.note = presentError(error).summary;
@@ -62,26 +66,29 @@ class UtilityModelStore {
     const before = this.helper;
     this.helper = { ...this.helper, model };
     try {
-      await writeHelperSettings(
+      const next = await writeHelperSettings(
         { vendor: this.helper.vendor, model, route: this.helper.route },
         this.#scope.signal
       );
+      this.helper = next;
     } catch (error) {
       this.helper = before;
       this.note = presentError(error).summary;
     }
   }
 
-  async chooseRoute(value: string): Promise<void> {
+  async chooseRoute(value: string, preferredModel?: string): Promise<void> {
     const before = this.helper;
     const route = value as HelperRoute;
-    this.helper = { ...this.helper, route };
+    const model = preferredModel ?? this.helper.model;
+    this.helper = { ...this.helper, route, model };
     this.note = null;
     try {
-      await writeHelperSettings(
-        { vendor: this.helper.vendor, model: this.helper.model, route },
+      const next = await writeHelperSettings(
+        { vendor: this.helper.vendor, model, route },
         this.#scope.signal
       );
+      this.helper = next;
     } catch (error) {
       this.helper = before;
       this.note = presentError(error).summary;
@@ -95,9 +102,10 @@ class UtilityModelStore {
     }
     const removing = this.helperKey.trim().length === 0;
     try {
-      await setHelperKey(this.helper.vendor, this.helperKey, this.#scope.signal);
+      const result = await setHelperKey(this.helper.vendor, this.helperKey, this.#scope.signal);
       this.helperKey = '';
-      this.note = removing ? 'Key removed.' : 'Key saved to your Keychain.';
+      this.helper = { ...this.helper, hasKey: result.hasKey };
+      this.note = removing ? 'Key removed.' : 'Key saved.';
     } catch (error) {
       this.note = presentError(error).summary;
     }

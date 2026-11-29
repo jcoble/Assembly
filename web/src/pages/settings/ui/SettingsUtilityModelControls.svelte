@@ -39,19 +39,33 @@
     return [...items.entries()].map(([value, label]) => ({ value, label }));
   });
 
-  const helperModelItems = $derived.by(() => {
-    const vendor = utilityModelStore.helper.vendor;
-    if (!vendor) return [] as { value: string; label: string }[];
-    const fromHelper = utilityModelStore.helper.modelsByVendor[vendor] ?? [];
-    if (fromHelper.length > 0) {
-      return fromHelper.map((id) => ({ value: id, label: id }));
-    }
+  function modelsFor(route: string, vendor: string | null): { value: string; label: string }[] {
+    if (!vendor) return [];
     const provider = providerDirectoryStore.list.find((entry) => entry.id === vendor);
-    return (provider?.models ?? []).map((model) => ({
+    const fromProvider = (provider?.models ?? []).map((model) => ({
       value: model.id,
       label: model.name || model.id
     }));
-  });
+    const fromHelper = (utilityModelStore.helper.modelsByVendor[vendor] ?? []).map((id) => ({
+      value: id,
+      label: id
+    }));
+    if (route === 'cli') {
+      return fromProvider.length > 0 ? fromProvider : fromHelper;
+    }
+    return fromHelper.length > 0 ? fromHelper : fromProvider;
+  }
+
+  const helperModelItems = $derived.by(() =>
+    modelsFor(utilityModelStore.helper.route, utilityModelStore.helper.vendor)
+  );
+
+  function pickDefaultModel(route: string, vendor: string | null, current: string): string | undefined {
+    const items = modelsFor(route, vendor);
+    if (items.length === 0) return undefined;
+    if (current && items.some((item) => item.value === current)) return current;
+    return items[0].value;
+  }
 </script>
 
 {#if rowId === 'helper-route'}
@@ -59,7 +73,10 @@
     items={helperRouteItems}
     value={utilityModelStore.helper.route}
     ariaLabel="Utility model connection"
-    onChange={(value) => void utilityModelStore.chooseRoute(value)}
+    onChange={(value) => {
+      const nextModel = pickDefaultModel(value, utilityModelStore.helper.vendor, utilityModelStore.helper.model);
+      void utilityModelStore.chooseRoute(value, nextModel);
+    }}
   />
 {:else if rowId === 'helper-vendor'}
   <SettingsSelect
@@ -67,7 +84,10 @@
     value={utilityModelStore.helper.vendor ?? ''}
     ariaLabel="Utility model service"
     placeholder="Choose a provider…"
-    onChange={(value) => void utilityModelStore.chooseVendor(value)}
+    onChange={(value) => {
+      const nextModel = pickDefaultModel(utilityModelStore.helper.route, value, '');
+      void utilityModelStore.chooseVendor(value, nextModel);
+    }}
   />
 {:else if rowId === 'helper-model'}
   <SettingsSelect
