@@ -431,20 +431,35 @@ public sealed class DesktopBackend : IAsyncDisposable
             var projectPrActions = new ProjectPullRequestActions(projectPrReads, gitOperations, sessionGit, machineForward);
             var fileOwners = new FileOwner(sessionStore, db, projectRoots);
             routedTerminals = new RoutedTerminals(terminals, sessionStore, machines, topics, work);
+            var railEngine = new Assembly.Infrastructure.Engine.Sessions.SessionRailEngineBridge(engine, cutover, db, TimeProvider.System);
+            var remoteRail = new Assembly.Infrastructure.Engine.Sessions.RemoteSessionRail(connections, db);
+            Task StopLocalRunsAsync(IReadOnlyList<string> ids, CancellationToken ct)
+            {
+                foreach (var id in ids) { ct.ThrowIfCancellationRequested(); if (registry.ActiveRun(id) is { } runId) registry.Stop(runId); }
+                return Task.CompletedTask;
+            }
+            var railMutations = new Assembly.Application.Features.Chat.Sessions.Rail.SessionRailMutations(sessionStore, db, TimeProvider.System,
+                projectRoots, projectRoots, railEngine, remoteRail,
+                (session, ct) => connections.RecordFirstUseAsync(db, sessionStore, session, ct),
+                StopLocalRunsAsync, () => launcher.Agents, engine.Machine);
+            var projectCleanup = new Assembly.Infrastructure.Engine.Sessions.ProjectSessionCleanup(railMutations, db, remoteRail);
+            var worktreeStarter = new WorktreeAgentStarter(engine, launcher, projectRoots, TimeProvider.System,
+                () => ReadPreferenceString(preferences, "defaultAgent"),
+                sessionId => sessionStore.Get(sessionId)?.ProjectId);
             app = ApiServer.Build(new ApiServices(hub, sessionStore, machines, attachments, token, mcp, db.Writer, topics,
                 [notion, new Assembly.Infrastructure.Remote.SshHostsFeature(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)), cliUpdates, updates, new InstalledCalls(launcher, TimeProvider.System), new ProviderRuntimeCalls(engine.Machine, agentsFile, machineForward, providerRuntimeSubscriptions), new Assembly.Infrastructure.Engine.Messages.MessagesCalls(engine, db, machineForward), new EngineCalls(engine, TimeProvider.System, answers, machineForward, starts, door, new WorkflowCommandRecovery(db, Path.Combine(home, "workflow-proof"))), new Assembly.Infrastructure.Engine.Workflows.WorkflowCalls(engine, machineForward, project => Assembly.Infrastructure.Engine.Workflows.WorkflowCalls.DefinitionRoot(new ProjectRoots(projectStore), project), projects: projectStore, connections: connections), ownerMachineCalls, new SessionTitleCalls(engine, sessionStore, machineForward), new Assembly.Infrastructure.Engine.Sessions.SessionOpenCalls(db, engine, sessionStore, machines, connections), new ProvidersFeature(challenges, localEngineMachine: engine.Machine, readRemoteChallenge: signInRelay.ReadChallengeAsync, submitRemoteCode: signInRelay.SubmitCodeAsync, acknowledgeRemoteUrl: signInRelay.AcknowledgeUrlAsync), new TerminalFeature(routedTerminals), workflowCalls, new PreferencesFeature(db), clock, new RowsFeature(hub, store, sessionStore, machines, new DiskPathProbe(), owningHome, sessionSources, remoteHistoryStore, remoteHistorySync), new SessionsFeature(sessionStore, machines, sessionSources, projectRoots, engine.Machine, owningHome,
                         (args, call) => connections.CreateSessionAsync(db, projectStore, engine.Machine, args, call),
                         (args, call) => connections.ReadCreatedSessionAsync(db, projectStore, args, call), remoteFolders: localFolders,
-                        recordFirstUse: (session, ct) => connections.RecordFirstUseAsync(db, sessionStore, session, ct)),
+                        recordFirstUse: (session, ct) => connections.RecordFirstUseAsync(db, sessionStore, session, ct), mutations: railMutations),
                     new SendFeature(sessionStore, machines, hub, door), new Assembly.Application.Features.Chat.Sessions.Drafts.DraftsFeature(door), new ConfigFeature(sessionStore, machines, door), machinesFeature,
                     new AttachmentsFeature(sessionStore, machines, Path.Combine(home, "staging", "attachments"), sessionSources),
                     new FilesFeature(sessionStore, fileOwners, work, new FileRemoteRoutes(db, fileOwners, connections, work), sessionSources),
                     new Assembly.Application.Features.Workspaces.WorkspacesFeature(new Assembly.Application.Features.Workspaces.WorkspaceStore(db, TimeProvider.System)),
-                    new WorktreesFeature(sessionStore),
+                    new WorktreesFeature(sessionStore, git, checkoutWrites, gitRoutes, utility, worktreeStarter, TimeProvider.System),
                     gitRoutes, new SourceControlWrites(sessionStore, git, checkoutWrites, TimeProvider.System, gitRoutes, branches),
                     new PullRequestsFeature(sessionStore, prReader, gitRoutes, projectPrReads), new GitProjectOperations(gitOperations, projectFolders, sessionGit, gitRoutes, projectPrActions, projectCoordinator),
                     new FoldersFeature(localFolders), new ProjectsFeature(projectStore,
-                        name => name == "local" ? localFolders : new RemoteProjectFolders(connections, name), db)], board, Engine: engine), port, out _);
+                        name => name == "local" ? localFolders : new RemoteProjectFolders(connections, name), db, projectCleanup, new NativeFolderPicker())], board, Engine: engine), port, out _);
             app.Lifetime.ApplicationStopping.Register(() => { _ = BeginStop(); });
             // A quit installs an update that's ready, never a crash, which only ends stdin, and never with a turn running.
             var windowGone = new System.Runtime.CompilerServices.StrongBox<bool>();
@@ -506,6 +521,13 @@ public sealed class DesktopBackend : IAsyncDisposable
     }
 
     public Task WaitForShutdownAsync() => _app.WaitForShutdownAsync();
+
+    private static string? ReadPreferenceString(PreferenceStore preferences, string key)
+    {
+        if (preferences.Read(key) is not { } raw) return null;
+        try { using var doc = JsonDocument.Parse(raw); return doc.RootElement.ValueKind == JsonValueKind.String ? doc.RootElement.GetString() : null; }
+        catch (JsonException) { return null; }
+    }
 
     /// <summary>
     /// Stops it, as SIGTERM does, once <paramref name="input"/> ends: the window's launcher holds this process's stdin

@@ -1,14 +1,20 @@
 /**
  * Page-scoped .NET WebSocket adapters for Worktrees: live `worktrees/list`, `projects/worktrees`,
- * and `git/status` reads, plus typed `backendGap()` functions for actions `.NET` does not yet expose.
+ * `git/status`, `worktrees/remove`, `worktrees/archive`, `worktrees/inspectHelper`, and
+ * `worktrees/startAgentSession` across local and remote repositories.
  */
 
 import {
-  backendGap,
+  archiveSessionWorktree,
   fetchGitStatus,
   fetchProjectWorktrees,
+  inspectWorktreeHelper,
   isSocketAbort,
-  listSessionWorktrees
+  listSessionWorktrees,
+  removeSessionWorktree,
+  resolveSessionSource,
+  startWorktreeSession,
+  type WorktreeTargetSourceDto
 } from '@/shared/api';
 import { workbenchTargetSessionField, type WorkbenchTarget } from '@/shared/routing';
 import type { WorktreeAgentPrompt } from '../model/worktreeAgentPrompts';
@@ -22,6 +28,27 @@ import {
 
 export const REMOTE_UNLINKED_MESSAGE =
   'This remote session is not attached to a registered project yet.';
+
+export interface WorktreeMutationOptions {
+  target?: WorkbenchTarget | null;
+  repoName?: string;
+  signal?: AbortSignal;
+}
+
+async function resolveTargetSource(
+  target: WorkbenchTarget | null | undefined,
+  signal?: AbortSignal
+): Promise<WorktreeTargetSourceDto | null> {
+  if (!target || target.machine === 'local') return null;
+  return await resolveSessionSource(target.machine, { signal });
+}
+
+function defaultRepoName(root: string, explicit?: string): string {
+  if (explicit?.trim()) return explicit.trim();
+  const trimmed = root.replace(/[\\/]+$/, '');
+  const slash = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+  return (slash >= 0 ? trimmed.slice(slash + 1) : trimmed) || 'repository';
+}
 
 /**
  * Lists worktrees for `target` via `.NET` `worktrees/list` (local session or folder-view)
@@ -66,9 +93,11 @@ export async function fetchTargetCheckoutSummaries(
 ): Promise<WorktreeRepositorySummary[]> {
   if (!checkoutPath) return [];
   try {
+    const expectedSource = await resolveTargetSource(target, signal);
     const status = await fetchGitStatus(workbenchTargetSessionField(target), {
       signal,
-      key: 'worktrees:git-status'
+      key: 'worktrees:git-status',
+      expectedSource
     });
     return [
       {
@@ -85,32 +114,93 @@ export async function fetchTargetCheckoutSummaries(
   }
 }
 
-/** Removing or pruning a worktree is not wired in `.NET` yet. */
+/** Removes or clears a single worktree entry via `.NET` `worktrees/remove` (local or remote). */
 export async function removeWorktreeEntry(
-  _root: string,
-  _path: string,
-  _force = false
+  root: string,
+  path: string,
+  force = false,
+  options: WorktreeMutationOptions = {}
 ): Promise<ProjectWorktreeActionResult> {
-  return backendGap('worktrees', 'remove', 'shell/worktrees/worktreesBackend.ts');
+  const { target, signal } = options;
+  const expectedSource = await resolveTargetSource(target, signal);
+  const res = await removeSessionWorktree(
+    {
+      path,
+      force,
+      root,
+      session: target ? workbenchTargetSessionField(target) : null,
+      projectId: target?.projectId ?? null,
+      expectedSource
+    },
+    { signal }
+  );
+  const repoName = defaultRepoName(root, options.repoName);
+  return {
+    message: res.message,
+    worktrees: (res.worktrees ?? []).map((dto) => mapWorktreeDtoToProjectWorktree(dto, repoName))
+  };
 }
 
-/** Archiving a worktree backup is not wired in `.NET` yet. */
+/** Archives a worktree snapshot cleanly before removal via `.NET` `worktrees/archive` (local or remote). */
 export async function archiveWorktreeEntry(
-  _root: string,
-  _path: string
+  root: string,
+  path: string,
+  options: WorktreeMutationOptions = {}
 ): Promise<ProjectWorktreeArchiveResult> {
-  return backendGap('worktrees', 'archive', 'shell/worktrees/worktreesBackend.ts');
+  const { target, signal } = options;
+  const expectedSource = await resolveTargetSource(target, signal);
+  const res = await archiveSessionWorktree(
+    {
+      path,
+      root,
+      session: target ? workbenchTargetSessionField(target) : null,
+      projectId: target?.projectId ?? null,
+      expectedSource
+    },
+    { signal }
+  );
+  const repoName = defaultRepoName(root, options.repoName);
+  return {
+    message: res.message,
+    archivePath: res.archivePath,
+    worktrees: (res.worktrees ?? []).map((dto) => mapWorktreeDtoToProjectWorktree(dto, repoName))
+  };
 }
 
-/** Utility-model single-worktree inspection is not wired in `.NET` yet. */
-export async function inspectWorktreeWithHelper(_facts: string): Promise<string> {
-  return backendGap('worktrees', 'inspectHelper', 'shell/panels/worktrees/WorktreesPanel.svelte');
+/** Runs the configured utility helper model on one worktree's facts via `.NET` `worktrees/inspectHelper`. */
+export async function inspectWorktreeWithHelper(
+  facts: string,
+  options: { target?: WorkbenchTarget | null; signal?: AbortSignal } = {}
+): Promise<string> {
+  const { target, signal } = options;
+  const res = await inspectWorktreeHelper(
+    {
+      facts,
+      session: target ? workbenchTargetSessionField(target) : null
+    },
+    { signal }
+  );
+  return res.answer;
 }
 
-/**
- * Starting a worktree cleanup agent session with an initial prompt is not wired in `.NET` yet
- * (Chat `send/*` is owned by native GPUIKit `SessionPane`).
- */
-export async function startWorktreeAgentSession(_request: WorktreeAgentPrompt): Promise<string> {
-  return backendGap('worktrees', 'startAgentSession', 'shell/panels/worktrees/WorktreesPanel.svelte');
+/** Starts a new coding agent session anchored to the chosen worktree checkout path via `.NET` `worktrees/startAgentSession`. */
+export async function startWorktreeAgentSession(
+  request: WorktreeAgentPrompt,
+  options: { target?: WorkbenchTarget | null; signal?: AbortSignal } = {}
+): Promise<string> {
+  const { target, signal } = options;
+  const expectedSource = await resolveTargetSource(target, signal);
+  const res = await startWorktreeSession(
+    {
+      title: request.title,
+      prompt: request.prompt,
+      cwd: request.cwd,
+      projectPath: request.projectPath,
+      session: target ? workbenchTargetSessionField(target) : null,
+      projectId: target?.projectId ?? null,
+      expectedSource
+    },
+    { signal }
+  );
+  return res.sessionId;
 }

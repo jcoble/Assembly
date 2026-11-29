@@ -1,22 +1,22 @@
 /**
  * Page-scoped .NET WebSocket adapters for Projects: folder browsing, project creation via
- * git/start (createProject), registry mutations, and typed backendGap() calls where .NET
- * does not yet expose an equivalent RPC.
+ * git/start (createProject), registry mutations, atomic removeWithSessions, and native folder picking.
  */
 
 import { projectDirectoryStore, type ProjectRecord } from '@/entities/project';
 import {
   addProject,
-  backendGap,
   cancelGitOperation,
   fetchGitOperationHost,
   fetchProjectFolders,
   fetchProjectRecentParent,
   inspectLocalFolder,
   isSocketAbort,
+  pickNativeFolder,
   pinProject,
   releaseGitOperation,
   removeProject,
+  removeProjectWithSessions,
   renameProject,
   setProjectRoot,
   startGitOperation,
@@ -126,17 +126,22 @@ export async function removeRegisteredProject(id: string, signal?: AbortSignal):
   await projectDirectoryStore.reload();
 }
 
-/**
- * Removing a project AND deleting all of its sessions is not wired in `.NET` yet
- * (`projects/remove` only soft-deletes the project record and has no `deleteSessions` option).
- */
-export async function removeRegisteredProjectWithSessions(_id: string): Promise<never> {
-  return backendGap('projects', 'removeWithSessions', 'shell/projects/ProjectsScreen.svelte');
+/** Atomically removes a project and deletes all of its sessions via `.NET` `projects/removeWithSessions`. */
+export async function removeRegisteredProjectWithSessions(
+  id: string,
+  signal?: AbortSignal
+): Promise<string[]> {
+  const result = await removeProjectWithSessions(id, { signal });
+  await projectDirectoryStore.reload();
+  return result.deletedSessionIds;
 }
 
-/** Native OS Finder folder picker is not wired over WebSocket IPC yet. */
-export async function pickNativeProjectFolder(): Promise<never> {
-  return backendGap('projects', 'pickNativeFolder', 'shell/conversation/newSession/newSessionBackend.ts');
+/** Opens the host OS's native folder picker on the local desktop machine via `.NET` `projects/pickNativeFolder`. */
+export async function pickNativeProjectFolder(
+  initialPath: string | null = null,
+  signal?: AbortSignal
+): Promise<{ path: string | null }> {
+  return await pickNativeFolder(initialPath, { signal });
 }
 
 function extractProjectFromOperation(status: GitOperationStatusDto): ProjectRecord | null {

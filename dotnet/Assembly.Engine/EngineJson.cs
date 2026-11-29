@@ -48,6 +48,7 @@ namespace Assembly.Engine;
 [JsonSerializable(typeof(CompleteEffect))]
 [JsonSerializable(typeof(SessionEffectData))]
 [JsonSerializable(typeof(AssignProject))]
+[JsonSerializable(typeof(MoveSessionProject))]
 [JsonSerializable(typeof(ChangeCheckout))]
 [JsonSerializable(typeof(CheckoutOperation))]
 [JsonSerializable(typeof(CheckoutEffectData))]

@@ -53,6 +53,7 @@ public static partial class SessionTransitions
         {
             ChangeCheckout checkout => Change(scope, context, current, checkout),
             AssignProject assignment => Assign(scope, context, current, assignment, projectProjection),
+            MoveSessionProject move => MoveProject(scope, context, current, move),
             SetSessionState fact => SetState(scope, context, current, fact, expiryPolicy),
             ReportCapabilities capabilities => Capabilities(scope, context, current, capabilities),
             StopSession => Stop(scope, context, current),

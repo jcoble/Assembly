@@ -56,8 +56,8 @@ export function createWorktreeManagerState(): WorktreeManagerState {
     busyAction: '',
     actionMessage: '',
     actionError: '',
-    forceRemoveSupport: 'unavailable',
-    pruneSingleRowSupport: 'unavailable'
+    forceRemoveSupport: 'available',
+    pruneSingleRowSupport: 'available'
   };
 }
 

@@ -5,6 +5,7 @@ using Assembly.Application.Common.Calls;
 using Assembly.Application.Common.Database;
 using Assembly.Application.Common.Machines;
 using Assembly.Application.Features.Chat.Rows;
+using Assembly.Application.Features.Chat.Sessions.Rail;
 using Assembly.Domain.Sessions;
 
 namespace Assembly.Application.Features.Chat.Sessions;
@@ -37,12 +38,13 @@ internal sealed class SessionsFeature : IFeature
     private readonly Func<ByClientArgs, CallContext, Task<ByClientReply>>? _remoteByClient;
     private readonly IProjectFolders? _remoteFolders;
     private readonly Func<string, CancellationToken, Task>? _recordFirstUse;
+    private readonly SessionRailMutations? _mutations;
 
     public SessionsFeature(SessionStore store, MachineSet machines, IRowSourceBindings? sources = null,
         IProjectRoots? projects = null, string? owningMachine = null, string? owningHome = null,
         Func<CreateArgs, CallContext, Task<Func<IWriteScope, Created>>>? remoteCreate = null,
         Func<ByClientArgs, CallContext, Task<ByClientReply>>? remoteByClient = null, IProjectFolders? remoteFolders = null,
-        Func<string, CancellationToken, Task>? recordFirstUse = null)
+        Func<string, CancellationToken, Task>? recordFirstUse = null, SessionRailMutations? mutations = null)
     {
         _store = store;
         _machines = machines;
@@ -54,6 +56,7 @@ internal sealed class SessionsFeature : IFeature
         _remoteByClient = remoteByClient;
         _remoteFolders = remoteFolders;
         _recordFirstUse = recordFirstUse;
+        _mutations = mutations;
     }
 
     public void Register(ICallRegistry calls)
@@ -143,6 +146,21 @@ internal sealed class SessionsFeature : IFeature
                 return new SendFeature.Done(true);
             };
         });
+        if (_mutations is { } mutations)
+        {
+            calls.Write(Topic, "rename", SessionsJson.Default.RenameArgs, SessionsJson.Default.RenameResult,
+                (args, call) => mutations.PrepareRenameAsync(args, call), args => SendFeature.OrderOf(args.Session));
+            calls.Write(Topic, "setPinned", SessionsJson.Default.SetPinnedArgs, SessionsJson.Default.SetPinnedResult,
+                (args, call) => mutations.PrepareSetPinnedAsync(args, call), args => SendFeature.OrderOf(args.Session));
+            calls.Write(Topic, "moveToProject", SessionsJson.Default.MoveProjectArgs, SessionsJson.Default.MoveProjectResult,
+                (args, call) => mutations.PrepareMoveToProjectAsync(args, call), args => SendFeature.OrderOf(args.Session));
+            calls.Write(Topic, "setMainOrchestrator", SessionsJson.Default.SetMainOrchestratorArgs, SessionsJson.Default.SetMainOrchestratorResult,
+                (args, call) => mutations.PrepareSetMainOrchestratorAsync(args, call), args => "session-orchestrator");
+            calls.Write(Topic, "delete", SessionsJson.Default.DeleteArgs, SessionsJson.Default.DeleteResult,
+                (args, call) => mutations.PrepareDeleteAsync(args, call), args => SendFeature.OrderOf(args.Session));
+            calls.Read(Topic, "resumeCommand", SessionsJson.Default.ResumeCommandArgs, SessionsJson.Default.ResumeCommandResult,
+                (args, call) => mutations.ReadResumeCommandAsync(args, call));
+        }
         // The machine's work runs before the write, which only answers: the store's own write publishes the new
         // session, so it goes out on this socket before the answer. It's keyed on its machine, so one that hangs holds
         // up only creates there.
@@ -302,6 +320,30 @@ internal sealed class SessionsFeature : IFeature
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ExpectedSource? ExpectedSource = null);
 
     internal sealed record MarkArgs([property: JsonRequired] string Session, [property: JsonRequired] string State);
+
+    public sealed record RenameArgs([property: JsonRequired] string Session, [property: JsonRequired] string Title,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ExpectedSource? ExpectedSource = null);
+    public sealed record RenameResult(bool Ok, string Title);
+
+    public sealed record SetPinnedArgs([property: JsonRequired] string Session, [property: JsonRequired] bool Pinned,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ExpectedSource? ExpectedSource = null);
+    public sealed record SetPinnedResult(bool Ok, long? PinnedAt);
+
+    public sealed record MoveProjectArgs([property: JsonRequired] string Session, string? ProjectId = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ExpectedSource? ExpectedSource = null);
+    public sealed record MoveProjectResult(bool Ok, string? ProjectId);
+
+    public sealed record SetMainOrchestratorArgs([property: JsonRequired] string Session, [property: JsonRequired] bool Enabled,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ExpectedSource? ExpectedSource = null);
+    public sealed record SetMainOrchestratorResult(bool Ok, long? OrchestratorAt);
+
+    public sealed record DeleteArgs([property: JsonRequired] string Session,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ExpectedSource? ExpectedSource = null);
+    public sealed record DeleteResult(bool Ok, bool Deleted, IReadOnlyList<string> DeletedIds);
+
+    public sealed record ResumeCommandArgs([property: JsonRequired] string Session,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ExpectedSource? ExpectedSource = null);
+    public sealed record ResumeCommandResult(string? Command, string? NativeSessionId, string? Folder, string? Agent);
 
     /// <summary>Filters and view options, with a cursor or the row to keep in view and how many rows sit above it.</summary>
     internal sealed record RailArgs(IReadOnlyList<string>? Providers = null, IReadOnlyList<string>? Locations = null,

@@ -14,9 +14,11 @@
     selected: boolean;
     offline: boolean;
     connecting?: boolean;
+    renaming?: boolean;
     onSelect: (entry: RailEntry) => void;
     onConnect?: (machine: string) => void;
     onContextMenu: (entry: RailEntry, event: MouseEvent) => void;
+    onRename?: (title: string | null) => void;
   }
 
   let {
@@ -24,9 +26,11 @@
     selected,
     offline,
     connecting = false,
+    renaming = false,
     onSelect,
     onConnect,
-    onContextMenu
+    onContextMenu,
+    onRename
   }: Props = $props();
 
   const presence = $derived(presenceOf(entry));
@@ -41,6 +45,22 @@
   const indentPx = $derived(Math.min(entry.depth, 4) * 14);
   const isOrchestrator = $derived(entry.orchestratorAt !== null && entry.orchestratorAt !== undefined);
   const isPinned = $derived(entry.pinnedAt !== null && entry.pinnedAt !== undefined);
+
+  // Enter, Escape and the blur that follows the field leaving can each end one rename; only the first counts.
+  let renameEnded = false;
+  function startRename(input: HTMLInputElement): void {
+    renameEnded = false;
+    input.value = entry.title?.trim() || title;
+    input.focus();
+    input.select();
+  }
+  function endRename(input: HTMLInputElement, keep: boolean): void {
+    if (renameEnded) return;
+    renameEnded = true;
+    const next = input.value.trim();
+    const initial = entry.title?.trim() || title;
+    onRename?.(keep && next && next !== initial ? next : null);
+  }
 </script>
 
 <div
@@ -132,12 +152,47 @@
       {/if}
     </div>
   </div>
+
+  {#if renaming}
+    <input
+      data-testid="session-rail-rename-input"
+      class="rename-input"
+      aria-label="Session name"
+      maxlength="200"
+      use:startRename
+      onclick={(event) => event.stopPropagation()}
+      onkeydown={(event) => {
+        event.stopPropagation();
+        if (event.key === 'Enter') endRename(event.currentTarget, true);
+        else if (event.key === 'Escape') endRename(event.currentTarget, false);
+      }}
+      onblur={(event) => endRename(event.currentTarget, true)}
+    />
+  {/if}
 </div>
 
 <style>
   .row-wrap {
     position: relative;
     display: flex;
+  }
+
+  /* Inline rename covers the title line cleanly past the provider icon, matching mac-command-bar. */
+  .rename-input {
+    position: absolute;
+    top: 4px;
+    left: 28px;
+    right: 8px;
+    z-index: 2;
+    height: 22px;
+    padding: 0 6px;
+    border: 1px solid var(--focus-border, var(--color-accent));
+    border-radius: var(--radius-sm);
+    background: var(--card, var(--color-elevated));
+    color: var(--foreground, var(--color-text));
+    font-size: 12.5px;
+    font-weight: 500;
+    outline: none;
   }
 
   .tree-guide {
