@@ -3,6 +3,7 @@
   import { workflowRunStore } from '@/entities/workflow-run';
   import { SessionRail } from '@/features/session-rail';
   import { ProjectsPage } from '@/pages/projects';
+  import { SettingsPage } from '@/pages/settings';
   import { engineStreamStore, socketConnectionStore } from '@/shared/api';
   import { getNativeChatSlotBridge } from '@/shared/native-host';
   import { workbenchNavigationStore } from '@/shared/routing';
@@ -67,6 +68,11 @@
         <section class="full-frame-card">
           <ProjectsPage />
         </section>
+      {:else if workbenchNavigationStore.fullFrameScreen === 'settings'}
+        <SettingsPage
+          initialSection={workbenchNavigationStore.settingsSection}
+          onClose={() => workbenchNavigationStore.openFullFrame(null)}
+        />
       {:else if workbenchNavigationStore.fullFrameScreen !== null}
         <section class="overlay-card">
           <h2>{workbenchNavigationStore.fullFrameScreen}</h2>

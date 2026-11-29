@@ -1,6 +1,22 @@
 import { socketClient } from '../socket/socketClient';
 import type { TopicEvent } from '../socket/socketFrames';
 
+export interface UpdateItemDto {
+  kind: 'desktop' | 'backend' | 'adapter' | 'cli' | string;
+  name: string;
+  current?: string | null;
+  wanted?: string | null;
+  state: 'behind' | 'unknown' | 'current' | 'newer' | string;
+}
+
+export interface RemoteBackendDto {
+  commit?: string | null;
+  localCommit?: string | null;
+  differs?: boolean;
+  version?: string | null;
+  localVersion?: string | null;
+}
+
 export interface MachineDto {
   name: string;
   kind?: string | null;
@@ -15,10 +31,18 @@ export interface MachineDto {
   port?: number | null;
   tokenFile?: string | null;
   version?: string | null;
-  updates?: unknown[];
+  backend?: RemoteBackendDto | null;
+  updates?: UpdateItemDto[];
   updating?: boolean;
   updateNote?: string | null;
   quit?: boolean;
+  offlineSinceMs?: number | null;
+  restartReady?: string | null;
+  restarting?: boolean;
+  restartNote?: string | null;
+  cantUpdate?: string | null;
+  updatePercent?: number | null;
+  updateCancellable?: boolean;
 }
 
 export interface MachineAgentDto {
