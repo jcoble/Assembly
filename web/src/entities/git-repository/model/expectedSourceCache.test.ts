@@ -87,3 +87,69 @@ test('expectedSourceCache invalidates stale remote generation on source_changed 
   const fresh = await cache.resolveForMachine('workbox');
   assert.equal(fresh?.generation, 3);
 });
+
+test('expectedSourceCache coalesces concurrent remote resolves and only aborts underlying RPC when all waiters abort', async () => {
+  let remoteCalls = 0;
+  let underlyingAborted = false;
+  const pending: { settle: ((value: ExpectedSourceRecord) => void) | null } = { settle: null };
+
+  const cache = createExpectedSourceCache({
+    getLocalMachine: () => 'local-mac',
+    async resolveLocal() {
+      return { machine: 'local-mac', generation: 0, routeMachine: null };
+    },
+    async resolveRemote(routeMachine, signal) {
+      remoteCalls += 1;
+      return await new Promise<ExpectedSourceRecord>((resolve, reject) => {
+        if (signal?.aborted) {
+          underlyingAborted = true;
+          reject(new DOMException('aborted', 'AbortError'));
+          return;
+        }
+        signal?.addEventListener(
+          'abort',
+          () => {
+            underlyingAborted = true;
+            reject(new DOMException('aborted', 'AbortError'));
+          },
+          { once: true }
+        );
+        pending.settle = (value) => resolve({ ...value, routeMachine });
+      });
+    }
+  });
+
+  // Three concurrent callers (e.g. git/status, git/history, git/prs) share ONE resolveRemote call.
+  const c1 = new AbortController();
+  const c2 = new AbortController();
+  const c3 = new AbortController();
+  const p1 = cache.resolveForMachine('workbox-test', { signal: c1.signal });
+  const p2 = cache.resolveForMachine('workbox-test', { signal: c2.signal });
+  const p3 = cache.resolveForMachine('workbox-test', { signal: c3.signal });
+
+  assert.equal(remoteCalls, 1);
+
+  // Aborting one waiter does NOT abort the shared RPC while other waiters remain.
+  c1.abort();
+  assert.equal(underlyingAborted, false);
+
+  pending.settle?.({ machine: 'wb-engine', generation: 7, routeMachine: 'workbox-test' });
+  await assert.rejects(p1, { name: 'AbortError' });
+  const [r2, r3] = await Promise.all([p2, p3]);
+  assert.deepEqual(r2, { machine: 'wb-engine', generation: 7, routeMachine: 'workbox-test' });
+  assert.deepEqual(r3, { machine: 'wb-engine', generation: 7, routeMachine: 'workbox-test' });
+
+  // When ALL waiters abort on a fresh resolve, the underlying RPC is cancelled immediately.
+  cache.clear('workbox-test');
+  const c4 = new AbortController();
+  const c5 = new AbortController();
+  const p4 = cache.resolveForMachine('workbox-test', { signal: c4.signal });
+  const p5 = cache.resolveForMachine('workbox-test', { signal: c5.signal });
+  assert.equal(remoteCalls, 2);
+  c4.abort();
+  assert.equal(underlyingAborted, false);
+  c5.abort();
+  assert.equal(underlyingAborted, true);
+  await assert.rejects(p4, { name: 'AbortError' });
+  await assert.rejects(p5, { name: 'AbortError' });
+});

@@ -155,7 +155,7 @@
       type="search"
       class="search"
       aria-label="Search pull requests"
-      placeholder="Search title, branch, author or #number (press Enter)"
+      placeholder="Search title, branch, author or #number"
       maxlength={150}
       bind:value={searchInput}
       onkeydown={onSearchKey}
@@ -193,7 +193,7 @@
         <span class="truncate">{projectLabel}</span>
       </Select.Trigger>
       <Select.Content>
-        <Select.Item value="*" label="All projects" />
+        <Select.Item value="*" label="All local projects" />
         {#each projectOptions as option (option.id)}
           <Select.Item value={option.id} label={option.title} />
         {/each}

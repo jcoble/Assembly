@@ -61,3 +61,66 @@ test('commitFilesLoader keeps independent scopes across overlapping commits A an
   assert.equal(byCommit['sha-c'].loading, false);
   assert.equal(byCommit['sha-c'].loaded, false);
 });
+
+test('commitFilesLoader populates files and clears loading when store wraps entries in a Svelte 5 $state Proxy', async () => {
+  const byCommit: Record<string, CommitFilesLoadEntry<string>> = {};
+  const proxyWrites: Array<{ sha: string; prop: string | symbol; value: unknown }> = [];
+  const expanded = new Set<string>(['sha-proxied', 'sha-error', 'sha-aborted']);
+  const revision = 1;
+
+  const loader = createCommitFilesLoader<string>({
+    createEntry: (sha) => byCommit[sha] ?? { files: [], loading: false, loaded: false, error: '' },
+    getEntry: (sha) => byCommit[sha],
+    setEntry: (sha, entry) => {
+      // Simulate Svelte 5 `$state` wrapping plain objects in a Proxy so `getEntry(sha) !== entry`.
+      byCommit[sha] = new Proxy(entry, {
+        set(target, prop, value, receiver) {
+          proxyWrites.push({ sha, prop, value });
+          return Reflect.set(target, prop, value, receiver);
+        }
+      });
+    },
+    isExpanded: (sha) => expanded.has(sha),
+    getRevisionKey: () => `repo-1:${revision}`,
+    async readFiles(sha, signal) {
+      if (sha === 'sha-error') throw new Error('git show failed');
+      if (sha === 'sha-aborted') {
+        return await new Promise<string[]>((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+        });
+      }
+      return ['src/main.ts', 'README.md'];
+    },
+    isAbortError: (err) => err instanceof Error && err.message === 'aborted',
+    desktopOnlyMessage: 'desktop only',
+    formatError: (err) => (err instanceof Error ? err.message : String(err))
+  });
+
+  await loader.load('sha-proxied');
+  assert.deepEqual(byCommit['sha-proxied'].files, ['src/main.ts', 'README.md']);
+  assert.equal(byCommit['sha-proxied'].loaded, true);
+  assert.equal(byCommit['sha-proxied'].loading, false);
+  assert.equal(byCommit['sha-proxied'].error, '');
+  assert.ok(
+    proxyWrites.some((w) => w.sha === 'sha-proxied' && w.prop === 'loaded' && w.value === true),
+    'mutations must go through the proxied store entry for Svelte 5 reactivity'
+  );
+  assert.ok(
+    proxyWrites.some((w) => w.sha === 'sha-proxied' && w.prop === 'loading' && w.value === false),
+    'finally must clear loading through the proxied store entry'
+  );
+
+  // Error path must also write error and clear loading through the proxy.
+  await loader.load('sha-error');
+  assert.equal(byCommit['sha-error'].loading, false);
+  assert.equal(byCommit['sha-error'].loaded, false);
+  assert.equal(byCommit['sha-error'].error, 'git show failed');
+
+  // Aborted load must still clear loading through the proxy without leaving it wedged.
+  const abortedLoad = loader.load('sha-aborted');
+  assert.equal(byCommit['sha-aborted'].loading, true);
+  loader.abort('sha-aborted');
+  await abortedLoad;
+  assert.equal(byCommit['sha-aborted'].loading, false);
+  assert.equal(byCommit['sha-aborted'].loaded, false);
+});

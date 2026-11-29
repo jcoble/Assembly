@@ -7,7 +7,6 @@
   } from '@/entities/git-repository';
   import { projectDirectoryStore } from '@/entities/project';
   import {
-    backendGap,
     engineStreamStore,
     fetchPullRequests,
     isSocketAbort,
@@ -16,14 +15,17 @@
   } from '@/shared/api';
   import { createAbortScope } from '@/shared/lib';
   import {
+    folderViewId,
     workbenchTargetKey,
     workbenchTargetSessionField,
     type WorkbenchTarget
   } from '@/shared/routing';
   import type { PullRequestOwnerProject } from '../model/pullRequestActions';
   import {
-    dotnetPullRequestState,
+    ACTIVE_REMOTE_TARGET_FILTER,
+    dotnetPullRequestQuery,
     githubRepositorySlug,
+    resolvePullRequestOwnerProject,
     type PullRequestScope,
     type PullRequestState
   } from '../model/pullRequestSearch';
@@ -38,9 +40,10 @@
   }
   let { showing = true, target = null, initialPrNumber = null }: Props = $props();
 
-  let stateFilter = $state<PullRequestState>('open');
+  let stateFilter = $state<PullRequestState>('all');
   let scope = $state<PullRequestScope>('everyone');
   let projectFilter = $state('');
+  let followedTargetKey: string | null = null;
   let searchInput = $state('');
   let searchedText = '';
   let items = $state<PullRequestSummaryDto[]>([]);
@@ -61,36 +64,58 @@
         Boolean(entry.slug)
       )
   );
-  const projectOptions = $derived(
-    githubProjects.map((entry) => ({ id: entry.project.id, title: entry.project.title }))
+  const localGithubProjects = $derived(
+    githubProjects.filter((entry) => entry.project.machine === 'local')
   );
+  const remoteGithubProjects = $derived(
+    githubProjects.filter((entry) => entry.project.machine !== 'local')
+  );
+  const activeRemoteOption = $derived.by(() => {
+    if (!target || target.machine === 'local') return null;
+    const matched = remoteGithubProjects.find(
+      (entry) => entry.project.id === target.projectId && entry.project.machine === target.machine
+    );
+    if (matched) return null;
+    const rawPath = target.kind === 'session' ? target.checkoutRoot : target.folder;
+    const label = rawPath?.split('/').filter(Boolean).at(-1) || 'Active workspace';
+    return { id: ACTIVE_REMOTE_TARGET_FILTER, title: `${label} (${target.machine})` };
+  });
+  const projectOptions = $derived([
+    ...localGithubProjects.map((entry) => ({ id: entry.project.id, title: entry.project.title })),
+    ...remoteGithubProjects.map((entry) => ({
+      id: entry.project.id,
+      title: `${entry.project.title} (${entry.project.machine})`
+    })),
+    ...(activeRemoteOption ? [activeRemoteOption] : [])
+  ]);
   const projectLabel = $derived(
-    githubProjects.find((entry) => entry.project.id === projectFilter)?.project.title ??
-      'All projects'
+    projectOptions.find((option) => option.id === projectFilter)?.title ?? 'All local projects'
   );
 
-  function resolveProject(repository: string): PullRequestOwnerProject | null {
-    const match = githubProjects.find(
-      (entry) => entry.slug.toLowerCase() === repository.toLowerCase()
-    );
-    if (match) {
-      return {
-        id: match.project.id,
-        machine: match.project.machine,
-        rootPath: match.project.rootPath
-      };
+  function defaultProjectFilterFor(active: WorkbenchTarget | null): string {
+    if (!active) return '';
+    if (active.projectId) {
+      const exact = githubProjects.find(
+        (entry) => entry.project.id === active.projectId && entry.project.machine === active.machine
+      );
+      if (exact) return exact.project.id;
     }
-    if (target?.projectId) {
-      const byTarget = projectDirectoryStore.getById(target.projectId);
-      if (byTarget && githubRepositorySlug(byTarget.repoKey)?.toLowerCase() === repository.toLowerCase()) {
-        return { id: byTarget.id, machine: byTarget.machine, rootPath: byTarget.rootPath };
-      }
-    }
-    return null;
+    if (active.machine !== 'local') return ACTIVE_REMOTE_TARGET_FILTER;
+    return '';
   }
 
-  function sessionField(): string | null {
-    return target ? workbenchTargetSessionField(target) : null;
+  function resolveProject(repository: string): PullRequestOwnerProject | null {
+    return resolvePullRequestOwnerProject({
+      repository,
+      projectFilter,
+      projects: githubProjects.map((entry) => ({
+        id: entry.project.id,
+        machine: entry.project.machine,
+        rootPath: entry.project.rootPath,
+        slug: entry.slug
+      })),
+      target
+    });
   }
 
   async function load(reset: boolean): Promise<void> {
@@ -98,32 +123,59 @@
     const signal = listScope.next();
     loading = true;
     error = null;
+    let routeMachine = target?.machine ?? null;
     try {
-      const wireState = dotnetPullRequestState(stateFilter, scope);
-      if (!wireState) {
-        backendGap(
-          'git',
-          `prs:state=${stateFilter}`,
-          'mac-command-bar/src/lib/shell/git/github/PullRequestWorkspace.svelte'
-        );
-      }
       if (reset) searchedText = searchInput.trim();
+      const wireQuery = dotnetPullRequestQuery(stateFilter, scope, searchedText);
       const chosenProject = githubProjects.find((entry) => entry.project.id === projectFilter);
-      const repositories = chosenProject
-        ? [chosenProject.slug]
-        : githubProjects.length > 0
-          ? githubProjects.map((entry) => entry.slug)
-          : null;
-      const expectedSource = repositories
-        ? null
-        : await resolveExpectedSourceForTarget(target, signal);
+
+      let session: string | null = null;
+      let repositories: string[] | null = null;
+      let expectedSource = null;
+
+      if (projectFilter === ACTIVE_REMOTE_TARGET_FILTER && target) {
+        routeMachine = target.machine;
+        session = workbenchTargetSessionField(target);
+        expectedSource = await resolveExpectedSourceForTarget(target, signal);
+      } else if (chosenProject) {
+        routeMachine = chosenProject.project.machine;
+        if (chosenProject.project.machine !== 'local') {
+          if (
+            target?.kind === 'session' &&
+            target.machine === chosenProject.project.machine &&
+            target.projectId === chosenProject.project.id
+          ) {
+            session = workbenchTargetSessionField(target);
+            expectedSource = await resolveExpectedSourceForTarget(target, signal);
+          } else {
+            session = folderViewId(chosenProject.project.id, chosenProject.project.rootPath);
+          }
+        } else {
+          repositories = [chosenProject.slug];
+        }
+      } else if (localGithubProjects.length > 0) {
+        routeMachine = 'local';
+        repositories = localGithubProjects.map((entry) => entry.slug);
+      } else if (target) {
+        routeMachine = target.machine;
+        session = workbenchTargetSessionField(target);
+        expectedSource = await resolveExpectedSourceForTarget(target, signal);
+      } else {
+        items = [];
+        cursor = null;
+        totalCount = 0;
+        loaded = true;
+        error = 'No selected project has a GitHub origin remote.';
+        return;
+      }
+
       if (current !== generation || signal.aborted) return;
       const result = await fetchPullRequests(
         {
-          session: repositories ? null : sessionField(),
+          session,
           repositories,
-          state: wireState,
-          search: searchedText || null,
+          state: wireQuery.state,
+          search: wireQuery.search || null,
           cursor: reset ? null : cursor,
           expectedSource
         },
@@ -135,7 +187,7 @@
       totalCount = result.total ?? items.length;
       loaded = true;
     } catch (reason) {
-      invalidateExpectedSourceIfStale(reason, target?.machine);
+      invalidateExpectedSourceIfStale(reason, routeMachine);
       if (current !== generation || signal.aborted || isSocketAbort(reason)) return;
       error = reason instanceof Error ? reason.message : String(reason);
       if (reset) {
@@ -163,8 +215,9 @@
   });
 
   let lastLoadKey = '';
+  const targetKey = $derived(target ? workbenchTargetKey(target) : '');
   const loadContextKey = $derived(
-    `${target ? workbenchTargetKey(target) : ''}\u0000${githubProjects.map((entry) => entry.slug).join(',')}`
+    `${targetKey}\u0000${githubProjects.map((entry) => `${entry.project.id}:${entry.project.machine}:${entry.slug}`).join(',')}`
   );
 
   $effect(() => {
@@ -172,8 +225,15 @@
       untrack(() => listScope.next());
       return;
     }
+    const nextTargetKey = targetKey;
     const nextKey = loadContextKey;
     untrack(() => {
+      if (nextTargetKey !== followedTargetKey) {
+        followedTargetKey = nextTargetKey;
+        projectFilter = defaultProjectFilterFor(target);
+      } else if (projectFilter && !projectOptions.some((option) => option.id === projectFilter)) {
+        projectFilter = defaultProjectFilterFor(target);
+      }
       if (nextKey === lastLoadKey && (loaded || loading || error)) return;
       lastLoadKey = nextKey;
       void load(true);
@@ -228,7 +288,8 @@
         void load(true);
       }}
       onRefresh={() => {
-        clearExpectedSourceCache(target?.machine);
+        const chosen = githubProjects.find((entry) => entry.project.id === projectFilter);
+        clearExpectedSourceCache(chosen?.project.machine ?? target?.machine);
         void load(true);
       }}
       onLoadMore={() => void load(false)}
