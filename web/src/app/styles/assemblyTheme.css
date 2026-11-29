@@ -79,7 +79,7 @@
   --color-border: rgba(255, 255, 255, 0.09);
   --color-field-border: rgba(255, 255, 255, 0.13);
   --color-focus: rgba(30, 215, 96, 0.42);
-  --color-focus-solid: #1ed760;
+  --color-focus-solid: var(--color-accent);
   --focus-border: color-mix(in srgb, var(--color-accent) 60%, transparent);
   --focus-ring: 0 0 0 2px var(--color-focus);
   --color-selected: rgba(255, 255, 255, 0.11);
@@ -249,6 +249,7 @@ pre,
   inset: 0;
   z-index: 85;
   background: transparent;
+  pointer-events: auto;
 }
 
 .glass-panel {

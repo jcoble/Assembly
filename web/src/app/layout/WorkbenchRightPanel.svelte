@@ -12,6 +12,7 @@
     Terminal,
     X
   } from '@lucide/svelte';
+  import { SourceControlPage } from '@/pages/source-control';
   import {
     RIGHT_CORE_TABS,
     RIGHT_OVERFLOW_TABS,
@@ -129,7 +130,9 @@
   </div>
 
   <div class="right-body">
-    {#if workbenchNavigationStore.activeRightTab === 'worktrees'}
+    {#if workbenchNavigationStore.activeRightTab === 'source-control'}
+      <SourceControlPage visible={workbenchNavigationStore.rightPanelOpen} />
+    {:else if workbenchNavigationStore.activeRightTab === 'worktrees'}
       <WorktreesPage />
     {:else}
       <div class="empty-hint">

@@ -31,3 +31,15 @@ export {
   type ParsedRemotePath
 } from './remoteWorkspacePaths';
 export { backendClockStore } from './backendClockStore.svelte';
+export {
+  cachedHighlight,
+  fenceLanguage,
+  hasGrammar,
+  highlightCode,
+  highlightSource,
+  languageForPath,
+  plainHighlightedLines,
+  type CodeTokenClass,
+  type HighlightedLine,
+  type HighlightedSpan
+} from './codeHighlight';

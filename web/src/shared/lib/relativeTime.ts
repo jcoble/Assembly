@@ -49,9 +49,13 @@ function isYesterday(when: Date, now: Date): boolean {
 }
 
 /** A stamp inside the last day as a relative distance ("5m ago"), older as a local date. */
-export function formatLastActivity(lastActivity: string | null | undefined, now: Date): string {
+export function formatLastActivity(
+  lastActivity: string | null | undefined,
+  nowInput: Date | number
+): string {
   const when = parseStamp(lastActivity);
   if (!when) return '';
+  const now = typeof nowInput === 'number' ? new Date(nowInput) : nowInput;
   const elapsed = now.getTime() - when.getTime();
   if (elapsed < JUST_NOW) return 'just now';
   if (elapsed < HOUR) return `${Math.floor(elapsed / MINUTE)}m ago`;
@@ -62,9 +66,13 @@ export function formatLastActivity(lastActivity: string | null | undefined, now:
 }
 
 /** Short age label ("now", "5m", "3h", "2d", "1w", "1mo", "1y"). */
-export function formatAge(stamp: string | null | undefined, now: Date): string {
+export function formatAge(
+  stamp: string | null | undefined,
+  nowInput: Date | number
+): string {
   const when = parseStamp(stamp);
   if (!when) return '';
+  const now = typeof nowInput === 'number' ? new Date(nowInput) : nowInput;
   const elapsed = now.getTime() - when.getTime();
   if (elapsed < JUST_NOW) return 'now';
   if (elapsed < HOUR) return `${Math.floor(elapsed / MINUTE)}m`;
