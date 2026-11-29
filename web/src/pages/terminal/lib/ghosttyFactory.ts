@@ -28,13 +28,28 @@ export function applyTerminalTheme(mode: ThemeMode): void {
   const palette: ITheme = { ...terminalThemeForMode(mode) };
   for (const terminal of liveTerminals.keys()) {
     terminal.renderer?.setTheme(palette);
+    if (terminal.wasmTerm) {
+      terminal.renderer?.render(terminal.wasmTerm, true, terminal.viewportY, terminal);
+    }
   }
 }
 
-export async function loadGhosttyModules(): Promise<typeof import('ghostty-web')> {
+export async function loadGhosttyModules(): Promise<{
+  Terminal: typeof import('ghostty-web').Terminal;
+  FitAddon: typeof import('ghostty-web').FitAddon;
+  ghostty: import('ghostty-web').Ghostty;
+}> {
   const modules = await import('ghostty-web');
-  await modules.init();
-  return modules;
+  // Allocate an isolated Ghostty WASM instance per mounted terminal.
+  // ghostty-web@0.4.0's shared init() heap does not zero freed pages on
+  // wasmTerm.free(), so reusing it leaks tofu glyphs and prior scrollback
+  // across terminal swaps.
+  const ghostty = await modules.Ghostty.load();
+  return {
+    Terminal: modules.Terminal,
+    FitAddon: modules.FitAddon,
+    ghostty
+  };
 }
 
 export function makeTerminalView(
@@ -44,6 +59,7 @@ export function makeTerminalView(
   themeMode: ThemeMode = 'glass'
 ): TerminalView {
   const terminal = new modules.Terminal({
+    ghostty: modules.ghostty,
     convertEol: true,
     // Keep cursor steady so idle terminals never spin an internal blink interval.
     cursorBlink: false,

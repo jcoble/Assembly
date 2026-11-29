@@ -34,12 +34,20 @@
   });
 
   let view: TerminalView | null = null;
-  let session = $state.raw<TerminalSessionClient | null>(null);
+  let session: TerminalSessionClient | null = null;
   let sizes: ResizeObserver | null = null;
   let stopReconnect: (() => void) | null = null;
   const scope = createAbortScope();
   let measured = { cols: 80, rows: 24 };
   let resizeReady = false;
+
+  const canRetry = $derived(
+    Boolean(ownedId || root.trim()) &&
+      (snapshot.state === 'ended' ||
+        snapshot.state === 'unavailable' ||
+        snapshot.state === 'uncertain' ||
+        snapshot.state === 'error')
+  );
 
   const statusLabel = $derived.by(() => {
     if (snapshot.state === 'starting') return 'Opening terminal…';
@@ -82,6 +90,8 @@
   }
 
   async function start(signal: AbortSignal): Promise<void> {
+    cleanupRuntime();
+
     if (!ownedId && !root.trim()) {
       snapshot = {
         state: 'error',
@@ -93,11 +103,19 @@
       return;
     }
 
+    snapshot = {
+      state: 'starting',
+      terminalId: null,
+      exitCode: null,
+      unavailableReason: null,
+      error: null
+    };
+
     try {
       const modules = await loadGhosttyModules();
       if (signal.aborted) return;
 
-      session = createTerminalSessionClient({
+      const currentSession = createTerminalSessionClient({
         transport: createSocketTerminalTransport(),
         onBytes(bytes): void {
           view?.write(bytes);
@@ -106,17 +124,18 @@
           snapshot = next;
         }
       });
+      session = currentSession;
 
       view = makeTerminalView(
         modules,
         host,
         {
           onData(data): void {
-            void session?.write(data);
+            void currentSession.write(data);
           },
           onResize(cols, rows): void {
             measured = { cols, rows };
-            if (resizeReady) void session?.resize(cols, rows);
+            if (resizeReady) void currentSession.resize(cols, rows);
           }
         },
         preferencesStore.theme
@@ -125,15 +144,15 @@
       view.fit();
 
       stopReconnect = socketConnectionStore.onReconnected(() => {
-        void session?.reconnect();
+        void currentSession.reconnect();
       });
 
-      const info = await session.attach(buildStartRequest());
+      const info = await currentSession.attach(buildStartRequest());
       if (signal.aborted || !info) return;
 
       view.fit();
       resizeReady = true;
-      await session.resize(measured.cols, measured.rows);
+      await currentSession.resize(measured.cols, measured.rows);
       if (signal.aborted) return;
       view.focus();
 
@@ -141,7 +160,9 @@
       sizes.observe(host);
     } catch (cause) {
       if (signal.aborted) return;
-      close();
+      // Tear down partial runtime handles without disposing `scope` so Retry stays
+      // visible and can launch a fresh attempt.
+      cleanupRuntime();
       snapshot = {
         state: 'error',
         terminalId: null,
@@ -153,18 +174,32 @@
   }
 
   async function restart(): Promise<void> {
-    if (!session || scope.signal.aborted) return;
-    resizeReady = false;
-    view?.fit();
-    const info = await session.restart(buildStartRequest());
-    if (scope.signal.aborted || !info) return;
-    resizeReady = true;
-    await session.resize(measured.cols, measured.rows);
-    view?.focus();
+    if (scope.signal.aborted) return;
+    const existingId = snapshot.terminalId;
+    const signal = scope.next();
+    cleanupRuntime();
+    snapshot = {
+      state: 'starting',
+      terminalId: null,
+      exitCode: null,
+      unavailableReason: null,
+      error: null
+    };
+
+    if (existingId) {
+      const transport = createSocketTerminalTransport();
+      try {
+        await transport.close(existingId);
+      } catch {
+        // Best-effort cleanup of an ended or missing terminal before starting a replacement.
+      }
+      if (signal.aborted) return;
+    }
+
+    await start(signal);
   }
 
-  function close(): void {
-    scope.dispose();
+  function cleanupRuntime(): void {
     stopReconnect?.();
     stopReconnect = null;
     sizes?.disconnect();
@@ -176,8 +211,13 @@
     resizeReady = false;
   }
 
+  function close(): void {
+    scope.dispose();
+    cleanupRuntime();
+  }
+
   onMount(() => {
-    void start(scope.signal);
+    void start(scope.next());
   });
 
   onDestroy(() => {
@@ -198,7 +238,7 @@
           <span class="status-row"><WorkingSpinner size={12} /> {statusLabel}</span>
         {:else}
           <span>{statusLabel}</span>
-          {#if session && (snapshot.state === 'ended' || snapshot.state === 'unavailable' || snapshot.state === 'error')}
+          {#if canRetry}
             <button type="button" class="restart-btn" onclick={() => void restart()}>
               {snapshot.state === 'ended' ? 'Restart terminal' : 'Retry'}
             </button>

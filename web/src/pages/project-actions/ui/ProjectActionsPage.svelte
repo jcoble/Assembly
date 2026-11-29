@@ -15,7 +15,11 @@
   );
 
   const ownedId = $derived(
-    target?.kind === 'session' ? target.sessionId : (sessionSelectionStore.selectedId ?? null)
+    target === null
+      ? (sessionSelectionStore.selectedId ?? null)
+      : target.kind === 'session'
+        ? target.sessionId
+        : null
   );
   const root = $derived(
     target?.kind === 'folder-view'
@@ -26,7 +30,11 @@
           selectedProject?.rootPath ??
           '')
   );
-  const projectName = $derived(selectedProject?.title ?? selectedSession?.project ?? '');
+  const projectName = $derived(
+    target?.kind === 'folder-view'
+      ? ''
+      : (selectedProject?.title ?? selectedSession?.project ?? '')
+  );
 
   $effect(() => {
     const activeRoot = root || null;

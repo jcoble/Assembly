@@ -1,18 +1,30 @@
 <script lang="ts">
   import { sessionInspectedTargetStore, sessionSelectionStore } from '@/entities/session';
   import { preferencesStore } from '@/shared/config';
+  import { applyTerminalTheme } from '../lib/ghosttyFactory';
   import WorkspaceTerminal from './WorkspaceTerminal.svelte';
 
   const target = $derived(sessionInspectedTargetStore.target);
   const ownedId = $derived(
-    target?.kind === 'session' ? target.sessionId : (sessionSelectionStore.selectedId ?? null)
+    target === null
+      ? (sessionSelectionStore.selectedId ?? null)
+      : target.kind === 'session'
+        ? target.sessionId
+        : null
   );
   const root = $derived(
     target?.kind === 'folder-view'
       ? target.folder
-      : (target?.checkoutRoot ?? sessionSelectionStore.selected?.checkoutRoot ?? sessionSelectionStore.selected?.root ?? '')
+      : (target?.checkoutRoot ??
+          sessionSelectionStore.selected?.checkoutRoot ??
+          sessionSelectionStore.selected?.root ??
+          '')
   );
-  const terminalKey = $derived(`${preferencesStore.theme}:${ownedId ?? ''}:${root}`);
+  const terminalKey = $derived(`${ownedId ?? ''}:${root}`);
+
+  $effect(() => {
+    applyTerminalTheme(preferencesStore.theme);
+  });
 </script>
 
 <div class="terminal-page">

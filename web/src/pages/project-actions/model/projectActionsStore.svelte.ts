@@ -24,7 +24,6 @@ import {
   STORAGE_WRITE_FAILED_MESSAGE,
   buildProjectActionFromDraft,
   buildProjectActionRows,
-  commandWithEnv,
   describeProjectActionProblem,
   folderName,
   mintProjectActionId,
@@ -38,6 +37,10 @@ import {
   type ProjectActionRow,
   type ProjectActionRunRecord
 } from './projectActionDefinitions';
+import {
+  startOrReplaceProjectAction,
+  stopLiveRunsForAction
+} from './projectActionRunner';
 
 function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -256,6 +259,14 @@ class ProjectActionsStore {
   }
 
   async removeAction(actionId: string): Promise<void> {
+    try {
+      await stopLiveRunsForAction(this.runs, actionId, {
+        stopTerminal: stopProjectActionTerminal,
+        isAbortError: isSocketAbort
+      });
+    } catch {
+      // Best-effort stop before removing the saved definition.
+    }
     this.definitions = this.definitions.filter((definition) => definition.id !== actionId);
     const nextRuns: Record<string, ProjectActionRunRecord> = {};
     for (const run of Object.values(this.runs)) {
@@ -275,24 +286,14 @@ class ProjectActionsStore {
     this.#setBusy(actionId, true);
     this.error = null;
     try {
-      const command = commandWithEnv(definition.script, definition.env);
-      // Spawn an owner-less local command terminal over `.NET` `/socket/terminal`.
-      const info = await startProjectActionTerminal(definition.cwd, command);
+      // Stop any live PTY for this action before spawning a replacement over `.NET` `/socket/terminal`.
+      const { nextRuns } = await startOrReplaceProjectAction(definition, () => this.runs, {
+        startTerminal: startProjectActionTerminal,
+        stopTerminal: stopProjectActionTerminal,
+        isAbortError: isSocketAbort
+      });
       if (this.#disposed) return;
 
-      const nextRuns: Record<string, ProjectActionRunRecord> = {};
-      for (const run of Object.values(this.runs)) {
-        if (run.stackId === definition.id) continue;
-        nextRuns[run.ownedId] = run;
-      }
-      nextRuns[info.id] = {
-        ownedId: info.id,
-        stackId: definition.id,
-        startedAt: Date.now(),
-        exited: info.exitCode !== null && info.exitCode !== undefined,
-        exitCode: info.exitCode ?? null,
-        signal: null
-      };
       this.runs = nextRuns;
       await this.#persistRuns();
       await this.refresh();
