@@ -375,18 +375,21 @@
   ></div>
 {/if}
 
-<!-- Escape anywhere inside closes the screen, like Back. Dialogs portal out
-     of this element, so their Escape closes the dialog instead. -->
-<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+<!-- Escape closes the screen regardless of focus, letting dialogs and menus handle it first. -->
+<svelte:window
+  onkeydown={(event) => {
+    if (event.key !== 'Escape' || event.defaultPrevented || hasChildOverlay) return;
+    event.preventDefault();
+    onBack();
+  }}
+/>
+
 <div
   class="projects-screen"
   role="region"
   aria-label="Projects"
   bind:clientWidth={width}
   data-testid="projects-screen"
-  onkeydown={(event) => {
-    if (event.key === 'Escape' && !hasChildOverlay) onBack();
-  }}
 >
   <header class="flex items-center gap-2">
     <Button variant="ghost" size="sm" onclick={onBack}><ArrowLeft />Back</Button>

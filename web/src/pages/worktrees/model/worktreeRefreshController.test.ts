@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { ProjectWorktree, WorktreeRepositorySummary } from './worktreeRecord.ts';
-import { createWorktreeRefreshController } from './worktreeRefreshController.ts';
+import {
+  createWorktreeActivator,
+  createWorktreeRefreshController
+} from './worktreeRefreshController.ts';
 
 function makeTestAbortScope() {
   let controller = new AbortController();
@@ -118,4 +121,92 @@ test('createWorktreeRefreshController cancels pending git status summary on disp
 
   summaryGate.resolve([{ path: '/repo', ahead: 1, behind: 0, hasUpstream: true, error: null }]);
   assert.deepEqual(await pending, { status: 'aborted' });
+});
+
+test('createWorktreeActivator skips backend refresh on session-state-only updates while refreshing on target/root/reset', () => {
+  type Input = {
+    target: { kind: 'session'; machine: string; sessionId: string; projectId: string | null; checkoutRoot: string | null } | null;
+    root: string | null;
+    sessions: { ownedId: string; state: 'live' | 'background' | 'exited' }[];
+  };
+
+  let activated = false;
+  let latestSessions: Input['sessions'] = [];
+  let refreshCount = 0;
+
+  const activator = createWorktreeActivator<Input>({
+    isActivated: () => activated,
+    targetKey: (target) =>
+      target.kind === 'session'
+        ? `session/${target.machine}/${target.sessionId}/${target.checkoutRoot ?? '-'}`
+        : `folder-view/${target.machine}/${target.projectId}/${target.folder}`,
+    applyInput: (input) => {
+      activated = true;
+      latestSessions = input.sessions;
+    },
+    refresh: () => {
+      refreshCount += 1;
+    }
+  });
+
+  const targetA = {
+    kind: 'session' as const,
+    machine: 'local',
+    sessionId: 's1',
+    projectId: 'p1',
+    checkoutRoot: '/repo'
+  };
+
+  assert.equal(
+    activator.activate({ target: targetA, root: '/repo', sessions: [{ ownedId: 's1', state: 'live' }] }),
+    true
+  );
+  assert.equal(refreshCount, 1);
+  assert.equal(latestSessions[0]?.state, 'live');
+
+  // Same target & root, rail session state flips — updates store reactively, does NOT re-fetch.
+  assert.equal(
+    activator.activate({
+      target: { ...targetA },
+      root: '/repo',
+      sessions: [
+        { ownedId: 's1', state: 'exited' },
+        { ownedId: 's2', state: 'live' }
+      ]
+    }),
+    false
+  );
+  assert.equal(refreshCount, 1);
+  assert.equal(latestSessions.length, 2);
+  assert.equal(latestSessions[0]?.state, 'exited');
+
+  // Changing root refreshes.
+  assert.equal(
+    activator.activate({ target: targetA, root: '/repo-wt', sessions: latestSessions }),
+    true
+  );
+  assert.equal(refreshCount, 2);
+
+  // Changing target refreshes.
+  assert.equal(
+    activator.activate({
+      target: { ...targetA, sessionId: 's2' },
+      root: '/repo-wt',
+      sessions: latestSessions
+    }),
+    true
+  );
+  assert.equal(refreshCount, 3);
+
+  // Resetting (panel unmount/remount) refreshes again for the same target & root.
+  activator.reset();
+  assert.equal(
+    activator.activate({
+      target: { ...targetA, sessionId: 's2' },
+      root: '/repo-wt',
+      sessions: latestSessions
+    }),
+    true
+  );
+  assert.equal(refreshCount, 4);
 });

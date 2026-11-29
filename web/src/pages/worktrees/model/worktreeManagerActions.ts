@@ -27,6 +27,7 @@ import {
   worktreeManager
 } from './worktreeManagerStore.svelte';
 import {
+  createWorktreeActivator,
   createWorktreeRefreshController,
   type WorktreeRefreshController
 } from './worktreeRefreshController';
@@ -34,7 +35,13 @@ import {
 export const NO_PROJECT_MESSAGE =
   'Pick a session and this will show the worktrees of the repository it belongs to.';
 
-let loadedKey: string | null = null;
+interface WorktreeActivationInput {
+  target: WorkbenchTarget | null;
+  root: string | null;
+  projectName?: string;
+  sessions: WorktreeSessionInput[];
+}
+
 let refreshController: WorktreeRefreshController = buildController();
 
 function buildController(): WorktreeRefreshController {
@@ -48,27 +55,17 @@ function buildController(): WorktreeRefreshController {
   });
 }
 
-function inputKey(
-  target: WorkbenchTarget | null,
-  root: string | null,
-  sessions: WorktreeSessionInput[]
-): string {
-  const targetPart = target ? workbenchTargetKey(target) : '';
-  return `${targetPart}|${root ?? ''}|${sessions.map((s) => `${s.ownedId}@${s.cwd}:${s.state}`).join(',')}`;
-}
+const activator = createWorktreeActivator<WorktreeActivationInput>({
+  isActivated: () => worktreeManager.activated,
+  targetKey: workbenchTargetKey,
+  applyInput: setWorktreeManagerInput,
+  refresh: () => {
+    void refreshWorktrees();
+  }
+});
 
-export function activateWorktrees(input: {
-  target: WorkbenchTarget | null;
-  root: string | null;
-  projectName?: string;
-  sessions: WorktreeSessionInput[];
-}): void {
-  const key = inputKey(input.target, input.root, input.sessions);
-  const firstTime = !worktreeManager.activated;
-  setWorktreeManagerInput(input);
-  if (!firstTime && key === loadedKey) return;
-  loadedKey = key;
-  void refreshWorktrees();
+export function activateWorktrees(input: WorktreeActivationInput): void {
+  activator.activate(input);
 }
 
 export async function refreshWorktrees(): Promise<void> {
@@ -142,5 +139,5 @@ export async function archiveWorktree(path: string): Promise<void> {
 export function disposeWorktrees(): void {
   refreshController.dispose();
   refreshController = buildController();
-  loadedKey = null;
+  activator.reset();
 }

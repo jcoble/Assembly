@@ -40,6 +40,50 @@ export interface WorktreeRefreshController {
   dispose: () => void;
 }
 
+export interface WorktreeActivationDeps<
+  TInput extends { target: WorkbenchTarget | null; root: string | null }
+> {
+  isActivated: () => boolean;
+  targetKey: (target: WorkbenchTarget) => string;
+  applyInput: (input: TInput) => void;
+  refresh: () => void;
+}
+
+export interface WorktreeActivator<
+  TInput extends { target: WorkbenchTarget | null; root: string | null }
+> {
+  activate: (input: TInput) => boolean;
+  reset: () => void;
+}
+
+/**
+ * Gates backend worktree refreshes strictly on `(target, root)` while still
+ * applying every input update reactively so rail session state changes update
+ * `worktreeManager.sessions` in memory without causing RPC storms.
+ */
+export function createWorktreeActivator<
+  TInput extends { target: WorkbenchTarget | null; root: string | null }
+>(deps: WorktreeActivationDeps<TInput>): WorktreeActivator<TInput> {
+  let loadedKey: string | null = null;
+
+  return {
+    activate(input): boolean {
+      const targetPart = input.target ? deps.targetKey(input.target) : '';
+      const key = `${targetPart}|${input.root ?? ''}`;
+      const firstTime = !deps.isActivated();
+      deps.applyInput(input);
+      if (!firstTime && key === loadedKey) return false;
+      loadedKey = key;
+      deps.refresh();
+      return true;
+    },
+
+    reset(): void {
+      loadedKey = null;
+    }
+  };
+}
+
 function defaultIsAbort(error: unknown): boolean {
   return error instanceof Error && error.name === 'AbortError';
 }
