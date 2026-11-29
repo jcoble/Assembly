@@ -1,9 +1,12 @@
 <script lang="ts">
   import { untrack } from 'svelte';
+  import { sessionSelectionStore } from '@/entities/session';
   import { workflowRunStore } from '@/entities/workflow-run';
-  import { ProviderUpdateControl } from '@/features/provider-updates';
+  import { ProviderCliUpdateControl, ProviderUpdateControl } from '@/features/provider-updates';
   import { RemoteConnections } from '@/features/remote-connections';
   import { SessionRail } from '@/features/session-rail';
+  import { AgentMailPage } from '@/pages/agent-mail';
+  import { BuildBoardPage } from '@/pages/build-board';
   import { GitChangesPage } from '@/pages/git-changes';
   import { GitHistoryPage } from '@/pages/git-history';
   import { ProjectsPage } from '@/pages/projects';
@@ -12,6 +15,7 @@
   import { SettingsPage } from '@/pages/settings';
   import { UsagePage } from '@/pages/usage';
   import { WebBrowserPage } from '@/pages/web-browser';
+  import { WorkflowsPage } from '@/pages/workflows';
   import { engineStreamStore, socketConnectionStore } from '@/shared/api';
   import { getNativeChatSlotBridge } from '@/shared/native-host';
   import { workbenchNavigationStore } from '@/shared/routing';
@@ -78,11 +82,28 @@
         <section class="full-frame-card">
           <ProjectsPage />
         </section>
+      {:else if workbenchNavigationStore.fullFrameScreen === 'workflows'}
+        <section class="full-frame-card">
+          <WorkflowsPage
+            root={sessionSelectionStore.selected?.checkoutRoot ?? sessionSelectionStore.selected?.root ?? ''}
+            machine={sessionSelectionStore.selected?.machine ?? null}
+            onBack={() => workbenchNavigationStore.openFullFrame(null)}
+          />
+        </section>
+      {:else if workbenchNavigationStore.fullFrameScreen === 'build-board'}
+        <section class="full-frame-card">
+          <BuildBoardPage onBack={() => workbenchNavigationStore.openFullFrame(null)} />
+        </section>
+      {:else if workbenchNavigationStore.fullFrameScreen === 'agent-mail'}
+        <section class="full-frame-card">
+          <AgentMailPage onBack={() => workbenchNavigationStore.openFullFrame(null)} />
+        </section>
       {:else if workbenchNavigationStore.fullFrameScreen === 'settings'}
         {#snippet remoteConnections()}
           <RemoteConnections>
             {#snippet remoteProviders(machineName)}
               <ProviderUpdateControl profileId={machineName} {machineName} />
+              <ProviderCliUpdateControl profileId={machineName} {machineName} />
             {/snippet}
           </RemoteConnections>
         {/snippet}

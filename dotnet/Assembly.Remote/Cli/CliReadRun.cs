@@ -41,7 +41,7 @@ internal static class CliReadRun
 
     // Console stdin is a synchronous pipe on Unix; cancelling Stream.ReadAsync does not reliably unblock it.
     // poll waits for either SSH lifetime EOF or our owned cancellation pipe, with no repeated timer.
-    private static async Task<byte[]> ReadInput(CancellationTokenSource stop, bool request)
+    internal static async Task<byte[]> ReadInput(CancellationTokenSource stop, bool request)
     {
         var descriptors = new int[2];
         if (pipe(descriptors) != 0) throw new IOException("Input unavailable.");

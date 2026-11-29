@@ -36,6 +36,41 @@ internal sealed class RemoteCliCheck(TimeProvider time)
                 throw RemoteCliCapture.Unavailable();
         }
     }
+
+    internal async Task<RemoteCliUpdateResult> UpdateAsync(RemoteCliCaptureData capture, RemoteCliUpdateRequest request, CancellationToken ct)
+    {
+        if (request.MachineId != capture.MachineId || !AccountContext.IsValid(request.AccountContext))
+            throw RemoteCliCapture.Unavailable();
+        if (request.TargetVersion is not null && !CliVersion.IsStable(request.TargetVersion))
+            throw RemoteCliCapture.Unavailable();
+        var target = capture.Targets.SingleOrDefault(t => t.Descriptor.Id == request.ProviderId &&
+            t.ConfigurationTargetId == request.ConfigurationTargetId && t.AccountContext == request.AccountContext)
+            ?? throw RemoteCliCapture.Unavailable();
+        var launcher = new AgentsOnlyLauncher(() => RemoteCliCapture.ReadCurrentAgents(capture));
+        Validate();
+        try
+        {
+            var outcome = await new CliCommand(time).UpdateAsync(launcher, target.Descriptor, target.Environment, request.TargetVersion, ct);
+            Validate();
+            ct.ThrowIfCancellationRequested();
+            return new(capture.MachineId, capture.InstallationId, request.ProviderId, request.AccountContext,
+                request.ConfigurationTargetId, outcome.PreviousVersion, outcome.InstalledVersion, outcome.Updated, outcome.Message, null);
+        }
+        catch (Assembly.Application.Common.Calls.CallFailed error)
+        {
+            return new(capture.MachineId, capture.InstallationId, request.ProviderId, request.AccountContext,
+                request.ConfigurationTargetId, null, null, false, error.Message, error.Reason ?? "update_failed");
+        }
+
+        void Validate()
+        {
+            ConfigTargetIdentity.Validate(launcher, target.Descriptor, target.Environment);
+            CliCommand.RequireSelectedConfiguration(launcher, target.Descriptor, target.Environment);
+            if (ConfigTargetIdentity.Of(target.Descriptor, target.Environment) != request.ConfigurationTargetId ||
+                AccountContext.Of(target.Descriptor, k => target.Environment.GetValueOrDefault(k)) != request.AccountContext)
+                throw RemoteCliCapture.Unavailable();
+        }
+    }
 }
 
 // A configuration reader, with every launch/workspace operation unavailable. The fixed CLI probe never calls them.
