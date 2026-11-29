@@ -1,16 +1,24 @@
 <script lang="ts">
   import { onDestroy, tick, untrack } from 'svelte';
+  import { untrack } from 'svelte';
+  import { sessionSelectionStore } from '@/entities/session';
   import { workflowRunStore } from '@/entities/workflow-run';
-  import { ProviderUpdateControl } from '@/features/provider-updates';
+  import { ProviderCliUpdateControl, ProviderUpdateControl } from '@/features/provider-updates';
   import { RemoteConnections } from '@/features/remote-connections';
   import { SessionRail } from '@/features/session-rail';
   import { CodeEditorPage } from '@/pages/code-editor';
+  import { AgentMailPage } from '@/pages/agent-mail';
+  import { BuildBoardPage } from '@/pages/build-board';
   import { GitChangesPage } from '@/pages/git-changes';
   import { GitHistoryPage } from '@/pages/git-history';
   import { ProblemsPage } from '@/pages/problems';
   import { ProjectsPage } from '@/pages/projects';
   import { PullRequestsPage } from '@/pages/pull-requests';
+  import { ResourceManagerPage, type ResourceManagerTab } from '@/pages/resource-manager';
   import { SettingsPage } from '@/pages/settings';
+  import { UsagePage } from '@/pages/usage';
+  import { WebBrowserPage } from '@/pages/web-browser';
+  import { WorkflowsPage } from '@/pages/workflows';
   import { engineStreamStore, socketConnectionStore } from '@/shared/api';
   import { appSettingsStore } from '@/shared/config';
   import { getNativeChatSlotBridge } from '@/shared/native-host';
@@ -24,6 +32,8 @@
   const nativeBridge = getNativeChatSlotBridge();
   let chatSlotEl = $state<HTMLDivElement | null>(null);
   let centerAreaEl = $state<HTMLElement | null>(null);
+  let resourceOverlayTab = $state<ResourceManagerTab | null>(null);
+  let usageOverlayOpen = $state(false);
 
   let dragStartRailWidth = 0;
   let dragStartRightWidth = 0;
@@ -183,11 +193,28 @@
         <section class="full-frame-card">
           <ProjectsPage />
         </section>
+      {:else if workbenchNavigationStore.fullFrameScreen === 'workflows'}
+        <section class="full-frame-card">
+          <WorkflowsPage
+            root={sessionSelectionStore.selected?.checkoutRoot ?? sessionSelectionStore.selected?.root ?? ''}
+            machine={sessionSelectionStore.selected?.machine ?? null}
+            onBack={() => workbenchNavigationStore.openFullFrame(null)}
+          />
+        </section>
+      {:else if workbenchNavigationStore.fullFrameScreen === 'build-board'}
+        <section class="full-frame-card">
+          <BuildBoardPage onBack={() => workbenchNavigationStore.openFullFrame(null)} />
+        </section>
+      {:else if workbenchNavigationStore.fullFrameScreen === 'agent-mail'}
+        <section class="full-frame-card">
+          <AgentMailPage onBack={() => workbenchNavigationStore.openFullFrame(null)} />
+        </section>
       {:else if workbenchNavigationStore.fullFrameScreen === 'settings'}
         {#snippet remoteConnections()}
           <RemoteConnections>
             {#snippet remoteProviders(machineName)}
               <ProviderUpdateControl profileId={machineName} {machineName} />
+              <ProviderCliUpdateControl profileId={machineName} {machineName} />
             {/snippet}
           </RemoteConnections>
         {/snippet}
@@ -256,6 +283,8 @@
                 target={secondary.payload?.target ?? null}
                 prNumber={secondary.payload?.number ?? null}
               />
+            {:else if secondary.kind === 'web-browser'}
+              <WebBrowserPage initialUrl={secondary.payload?.url ?? ''} />
             {:else}
               <div class="secondary-placeholder">
                 <h3>{secondary.title}</h3>
@@ -320,7 +349,27 @@
     {/if}
   </div>
 
-  <WorkbenchStatusStrip />
+  <WorkbenchStatusStrip
+    onOpenResourceWorkspace={(tab) => {
+      usageOverlayOpen = false;
+      resourceOverlayTab = tab;
+    }}
+    onOpenUsageWorkspace={() => {
+      resourceOverlayTab = null;
+      usageOverlayOpen = true;
+    }}
+  />
+
+  {#if resourceOverlayTab !== null}
+    <ResourceManagerPage
+      initialTab={resourceOverlayTab}
+      onClose={() => (resourceOverlayTab = null)}
+    />
+  {/if}
+
+  {#if usageOverlayOpen}
+    <UsagePage onClose={() => (usageOverlayOpen = false)} />
+  {/if}
 </div>
 
 <style>

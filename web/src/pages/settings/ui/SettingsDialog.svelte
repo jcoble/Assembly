@@ -127,9 +127,9 @@
     const before = settings.intelligence.languageServers;
     settings.intelligence.languageServers = enabled;
     try {
-      await setLanguageServersEnabled(enabled);
+      const result = await setLanguageServersEnabled(enabled);
       languageServersSupported = true;
-      languageServersNote = null;
+      languageServersNote = result.message || null;
     } catch (error) {
       settings.intelligence.languageServers = before;
       languageServersNote = presentError(error).summary;
@@ -140,9 +140,8 @@
     const before = settings.intelligence.languageServerEnabled[id];
     settings.intelligence.languageServerEnabled[id] = enabled;
     try {
-      await setLanguageServerEnabled(id, enabled);
-      const { [id]: _cleared, ...rest } = languageServerNotes;
-      languageServerNotes = rest;
+      const result = await setLanguageServerEnabled(id, enabled);
+      languageServerNotes = { ...languageServerNotes, [id]: result.message };
     } catch (error) {
       settings.intelligence.languageServerEnabled[id] = before;
       languageServerNotes = { ...languageServerNotes, [id]: presentError(error).summary };

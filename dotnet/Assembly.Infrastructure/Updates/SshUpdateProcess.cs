@@ -15,10 +15,13 @@ internal sealed class SshUpdateProcess(TimeProvider time)
 {
     private const int StdoutLimit = 64 * 1024, StderrLimit = 16 * 1024;
 
-    // Output remains private bytes until the remote check reader validates the safe result contract.
-    internal async Task<byte[]> ReadAsync(SshCliReadInvocation captured, CancellationToken caller, CancellationToken hostStop)
+    // Output remains private bytes until the remote reader validates the safe result contract.
+    internal Task<byte[]> ReadAsync(SshCliReadInvocation captured, CancellationToken caller, CancellationToken hostStop) =>
+        ReadAsync(captured, caller, hostStop, TimeSpan.FromSeconds(20));
+
+    internal async Task<byte[]> ReadAsync(SshCliReadInvocation captured, CancellationToken caller, CancellationToken hostStop, TimeSpan timeout)
     {
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20), time);
+        using var deadline = new CancellationTokenSource(timeout, time);
         using var overflow = new CancellationTokenSource();
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(caller, hostStop, deadline.Token, overflow.Token);
         var remoteChildren = captured.RemoteChildren;

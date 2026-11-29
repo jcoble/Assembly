@@ -14,10 +14,21 @@
   } from '@lucide/svelte';
   import { OtherProjectPicker } from '@/features/other-project-picker';
   import { FileExplorerPage } from '@/pages/file-explorer';
+  import { NotionTasksPage } from '@/pages/notion-tasks';
+  import { agentMailFilterStore } from '@/features/agent-mail';
+  import { AgentsPage } from '@/pages/agents';
   import { ProjectActionShortcuts, ProjectActionsPage } from '@/pages/project-actions';
+  import { SessionContextPage } from '@/pages/session-context';
+  import { SessionHistoryPage } from '@/pages/session-history';
   import { SourceControlPage } from '@/pages/source-control';
   import { TerminalPage } from '@/pages/terminal';
+  import {
+    listWorkflowOwnerInboxSteps,
+    WorkflowOwnerInbox,
+    WorkflowRunsDrawer
+  } from '@/pages/workflows';
   import { WorktreesPage } from '@/pages/worktrees';
+  import { engineStreamStore } from '@/shared/api';
   import {
     RIGHT_CORE_TABS,
     RIGHT_OVERFLOW_TABS,
@@ -27,6 +38,16 @@
   } from '@/shared/routing';
 
   let overflowOpen = $state(false);
+
+  const inboxWaitingStepCount = $derived.by(() => {
+    void engineStreamStore.revision;
+    return listWorkflowOwnerInboxSteps().length;
+  });
+
+  function showRunMessages(runId: string, label: string, runMachine: string | null = null): void {
+    agentMailFilterStore.setRunFilter(runId, label, runMachine);
+    workbenchNavigationStore.openFullFrame('agent-mail');
+  }
 
   const coreMeta: Record<RightCoreTabId, { label: string; icon: typeof FileText }> = {
     'file-explorer': { label: 'Files', icon: FileText },
@@ -146,12 +167,41 @@
       <FileExplorerPage visible={workbenchNavigationStore.rightPanelOpen} />
     {:else if workbenchNavigationStore.activeRightTab === 'source-control'}
       <SourceControlPage visible={workbenchNavigationStore.rightPanelOpen} />
+    {:else if workbenchNavigationStore.activeRightTab === 'notion-tasks'}
+      <NotionTasksPage />
+    {:else if workbenchNavigationStore.activeRightTab === 'agents'}
+      <AgentsPage
+        visible={workbenchNavigationStore.rightPanelOpen}
+        {inboxWaitingStepCount}
+        onShowRunMessages={showRunMessages}
+        onOpenWorkflows={() => workbenchNavigationStore.openFullFrame('workflows')}
+      >
+        {#snippet workflowsTab(ctx)}
+          <WorkflowRunsDrawer
+            visible={ctx.visible}
+            root={ctx.root}
+            machine={ctx.machine}
+            onShowMessages={ctx.onShowRunMessages}
+          />
+        {/snippet}
+        {#snippet inboxTab(ctx)}
+          <WorkflowOwnerInbox
+            visible={ctx.visible}
+            sessions={ctx.sessions}
+            onStepCountChange={ctx.onStepCountChange}
+          />
+        {/snippet}
+      </AgentsPage>
     {:else if workbenchNavigationStore.activeRightTab === 'worktrees'}
       <WorktreesPage />
     {:else if workbenchNavigationStore.activeRightTab === 'terminal'}
       <TerminalPage />
     {:else if workbenchNavigationStore.activeRightTab === 'project-actions'}
       <ProjectActionsPage />
+    {:else if workbenchNavigationStore.activeRightTab === 'session-context'}
+      <SessionContextPage visible={workbenchNavigationStore.rightPanelOpen} />
+    {:else if workbenchNavigationStore.activeRightTab === 'session-history'}
+      <SessionHistoryPage visible={workbenchNavigationStore.rightPanelOpen} />
     {:else}
       <div class="empty-hint">
         <strong>{workbenchNavigationStore.activeRightTab}</strong> — Wave 1 lane mounts here (1:1 port of old app).
