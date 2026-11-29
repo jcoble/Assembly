@@ -232,7 +232,10 @@ public sealed class DesktopBackend : IAsyncDisposable
         {
             WorkflowSchema.Open(db);
             var preferences = new PreferenceStore(db);
-            var utility = new AcpUtilityModel(agentsFile is { } configuredAgents ? configuredAgents : launcher.Agents, () => preferences.Read("utilityModel"), TimeProvider.System, log);
+            hostStop = new CancellationTokenSource();
+            cliHttp = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false });
+            settingsFeatures = new DesktopSettingsFeatures(home, db, launcher, agentsFile, cliHttp, hostStop.Token, log);
+            var utility = settingsFeatures.UtilityModel;
             var sessionLimits = new SessionLimits(
                 () => SessionLimitPreferences.Depth(preferences.Read("sessions.depthLimit")),
                 () => SessionLimitPreferences.Children(preferences.Read("sessions.childLimit")));
@@ -282,7 +285,6 @@ public sealed class DesktopBackend : IAsyncDisposable
                 }
                 catch (CallFailed) { return false; }
             }
-            hostStop = new CancellationTokenSource();
             helperCards = new EngineHelperCards(db, TimeProvider.System, log, sessionStore);
             var owningHome = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
             var projectRoots = new ProjectRoots(projectStore);
@@ -400,7 +402,6 @@ public sealed class DesktopBackend : IAsyncDisposable
                     new LinkTaskTool(gate), new GetSessionTitleTool(gate), new BoardUpdateTool(gate, board)]);
             var sessionSources = new Assembly.Infrastructure.Engine.Sessions.SessionRowSources(db, sessionStore, machines, connections, remoteHistorySync);
             var door = new EngineDoor(engine, sessionStore, machines, attachments, TimeProvider.System, answers, hub, sessionSources);
-            cliHttp = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false });
             var notionHttp = new Assembly.Infrastructure.Notion.NotionHttp(cliHttp);
             var notionSettings = new Assembly.Application.Features.Notion.NotionSettings(db, new Assembly.Infrastructure.Security.MacKeychain(), notionHttp, TimeProvider.System);
             notionHttp.Bind(notionSettings);
@@ -434,7 +435,6 @@ public sealed class DesktopBackend : IAsyncDisposable
             var projectPrActions = new ProjectPullRequestActions(projectPrReads, gitOperations, sessionGit, machineForward);
             var fileOwners = new FileOwner(sessionStore, db, projectRoots);
             routedTerminals = new RoutedTerminals(terminals, sessionStore, machines, topics, work);
-            settingsFeatures = new DesktopSettingsFeatures(home, db, launcher, agentsFile, cliHttp, hostStop.Token, log);
             app = ApiServer.Build(new ApiServices(hub, sessionStore, machines, attachments, token, mcp, db.Writer, topics,
                 [.. settingsFeatures.All, notion, new Assembly.Infrastructure.Remote.SshHostsFeature(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)), cliUpdates, updates, new InstalledCalls(launcher, TimeProvider.System), new ProviderRuntimeCalls(engine.Machine, agentsFile, machineForward, providerRuntimeSubscriptions), new Assembly.Infrastructure.Engine.Messages.MessagesCalls(engine, db, machineForward), new EngineCalls(engine, TimeProvider.System, answers, machineForward, starts, door, new WorkflowCommandRecovery(db, Path.Combine(home, "workflow-proof"))), new Assembly.Infrastructure.Engine.Workflows.WorkflowCalls(engine, machineForward, project => Assembly.Infrastructure.Engine.Workflows.WorkflowCalls.DefinitionRoot(new ProjectRoots(projectStore), project), projects: projectStore, connections: connections), ownerMachineCalls, new SessionTitleCalls(engine, sessionStore, machineForward), new Assembly.Infrastructure.Engine.Sessions.SessionOpenCalls(db, engine, sessionStore, machines, connections), new ProvidersFeature(challenges, localEngineMachine: engine.Machine, readRemoteChallenge: signInRelay.ReadChallengeAsync, submitRemoteCode: signInRelay.SubmitCodeAsync, acknowledgeRemoteUrl: signInRelay.AcknowledgeUrlAsync), new TerminalFeature(routedTerminals), workflowCalls, new PreferencesFeature(db), clock, new RowsFeature(hub, store, sessionStore, machines, new DiskPathProbe(), owningHome, sessionSources, remoteHistoryStore, remoteHistorySync), new SessionsFeature(sessionStore, machines, sessionSources, projectRoots, engine.Machine, owningHome,
                         (args, call) => connections.CreateSessionAsync(db, projectStore, engine.Machine, args, call),

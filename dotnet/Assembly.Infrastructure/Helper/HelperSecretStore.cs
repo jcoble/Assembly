@@ -22,14 +22,42 @@ internal sealed class HelperSecretStore(string fallbackFile, TimeProvider time, 
     private const int MacSecurityNotFound = 44;
     private readonly SemaphoreSlim _fileGate = new(1, 1);
 
-    internal static bool ShouldUseOsKeyring(string home)
+    internal static bool ShouldUseOsKeyring(string home) =>
+        ShouldUseOsKeyring(
+            home,
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            Path.GetTempPath(),
+            Environment.GetEnvironmentVariable,
+            OperatingSystem.IsMacOS() || OperatingSystem.IsLinux());
+
+    internal static bool ShouldUseOsKeyring(
+        string home,
+        string userHome,
+        string tempPath,
+        Func<string, string?> getEnv,
+        bool supportedOs)
     {
-        if (Environment.GetEnvironmentVariable("ASSEMBLY_DISABLE_OS_KEYRING") == "1") return false;
-        var fullHome = Path.GetFullPath(home);
-        var fullTemp = Path.GetFullPath(Path.GetTempPath());
-        if (fullHome.StartsWith(fullTemp, StringComparison.Ordinal)) return false;
-        return OperatingSystem.IsMacOS() || OperatingSystem.IsLinux();
+        if (!supportedOs) return false;
+        if (getEnv("ASSEMBLY_DISABLE_OS_KEYRING") == "1") return false;
+        if (!string.IsNullOrEmpty(getEnv("ASSEMBLY_DEV_CHECKOUT"))) return false;
+        if (!string.IsNullOrEmpty(getEnv("ASSEMBLY_LANE"))) return false;
+        if (!string.IsNullOrEmpty(getEnv("ASSEMBLY_UI_CHECK_PROFILE"))) return false;
+        var fullHome = NormalizePath(home);
+        var fullTemp = NormalizePath(tempPath);
+        if (fullHome.Equals(fullTemp, StringComparison.Ordinal) ||
+            fullHome.StartsWith(fullTemp + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+            return false;
+        if (string.IsNullOrWhiteSpace(userHome)) return false;
+        var defaultHome = NormalizePath(Path.Combine(userHome, "assembly-dotnet", "mac"));
+        var macAppSupport = NormalizePath(Path.Combine(userHome, "Library", "Application Support", "Assembly"));
+        var linuxLocalShare = NormalizePath(Path.Combine(userHome, ".local", "share", "assembly"));
+        return string.Equals(fullHome, defaultHome, StringComparison.Ordinal)
+            || string.Equals(fullHome, macAppSupport, StringComparison.Ordinal)
+            || string.Equals(fullHome, linuxLocalShare, StringComparison.Ordinal);
     }
+
+    private static string NormalizePath(string path) =>
+        Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
 
     public async Task<byte[]?> GetAsync(string service, string account, CancellationToken ct)
     {
@@ -48,7 +76,10 @@ internal sealed class HelperSecretStore(string fallbackFile, TimeProvider time, 
         ct.ThrowIfCancellationRequested();
         ValidateKey(service, account);
         if (useOsKeyring && await TryPutOsAsync(service, account, value, ct))
+        {
+            await DeleteFallbackAsync(service, account, ct);
             return;
+        }
         await PutFallbackAsync(service, account, value, ct);
     }
 

@@ -104,11 +104,7 @@ internal sealed class SourceIntelligenceFeature : IFeature
                 scope.Execute(UpsertPreference, new SqlArg("$key", SettingsKey), new SqlArg("$value", json));
                 _enabled = args.Enabled;
             }
-            var message = !args.Enabled && stopped > 0
-                ? $"Language servers are off and {stopped} running {(stopped == 1 ? "server was" : "servers were")} stopped."
-                : changed
-                    ? $"Language servers are {(args.Enabled ? "on" : "off")}."
-                    : $"Language servers were already {(args.Enabled ? "on" : "off")}.";
+            var message = DescribeLanguageServersToggle(args.Enabled, changed, stopped);
             return new(args.Enabled, stopped, message);
         };
     }
@@ -138,13 +134,42 @@ internal sealed class SourceIntelligenceFeature : IFeature
                 scope.Execute(UpsertPreference, new SqlArg("$key", SettingsKey), new SqlArg("$value", json));
                 _servers[canonical] = args.Enabled;
             }
-            var message = !args.Enabled && stopped > 0
-                ? $"The {canonical} language server is off and has been stopped."
-                : changed
-                    ? $"The {canonical} language server is {(args.Enabled ? "on" : "off")}."
-                    : $"The {canonical} language server was already {(args.Enabled ? "on" : "off")}.";
+            var message = DescribeLanguageServerToggle(canonical, args.Enabled, changed, stopped);
             return new(canonical, args.Enabled, stopped, message);
         };
+    }
+
+    private static string DescribeLanguageServersToggle(bool enabled, bool changed, int stoppedServers)
+    {
+        if (enabled)
+            return changed
+                ? "Language servers are back on. One starts the next time you open a file in a project that has language intelligence on."
+                : "Language servers were already on.";
+        return stoppedServers switch
+        {
+            0 => "Language servers are off. None was running, so nothing had to be stopped. Files still open with colouring and the built-in index.",
+            1 => "Language servers are off and the running one has been stopped. Files still open with colouring and the built-in index.",
+            var count => $"Language servers are off and the {count} running ones have been stopped. Files still open with colouring and the built-in index."
+        };
+    }
+
+    private static string DescribeLanguageServerToggle(string canonical, bool enabled, bool changed, int stoppedServers)
+    {
+        if (canonical == "csharp")
+        {
+            if (enabled)
+                return changed
+                    ? "The C# language server is back on. It starts the next time you open a C# file, and takes a minute to read the solution."
+                    : "The C# language server was already on.";
+            return stoppedServers > 0
+                ? "The C# language server is off and the running one has been stopped, freeing its memory. Reference counts and project search still work; mistake squiggles and precise go-to-definition do not."
+                : "The C# language server is off. It was not running, so nothing had to be stopped. Reference counts and project search still work; mistake squiggles and precise go-to-definition do not.";
+        }
+        if (!enabled && stoppedServers > 0)
+            return $"The {canonical} language server is off and has been stopped.";
+        if (changed)
+            return $"The {canonical} language server is {(enabled ? "on" : "off")}.";
+        return $"The {canonical} language server was already {(enabled ? "on" : "off")}.";
     }
 
     internal static string? CanonicalLanguage(string? language) => language?.Trim().ToLowerInvariant() switch

@@ -49,6 +49,7 @@ public sealed class SourceIntelligenceTests
         Assert.Equal("rust", rustOff.GetProperty("result").GetProperty("language").GetString());
         Assert.False(rustOff.GetProperty("result").GetProperty("enabled").GetBoolean());
         Assert.Equal(1, rustOff.GetProperty("result").GetProperty("stoppedServers").GetInt32());
+        Assert.Equal("The rust language server is off and has been stopped.", rustOff.GetProperty("result").GetProperty("message").GetString());
         Assert.Equal(["rust"], runtime.StoppedLanguages);
         Assert.False(feature.IsEnabled("rust"));
         Assert.True(feature.IsEnabled("csharp"));
@@ -59,8 +60,22 @@ public sealed class SourceIntelligenceTests
         Assert.Equal("result", allOff.GetProperty("t").GetString());
         Assert.False(allOff.GetProperty("result").GetProperty("enabled").GetBoolean());
         Assert.Equal(2, allOff.GetProperty("result").GetProperty("stoppedServers").GetInt32());
+        Assert.Equal("Language servers are off and the 2 running ones have been stopped. Files still open with colouring and the built-in index.",
+            allOff.GetProperty("result").GetProperty("message").GetString());
         Assert.Equal(1, runtime.StopAllCalls);
         Assert.False(feature.IsEnabled("csharp"));
+
+        // Disable csharp -> matches mac-command-bar C# off wording.
+        await Send(socket, new { t = "call", id = 4, feature = "sourceIntelligence", method = "setLanguageServerEnabled", args = new { language = "csharp", enabled = false } });
+        var csOff = await Read(socket);
+        Assert.Equal("The C# language server is off and the running one has been stopped, freeing its memory. Reference counts and project search still work; mistake squiggles and precise go-to-definition do not.",
+            csOff.GetProperty("result").GetProperty("message").GetString());
+
+        // Re-enable csharp so persisted check below stays identical.
+        await Send(socket, new { t = "call", id = 5, feature = "sourceIntelligence", method = "setLanguageServerEnabled", args = new { language = "csharp", enabled = true } });
+        var csOn = await Read(socket);
+        Assert.Equal("The C# language server is back on. It starts the next time you open a C# file, and takes a minute to read the solution.",
+            csOn.GetProperty("result").GetProperty("message").GetString());
 
         // Unsupported language returns bad_args.
         await Send(socket, new { t = "call", id = 3, feature = "sourceIntelligence", method = "setLanguageServerEnabled", args = new { language = "cobol", enabled = false } });

@@ -16,14 +16,13 @@ import {
 import { presentError } from '@/shared/lib';
 import {
   runProviderCliCheck,
+  unwrapConfigurationTargetId,
   type CliStatus,
   type CliUpdateState,
   type ProviderCliUpdateTransport
 } from './providerCliUpdateCoordinator';
 
 export type { CliStatus, CliUpdateState };
-
-const CONFIGURATION_TARGET_ID_RE = /^[0-9a-f]{64}$/;
 
 function findMachine(machineName?: string): MachineSummary | null {
   if (machineName) {
@@ -88,15 +87,12 @@ export async function updateProviderCli(
       if (owner.aborted) return;
     }
     const agent = agents.find((entry) => entry.id === provider);
-    const targetId = agent?.targetId;
+    const targetId = unwrapConfigurationTargetId(agent?.targetId, {
+      isRemote: Boolean(machineName),
+      machineId
+    });
     const accountContext = agent?.accountContext;
-    if (
-      !machineId ||
-      !agent ||
-      typeof targetId !== 'string' ||
-      !CONFIGURATION_TARGET_ID_RE.test(targetId) ||
-      typeof accountContext !== 'string'
-    ) {
+    if (!machineId || !agent || !targetId || typeof accountContext !== 'string') {
       state.message = `${label}: CLI target configuration is not available yet. Click Read CLI versions first.`;
       return;
     }

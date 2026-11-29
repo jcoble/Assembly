@@ -158,6 +158,81 @@ public sealed class HelperFeatureTests
         }
     }
 
+    [Fact]
+    public async Task Utility_model_CompleteAsync_routes_via_api_key_and_respects_legacy_off_preference()
+    {
+        var home = Directory.CreateTempSubdirectory("assembly-helper-utility-").FullName;
+        try
+        {
+            using var dbFile = new TempDatabase();
+            using var db = TestDatabase.Open(dbFile.Path);
+            var time = new FakeTimeProvider();
+            using var secrets = new HelperSecretStore(Path.Combine(home, "secrets", "helper-keys.json"), time, useOsKeyring: false);
+            var handler = new FakeApiHandler();
+            using var http = new HttpClient(handler);
+            var cliCalls = 0;
+            IReadOnlyList<AgentDescriptor> configured =
+            [
+                new("claude", "Claude Code", "/bin/true", [], null, Cli: "claude", VendorFamily: "claude")
+            ];
+            var feature = new HelperFeature(db, () => configured, secrets, http, time, default,
+                (_, _, _) =>
+                {
+                    cliCalls++;
+                    return Task.FromResult(new UtilityResult(UtilityStatus.Succeeded, "CLI Title", null));
+                });
+
+            // 1. Legacy preferences.utilityModel = "\"off\"" disables default fallback.
+            db.Writer.Write("test.legacy-off", scope => scope.Execute(
+                "INSERT INTO preferences(key, value) VALUES ($key, $value) ON CONFLICT(key) DO UPDATE SET value = excluded.value;",
+                new Assembly.Application.Common.Database.SqlArg("$key", HelperFeature.UtilityModelKey),
+                new Assembly.Application.Common.Database.SqlArg("$value", "\"off\"")));
+            var viewOff = await feature.ReadSettingsAsync(new(), new(default, "t", Peer: new OwnerPeer()));
+            Assert.Null(viewOff.Vendor);
+            var offResult = await feature.CompleteAsync("Name this chat", default);
+            Assert.Equal(UtilityStatus.Unavailable, offResult.Status);
+            Assert.Equal("utility_off", offResult.Reason);
+
+            // 2. Switching to API route without key returns Unavailable(utility_no_key), never invoking CLI.
+            var writeApi = await feature.WriteSettingsAsync(new("claude", "claude-haiku-4-5", "api"), new(default, "t", Peer: new OwnerPeer()));
+            _ = db.Writer.Write("test.write-api", writeApi);
+            var missingKey = await feature.CompleteAsync("Name this chat", default);
+            Assert.Equal(UtilityStatus.Unavailable, missingKey.Status);
+            Assert.Equal("utility_no_key", missingKey.Reason);
+            Assert.Equal(0, cliCalls);
+
+            // 3. Saving API key powers IUtilityModel.CompleteAsync directly via HelperApiClient.
+            var saveKey = await feature.SetKeyAsync(new("claude", "sk-utility-route-key"), new(default, "t", Peer: new OwnerPeer()));
+            _ = db.Writer.Write("test.save-key", saveKey);
+            var apiResult = await feature.CompleteAsync("Name this chat", default);
+            Assert.Equal(UtilityStatus.Succeeded, apiResult.Status);
+            Assert.Equal("Quick Test", apiResult.Text);
+            Assert.Equal("sk-utility-route-key", handler.LastApiKey);
+            Assert.Equal(0, cliCalls);
+        }
+        finally
+        {
+            Directory.Delete(home, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ShouldUseOsKeyring_isolates_dev_lanes_temp_and_checkout_from_owner_keychain()
+    {
+        const string userHome = "/home/owner";
+        const string temp = "/tmp";
+        static string? NoEnv(string _) => null;
+
+        Assert.True(HelperSecretStore.ShouldUseOsKeyring("/home/owner/assembly-dotnet/mac", userHome, temp, NoEnv, supportedOs: true));
+        Assert.True(HelperSecretStore.ShouldUseOsKeyring("/home/owner/Library/Application Support/Assembly", userHome, temp, NoEnv, supportedOs: true));
+        Assert.False(HelperSecretStore.ShouldUseOsKeyring("/home/owner/assembly-dotnet-lane7/ui-check/mac", userHome, temp, NoEnv, supportedOs: true));
+        Assert.False(HelperSecretStore.ShouldUseOsKeyring("/home/owner/assembly-dev/worktrees/lane-abc", userHome, temp, NoEnv, supportedOs: true));
+        Assert.False(HelperSecretStore.ShouldUseOsKeyring("/tmp/assembly-test-123", userHome, temp, NoEnv, supportedOs: true));
+        Assert.False(HelperSecretStore.ShouldUseOsKeyring("/home/owner/assembly-dotnet/mac", userHome, temp, k => k == "ASSEMBLY_DEV_CHECKOUT" ? "/repo" : null, supportedOs: true));
+        Assert.False(HelperSecretStore.ShouldUseOsKeyring("/home/owner/assembly-dotnet/mac", userHome, temp, k => k == "ASSEMBLY_LANE" ? "7" : null, supportedOs: true));
+        Assert.False(HelperSecretStore.ShouldUseOsKeyring("/home/owner/assembly-dotnet/mac", userHome, temp, k => k == "ASSEMBLY_DISABLE_OS_KEYRING" ? "1" : null, supportedOs: true));
+    }
+
     private static async Task<ClientWebSocket> Open(Uri address, string token)
     {
         var socket = new ClientWebSocket();

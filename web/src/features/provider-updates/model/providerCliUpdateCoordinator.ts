@@ -79,6 +79,29 @@ export interface ProviderCliUpdateTransport {
 
 const CONFIGURATION_TARGET_ID_RE = /^[0-9a-f]{64}$/;
 
+/**
+ * Unwraps an agent `targetId` for `updates/checkCli` and `updates/updateCli`.
+ * Local agents supply a bare 64-char hex id; `RemoteMachine.AgentsAsync` prefixes
+ * remote targets with `<64-hex-connection-hash>:` (and `<machineId>:` is also accepted
+ * for remote targets). Rejects mismatched or malformed prefixes.
+ */
+export function unwrapConfigurationTargetId(
+  targetId: string | null | undefined,
+  options: { isRemote?: boolean; machineId?: string | null } = {}
+): string | null {
+  if (typeof targetId !== 'string') return null;
+  if (CONFIGURATION_TARGET_ID_RE.test(targetId)) return targetId;
+  if (!options.isRemote) return null;
+  const colon = targetId.indexOf(':');
+  if (colon <= 0 || colon !== targetId.lastIndexOf(':')) return null;
+  const prefix = targetId.slice(0, colon);
+  const suffix = targetId.slice(colon + 1);
+  if (!CONFIGURATION_TARGET_ID_RE.test(suffix)) return null;
+  if (CONFIGURATION_TARGET_ID_RE.test(prefix)) return suffix;
+  if (options.machineId && prefix === options.machineId) return suffix;
+  return null;
+}
+
 export async function runProviderCliCheck(
   state: CliUpdateState,
   owner: AbortSignal,
@@ -140,9 +163,12 @@ export async function runProviderCliCheck(
     if (machineId && agents.length > 0) {
       for (const agent of agents) {
         if (owner.aborted) return;
-        const targetId = agent.targetId;
+        const targetId = unwrapConfigurationTargetId(agent.targetId, {
+          isRemote: Boolean(machineName),
+          machineId
+        });
         const accountContext = agent.accountContext;
-        if (typeof targetId !== 'string' || !CONFIGURATION_TARGET_ID_RE.test(targetId)) continue;
+        if (!targetId) continue;
         if (typeof accountContext !== 'string') continue;
         try {
           const check = await transport.checkProviderCli(

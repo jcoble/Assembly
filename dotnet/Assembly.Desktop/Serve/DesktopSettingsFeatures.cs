@@ -16,6 +16,7 @@ internal sealed class DesktopSettingsFeatures : IDisposable
     private readonly HelperSecretStore _helperSecrets;
 
     public IFeature[] All { get; }
+    public IUtilityModel UtilityModel { get; }
 
     public DesktopSettingsFeatures(
         string home,
@@ -42,6 +43,7 @@ internal sealed class DesktopSettingsFeatures : IDisposable
                 var prefJson = JsonSerializer.Serialize(agentId, HelperJson.Default.String);
                 return new AcpUtilityModel(readAgents(), () => prefJson, TimeProvider.System, log).CompleteAsync(prompt, ct);
             });
+        UtilityModel = helper;
         var sourceIntelligence = new SourceIntelligenceFeature(db);
         All = [_fonts, helper, sourceIntelligence];
     }

@@ -12,7 +12,7 @@ namespace Assembly.Infrastructure.Helper;
 /// Utility Model (<c>helper/*</c>) settings, secure optional API-key management, and live single-shot probe.
 /// Signed-in CLI is the default route; optional API keys are used only when explicitly selected in Settings.
 /// </summary>
-internal sealed class HelperFeature : IFeature
+internal sealed class HelperFeature : IFeature, IUtilityModel
 {
     internal const string SettingsKey = "helper.settings";
     internal const string UtilityModelKey = "utilityModel";
@@ -24,6 +24,8 @@ internal sealed class HelperFeature : IFeature
         "INSERT INTO preferences(key, value) VALUES ($key, $value) ON CONFLICT(key) DO UPDATE SET value = excluded.value;";
     private const string TestSystemPrompt =
         "Name this conversation in at most six words. Answer with the name alone: no quotation marks, no trailing period, no preamble.";
+    private const string DefaultUtilitySystemPrompt =
+        "Answer the request directly and concisely without using tools.";
     private const string TestInput = "A short exchange about nothing in particular.";
 
     private readonly IAppDatabase _db;
@@ -113,6 +115,54 @@ internal sealed class HelperFeature : IFeature
             hasKey = true;
         }
         return _ => new SetHelperKeyResult(hasKey);
+    }
+
+    public async Task<UtilityResult> CompleteAsync(string prompt, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        HelperSettings settings;
+        try { settings = LoadSettings(cancellationToken); }
+        catch (CallFailed) { return new(UtilityStatus.Failed, null, "utility_invalid_settings"); }
+        if (string.IsNullOrWhiteSpace(settings.Vendor))
+            return new(UtilityStatus.Unavailable, null, "utility_off");
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _hostStop);
+        if (settings.Route == "api")
+        {
+            var agent = ResolveAgent(settings.Vendor);
+            var account = HelperApiClient.CanonicalAccount(settings.Vendor, agent?.VendorFamily);
+            byte[]? secretBytes = null;
+            try
+            {
+                secretBytes = await _secrets.GetAsync(SecretService, account, stop.Token);
+                if (secretBytes is null || secretBytes.Length == 0)
+                    return new(UtilityStatus.Unavailable, null, "utility_no_key");
+                var apiKey = Encoding.UTF8.GetString(secretBytes).Trim();
+                if (apiKey.Length == 0)
+                    return new(UtilityStatus.Unavailable, null, "utility_no_key");
+                var outcome = await HelperApiClient.CompleteAsync(
+                    _http, _time, settings.Vendor, agent?.VendorFamily, settings.Model,
+                    apiKey, DefaultUtilitySystemPrompt, prompt, maxOutputTokens: 2048, stop.Token);
+                return outcome.Completion is { } completion
+                    ? new(UtilityStatus.Succeeded, completion.Text, null)
+                    : new(UtilityStatus.Failed, null, "utility_failed");
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                return new(UtilityStatus.Failed, null, "utility_timeout");
+            }
+            catch (CallFailed)
+            {
+                return new(UtilityStatus.Failed, null, "utility_failed");
+            }
+            finally
+            {
+                if (secretBytes is not null) CryptographicOperations.ZeroMemory(secretBytes);
+            }
+        }
+        var cliAgent = ResolveAgent(settings.Vendor);
+        if (cliAgent is null)
+            return new(UtilityStatus.Unavailable, null, "utility_unconfigured");
+        return await _runCli(cliAgent.Id, prompt, stop.Token);
     }
 
     internal async Task<HelperTestResult> TestAsync(HelperEmptyArgs _, CallContext call)
@@ -218,16 +268,21 @@ internal sealed class HelperFeature : IFeature
         }
         var existingUtility = _db.QueryFirst("SELECT value FROM preferences WHERE key = $key;", row => row.Text(0), ct, new SqlArg("$key", UtilityModelKey));
         string? legacyVendor = null;
+        var legacyOff = false;
         if (existingUtility is not null)
         {
             try
             {
                 using var doc = JsonDocument.Parse(existingUtility);
-                if (doc.RootElement.ValueKind == JsonValueKind.String && doc.RootElement.GetString() is { Length: > 0 } s && s != "off")
-                    legacyVendor = s;
+                if (doc.RootElement.ValueKind == JsonValueKind.String && doc.RootElement.GetString() is { Length: > 0 } s)
+                {
+                    if (s == "off") legacyOff = true;
+                    else legacyVendor = s;
+                }
             }
             catch (JsonException) { }
         }
+        if (legacyOff) return new(null, "", "cli");
         var configured = _agents();
         var defaultAgent = legacyVendor is not null
             ? configured.FirstOrDefault(a => a.Id == legacyVendor) ?? configured.FirstOrDefault()

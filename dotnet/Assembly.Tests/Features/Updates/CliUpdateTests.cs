@@ -6,8 +6,10 @@ using Assembly.Application.Common;
 using Assembly.Application.Common.Agents;
 using Assembly.Application.Common.Calls;
 using Assembly.Application.Common.Machines;
+using Assembly.Infrastructure.Engine;
 using Assembly.Infrastructure.Socket;
 using Assembly.Infrastructure.Updates;
+using Assembly.Remote.Serve;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
@@ -209,6 +211,95 @@ public sealed class CliUpdateTests
         Assert.True(result.Updated);
         Assert.Equal("0.9.0", result.PreviousVersion);
         Assert.Equal("0.10.0", result.InstalledVersion);
+    }
+
+    [Fact]
+    public async Task ServeRun_publishes_cli_locator_and_supports_remote_checkCli_and_updateCli_end_to_end()
+    {
+        using var f = new CliCheckFixture("codex", "0.9.0");
+        var versionFile = Path.Combine(f.Home, "serve-version.txt");
+        File.WriteAllText(versionFile, "0.9.0");
+        CliCheckFixture.WriteExecutable(f.Entry, $$"""
+            die 'wrong args' unless @ARGV == 1 && $ARGV[0] eq '--version';
+            open(my $vf, '<', {{CliCheckFixture.Quote(versionFile)}}) or die;
+            my $v = <$vf>; chomp($v); close($vf);
+            print "codex-cli $v\n";
+            """);
+        CliCheckFixture.WriteExecutable(Path.Combine(f.Bin, "npm"), $$$"""
+            if (@ARGV == 2 && $ARGV[0] eq 'root' && $ARGV[1] eq '-g') {
+                print $ENV{'FIXTURE_ROOT'}, qq(\n);
+                exit 0;
+            }
+            if (@ARGV == 5 && $ARGV[0] eq 'install' && $ARGV[1] eq '--global' && $ARGV[4] eq '@openai/codex@0.10.0') {
+                open(my $vf, '>', {{{CliCheckFixture.Quote(versionFile)}}}) or die;
+                print $vf "0.10.0"; close($vf);
+                open(my $pf, '>', {{{CliCheckFixture.Quote(Path.Combine(f.Package, "package.json"))}}}) or die;
+                print $pf '{"name":"@openai/codex","version":"0.10.0","bin":{"codex":"bin/cli"}}'; close($pf);
+                exit 0;
+            }
+            die "unexpected npm args: @ARGV";
+            """);
+
+        var remoteHome = Path.Combine(f.Home, "remote-serve");
+        Directory.CreateDirectory(remoteHome);
+        var agentsFile = Path.Combine(remoteHome, "agents.json");
+        File.WriteAllText(agentsFile, JsonSerializer.Serialize(f.Launcher.Agents, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }));
+        var tokenFile = Path.Combine(remoteHome, "env");
+        File.WriteAllText(tokenFile, "ASSEMBLY_TOKEN=serve-cli-token\n");
+
+        using var stop = new CancellationTokenSource();
+        var ready = new TaskCompletionSource<(Uri Address, EngineRuntime Engine)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var serving = ServeRun.RunAsync(new(0, remoteHome, tokenFile, agentsFile), null, null,
+            (address, engine) => ready.TrySetResult((address, engine)), stop.Token);
+        try
+        {
+            if (await Task.WhenAny(ready.Task, serving).WaitAsync(TimeSpan.FromSeconds(15)) == serving)
+                await serving;
+            var host = await ready.Task.WaitAsync(TimeSpan.FromSeconds(15));
+
+            using var socket = await Open(host.Address, "serve-cli-token");
+            await Send(socket, new { t = "call", id = 1, feature = "engine", method = "cli_locators", args = new { } });
+            var reply = await Read(socket);
+            Assert.Equal("result", reply.GetProperty("t").GetString());
+            var locator = reply.GetProperty("result").Deserialize(RemoteCliLocatorJson.Default.RemoteCliLocator)!;
+            Assert.Equal(host.Engine.Machine, locator.MachineId);
+            Assert.True(File.Exists(locator.CaptureFile));
+            var target = locator.Targets.Single();
+
+            var profile = new MachineProfileSnapshot(new SavedMachine("workbox-test", "workbox-test"), Guid.NewGuid().ToString("N"));
+            var remoteProfile = new RemoteCliProfile(profile, locator);
+            var remoteClient = new RemoteCliClient(f.Http, f.Time, async (invocation, caller, _) =>
+            {
+                var loaded = RemoteCliCapture.Load(locator.CaptureFile);
+                if (invocation.Command.Arguments.Any(arg => arg.Contains("cli-read", StringComparison.Ordinal)))
+                {
+                    var req = JsonSerializer.Deserialize(invocation.Request!, UpdatesJson.Default.CliCheckArgs)!;
+                    var res = await new RemoteCliCheck(f.Time).ReadAsync(loaded, req, caller);
+                    return JsonSerializer.SerializeToUtf8Bytes(res, RemoteCliJson.Default.RemoteCliReadResult);
+                }
+                var updateReq = JsonSerializer.Deserialize(invocation.Request!, RemoteCliJson.Default.RemoteCliUpdateRequest)!;
+                var updateRes = await new RemoteCliCheck(f.Time).UpdateAsync(loaded, updateReq, caller);
+                return JsonSerializer.SerializeToUtf8Bytes(updateRes, RemoteCliJson.Default.RemoteCliUpdateResult);
+            });
+
+            var calls = new UpdateCalls(f.Launcher, "local-machine", f.Http, f.Time, default,
+                (machineId, _) => machineId == locator.MachineId ? remoteProfile : null, remoteClient);
+            var checkedCli = await calls.CheckAsync(new(locator.MachineId, target.ProviderId, target.AccountContext, target.ConfigurationTargetId), Owner());
+            Assert.Equal("0.9.0", checkedCli.InstalledVersion);
+            Assert.Equal("update_available", checkedCli.Comparison);
+
+            var updatedCli = await calls.UpdateCliAsync(new(locator.MachineId, target.ProviderId, target.AccountContext, target.ConfigurationTargetId), Owner());
+            Assert.True(updatedCli.Updated);
+            Assert.Equal("0.9.0", updatedCli.PreviousVersion);
+            Assert.Equal("0.10.0", updatedCli.InstalledVersion);
+            socket.Abort();
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            try { await serving.WaitAsync(TimeSpan.FromSeconds(15)); }
+            catch (OperationCanceledException) { }
+        }
     }
 
     [Fact]

@@ -71,9 +71,13 @@
         : `Desktop ${desktopUpdate.current} is ahead of the published release.`;
     }
     if (desktopUpdate?.state === 'unknown') {
-      return desktopUpdate.current
-        ? `Desktop ${desktopUpdate.current} — release status unavailable.`
-        : 'Could not reach the release feed.';
+      if (desktopUpdate.current) {
+        return `Desktop ${desktopUpdate.current} — release status unavailable.`;
+      }
+      if (import.meta.env.DEV) {
+        return 'Development build: frontend edits hot reload; check adapter updates below.';
+      }
+      return 'Could not reach the release feed.';
     }
     if (import.meta.env.DEV) {
       return 'Development build: frontend edits hot reload; check adapter updates below.';
