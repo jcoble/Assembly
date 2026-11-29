@@ -16,6 +16,8 @@ import {
 } from '@/shared/api';
 import type { WorkflowReviewReport } from '../model/workflowCloseupProjection';
 import {
+  buildWorkflowStepDecisionCommand,
+  collectWorkflowRunPages,
   extractOwnerInboxSteps,
   mapEngineHistoryItems,
   mapEngineReceiptToReviewReport,
@@ -80,10 +82,12 @@ export async function listWorkflowRuns(
       const runId = typeof rawRun.id === 'string' ? rawRun.id : '';
       if (!runId) return null;
       try {
-        const res = await fetchWorkflowRun({ runId, machine: target }, { signal });
-        const fullRun = (res.run && typeof res.run === 'object' ? res.run : rawRun) as Record<string, unknown>;
-        const steps = Array.isArray(res.steps) ? (res.steps as Record<string, unknown>[]) : [];
-        return mapEngineRunAndSteps(fullRun, steps);
+        const collected = await collectWorkflowRunPages(
+          (after) => fetchWorkflowRun({ runId, after, machine: target }, { signal }),
+          signal
+        );
+        if (!collected) return null;
+        return mapEngineRunAndSteps(collected.run ?? rawRun, collected.steps);
       } catch {
         return mapEngineRunAndSteps(rawRun, []);
       }
@@ -98,10 +102,12 @@ export async function fetchSingleWorkflowRun(
   signal?: AbortSignal
 ): Promise<WorkflowRunRecord | null> {
   const target = resolveTargetMachine(machine);
-  const res = await fetchWorkflowRun({ runId, machine: target }, { signal, key: `workflow:run:${runId}` });
-  if (signal?.aborted || !res.run || typeof res.run !== 'object') return null;
-  const steps = Array.isArray(res.steps) ? (res.steps as Record<string, unknown>[]) : [];
-  return mapEngineRunAndSteps(res.run as Record<string, unknown>, steps);
+  const collected = await collectWorkflowRunPages(
+    (after) => fetchWorkflowRun({ runId, after, machine: target }, { signal, key: `workflow:run:${runId}` }),
+    signal
+  );
+  if (signal?.aborted || !collected || !collected.run) return null;
+  return mapEngineRunAndSteps(collected.run, collected.steps);
 }
 
 export async function listWorkflowRunHistory(
@@ -254,21 +260,20 @@ export async function answerWorkflowPause(
   input: AnswerWorkflowPauseDto,
   machine: string | null = null
 ): Promise<WorkflowRunRecord | null> {
-  if (input.decision === 'stop') {
-    return await cancelWorkflowRun(input, machine);
-  }
-  const decision = input.decision === 'another-round' ? 'retry' : 'approve';
+  const command = buildWorkflowStepDecisionCommand({
+    stepId: input.engineStepId ?? input.nodeId,
+    stepKind: input.stepKind,
+    outcomeReason: input.outcomeReason,
+    scopeGranted: input.scopeGranted,
+    decision: input.decision,
+    reply: input.reply
+  });
   return await dispatchWorkflowCommand({
     runId: input.runId,
     machine,
     expectedVersion: input.expectedVersion,
     epoch: input.epoch,
-    command: {
-      kind: 'decide_workflow_step',
-      stepId: input.engineStepId ?? input.nodeId,
-      decision,
-      reply: input.reply
-    }
+    command
   });
 }
 

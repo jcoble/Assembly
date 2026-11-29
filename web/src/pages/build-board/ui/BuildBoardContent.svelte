@@ -49,6 +49,17 @@
     { value: 'done', label: 'Done' }
   ] as const;
 
+  const localMachine = $derived(socketConnectionStore.localEngineMachine);
+
+  $effect(() => {
+    const machine = localMachine;
+    if (!machine) return;
+    return untrack(() => {
+      const stopSessions = engineStreamStore.watchScope({ machine, topic: 'sessions', key: null });
+      return () => stopSessions();
+    });
+  });
+
   $effect(() =>
     untrack(() => {
       void readNotion();

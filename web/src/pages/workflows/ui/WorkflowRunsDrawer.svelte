@@ -44,6 +44,7 @@
     retryWorkflowNode,
     startWorkflowRun
   } from '../api/workflowEngineClient';
+  import { supportedWorkflowWaitingActions } from '../model/workflowEngineMapper';
   import {
     workflowErrorText,
     type WorkflowNodeRunRecord,
@@ -472,8 +473,45 @@
                     <Button size="sm" disabled={busy !== null} onclick={() => void control('Approve', () => approveWorkflowGate({ runId: selected.id, nodeId: waitingNode.nodeId, engineStepId: waitingNode.engineStepId, expectedVersion: selected.engineVersion, epoch: selected.engineOwnerEpoch, approval: { approved: true }, idempotencyKey: key('approve') }, machine))}><Check />Approve handoff</Button>
                   {/if}
                   {#if pausedNode}
-                    <Button size="sm" disabled={busy !== null} onclick={() => void control('Another round', () => answerWorkflowPause({ runId: selected.id, nodeId: pausedNode.nodeId, engineStepId: pausedNode.engineStepId, expectedVersion: selected.engineVersion, epoch: selected.engineOwnerEpoch, decision: 'another-round', reply: null, idempotencyKey: key('answer') }, machine))}><RotateCcw />Run another round</Button>
-                    <Button size="sm" variant="outline" disabled={busy !== null} onclick={() => void control('Accept', () => answerWorkflowPause({ runId: selected.id, nodeId: pausedNode.nodeId, engineStepId: pausedNode.engineStepId, expectedVersion: selected.engineVersion, epoch: selected.engineOwnerEpoch, decision: 'accept', reply: null, idempotencyKey: key('answer') }, machine))}><Check />Accept as is</Button>
+                    {@const node = pausedNode}
+                    {@const pauseActions = supportedWorkflowWaitingActions({
+                      stepKind: node.stepKind ?? node.roleId,
+                      outcomeReason: node.failure?.code ?? null,
+                      scopeGranted: node.scopeGranted === true
+                    }).filter((action) => action.decision !== 'stop')}
+                    {#each pauseActions as action (action.decision)}
+                      <Button
+                        size="sm"
+                        variant={action.primary ? 'default' : 'outline'}
+                        disabled={busy !== null}
+                        onclick={() =>
+                          void control(action.label, () =>
+                            answerWorkflowPause(
+                              {
+                                runId: selected.id,
+                                nodeId: node.nodeId,
+                                engineStepId: node.engineStepId,
+                                stepKind: node.stepKind ?? node.roleId,
+                                outcomeReason: node.failure?.code ?? null,
+                                scopeGranted: node.scopeGranted === true,
+                                expectedVersion: selected.engineVersion,
+                                epoch: selected.engineOwnerEpoch,
+                                decision: action.decision,
+                                reply: null,
+                                idempotencyKey: key('answer')
+                              },
+                              machine
+                            )
+                          )}
+                      >
+                        {#if action.decision === 'retry'}
+                          <RotateCcw />
+                        {:else if action.decision === 'approve' || action.decision === 'continue'}
+                          <Check />
+                        {/if}
+                        {action.label}
+                      </Button>
+                    {/each}
                   {/if}
                   {#if failedNode && !stopped}
                     <Button size="sm" variant="outline" disabled={busy !== null} onclick={() => retryStep(selected, failedNode)}><RotateCcw />Retry stage</Button>

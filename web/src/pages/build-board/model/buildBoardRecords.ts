@@ -65,6 +65,7 @@ export interface BuildBoardStep {
   reason: string | null;
   owned_id: string | null;
   code: string | null;
+  scope_granted: boolean;
   attempt: number;
   workflow_name: string | null;
   task_key: string | null;
@@ -82,6 +83,7 @@ export interface BuildBoardQuestion {
   question_kind: 'text' | 'approval' | 'choice' | 'permission' | 'form';
   need_id: string | null;
   need_version: number;
+  session_epoch: number | null;
   title: string;
   body: string;
   recommended: string | null;
@@ -106,7 +108,13 @@ export interface BuildBoardMachineSnapshot {
 }
 
 export type BuildBoardCardAction = 'done' | 'snooze' | 'drop' | 'undo' | 'clear_done';
-export type BuildBoardStepDecision = 'approve' | 'another-round' | 'accept' | 'stop';
+export type BuildBoardStepDecision = 'approve' | 'deny' | 'retry' | 'continue' | 'stop';
+
+export interface BuildBoardStepAction {
+  decision: BuildBoardStepDecision;
+  label: string;
+  primary?: boolean;
+}
 
 export interface BuildBoardNotification {
   title: string;
@@ -157,20 +165,133 @@ export function sessionWaitingLabel(session: SessionSummary): string {
   return 'Waiting for your answer';
 }
 
+const RETRYABLE_WAITING_REASONS = new Set(['session_lost', 'timed_out', 'interrupted', 'command_uncertain']);
+
+export function supportedBuildBoardStepActions(
+  step: Pick<BuildBoardStep, 'step_kind' | 'code' | 'scope_granted'>
+): BuildBoardStepAction[] {
+  if (step.step_kind === 'gate') {
+    return [{ decision: 'approve', label: 'Approve', primary: true }];
+  }
+  if (step.step_kind === 'command' && step.code === 'policy') {
+    return [
+      { decision: 'approve', label: 'Allow once', primary: true },
+      { decision: 'deny', label: 'Deny' },
+      { decision: 'stop', label: 'Stop' }
+    ];
+  }
+  if (step.code && RETRYABLE_WAITING_REASONS.has(step.code)) {
+    return [
+      { decision: 'retry', label: 'Retry', primary: true },
+      { decision: 'stop', label: 'Stop' }
+    ];
+  }
+  if (step.code === 'scope_required' && step.scope_granted) {
+    return [
+      { decision: 'continue', label: 'Continue', primary: true },
+      { decision: 'stop', label: 'Stop' }
+    ];
+  }
+  return [{ decision: 'stop', label: 'Stop' }];
+}
+
+export function buildBuildBoardStepCommand(
+  step: Pick<BuildBoardStep, 'engine_step_id' | 'step_kind' | 'code' | 'scope_granted'>,
+  decision: BuildBoardStepDecision
+): Record<string, unknown> {
+  if (decision === 'stop') {
+    return { kind: 'cancel_run' };
+  }
+  const canApproveOrDeny =
+    step.step_kind === 'gate' || (step.step_kind === 'command' && step.code === 'policy');
+  if (decision === 'approve' || decision === 'deny') {
+    if (!canApproveOrDeny) {
+      throw new Error(`Decision "${decision}" is not supported for waiting step (${step.step_kind}/${step.code ?? 'unknown'}).`);
+    }
+    return { kind: 'decide_workflow_step', stepId: step.engine_step_id, decision, reply: null };
+  }
+  if (decision === 'retry') {
+    if (!step.code || !RETRYABLE_WAITING_REASONS.has(step.code)) {
+      throw new Error(`Decision "retry" is not supported for waiting step (${step.step_kind}/${step.code ?? 'unknown'}).`);
+    }
+    return { kind: 'decide_workflow_step', stepId: step.engine_step_id, decision: 'retry', reply: null };
+  }
+  if (decision === 'continue') {
+    if (step.code !== 'scope_required' || !step.scope_granted) {
+      throw new Error(`Decision "continue" is not supported for waiting step (${step.step_kind}/${step.code ?? 'unknown'}).`);
+    }
+    return { kind: 'decide_workflow_step', stepId: step.engine_step_id, decision: 'continue', reply: null };
+  }
+  throw new Error(`Unsupported workflow step decision: ${String(decision)}`);
+}
+
+function findSessionEpoch(
+  sessionItems: readonly EngineItem[],
+  machine: string,
+  sessionId: string
+): number | null {
+  if (!sessionId) return null;
+  let fallback: number | null = null;
+  for (const item of sessionItems) {
+    if (item.key.kind !== 'session' || item.key.id !== sessionId) continue;
+    const epoch = item.value.epoch;
+    if (typeof epoch !== 'number' || !Number.isFinite(epoch)) continue;
+    if (item.key.machine === machine) return epoch;
+    if (fallback === null) fallback = epoch;
+  }
+  return fallback;
+}
+
+export async function resolveBuildBoardQuestionEpoch(
+  machine: string,
+  question: Pick<BuildBoardQuestion, 'session_epoch' | 'session_owned_id'>,
+  deps: {
+    sessionItems: readonly EngineItem[];
+    readSessionEntity?: (sessionId: string) => Promise<Record<string, unknown> | null>;
+  }
+): Promise<number> {
+  if (typeof question.session_epoch === 'number' && Number.isFinite(question.session_epoch)) {
+    return question.session_epoch;
+  }
+  const fromStream = findSessionEpoch(deps.sessionItems, machine, question.session_owned_id);
+  if (fromStream !== null) return fromStream;
+  if (question.session_owned_id && deps.readSessionEntity) {
+    try {
+      const entity = await deps.readSessionEntity(question.session_owned_id);
+      if (entity && typeof entity.epoch === 'number' && Number.isFinite(entity.epoch)) {
+        return entity.epoch;
+      }
+    } catch {
+      // Fall back to 0 only when session entity lookup is unavailable.
+    }
+  }
+  return 0;
+}
+
 /**
- * Merges .NET `board/page` (+ fetched `board/task` details) with live Engine `runs` & `needs_me`
- * streams into the multi-machine board snapshots rendered by BoardCards & BoardLive.
+ * Merges .NET `board/page` (+ fetched `board/task` details) with live Engine `runs`, `needs_me`,
+ * and `sessions` streams into the multi-machine board snapshots rendered by BoardCards & BoardLive.
  */
 export function assembleBuildBoardSnapshots(params: {
   boardPage: Record<string, unknown> | null;
   taskDetails: ReadonlyMap<string, Record<string, unknown>>;
   runItems: readonly EngineItem[];
   needItems: readonly EngineItem[];
+  sessionItems?: readonly EngineItem[];
   sessions: readonly SessionSummary[];
   localMachine: string;
   todayMidnightMs: number;
 }): BuildBoardMachineSnapshot[] {
-  const { boardPage, taskDetails, runItems, needItems, sessions, localMachine, todayMidnightMs } = params;
+  const {
+    boardPage,
+    taskDetails,
+    runItems,
+    needItems,
+    sessionItems = [],
+    sessions,
+    localMachine,
+    todayMidnightMs
+  } = params;
   const byMachine = new Map<string, BuildBoardMachineSnapshot>();
 
   const ensureMachine = (machineId: string): BuildBoardMachineSnapshot => {
@@ -258,6 +379,7 @@ export function assembleBuildBoardSnapshots(params: {
         question_kind: str(rawQ.kind) === 'approval' ? 'approval' : 'text',
         need_id: null,
         need_version: 0,
+        session_epoch: null,
         title: str(task.title, taskKey),
         body: str(rawQ.prompt),
         recommended: nullableStr(rawQ.recommendation),
@@ -320,6 +442,7 @@ export function assembleBuildBoardSnapshots(params: {
               : 'text',
       need_id: need.key.id,
       need_version: need.version,
+      session_epoch: findSessionEpoch(sessionItems, need.key.machine, sessionId),
       title: str(need.value.title, str(need.value.text, 'Agent needs your answer')),
       body: str(need.value.text),
       recommended: nullableStr(need.value.recommendation),
@@ -389,6 +512,7 @@ export function assembleBuildBoardSnapshots(params: {
           nullableStr(sv.detail),
         owned_id: nullableStr(sv.sessionId) ?? nullableStr(v.ownerSessionId),
         code: nullableStr(sv.outcomeReason),
+        scope_granted: sv.scopeGranted === true,
         attempt: num(sv.attempt, 1),
         workflow_name: runTitle,
         task_key: null,

@@ -14,6 +14,7 @@
   import { Button } from '@/shared/ui/button';
   import * as Tabs from '@/shared/ui/tabs';
   import { workflowShortDuration, workflowStepGlyph } from '../model/workflowBoardProjection';
+  import { supportedWorkflowWaitingActions } from '../model/workflowEngineMapper';
   import {
     workflowErrorText,
     workflowStepFacts,
@@ -106,9 +107,28 @@
         </p>
         <div class="flex flex-wrap gap-2">
           {#if node.state === 'waiting-input'}
-            <Button size="sm" disabled={busy} onclick={() => onAnswer('another-round')}><RotateCcw />Run another round</Button>
-            <Button size="sm" variant="ghost" disabled={busy} onclick={() => onAnswer('accept')}><Check />Accept as is</Button>
-            <Button size="sm" variant="ghost" disabled={busy} onclick={() => onAnswer('stop')}><CircleStop />Stop</Button>
+            {@const actions = supportedWorkflowWaitingActions({
+              stepKind: node.stepKind ?? node.roleId,
+              outcomeReason: node.failure?.code ?? null,
+              scopeGranted: node.scopeGranted === true
+            })}
+            {#each actions as action (action.decision)}
+              <Button
+                size="sm"
+                variant={action.primary ? 'default' : 'ghost'}
+                disabled={busy}
+                onclick={() => onAnswer(action.decision)}
+              >
+                {#if action.decision === 'retry'}
+                  <RotateCcw />
+                {:else if action.decision === 'stop'}
+                  <CircleStop />
+                {:else if action.decision === 'approve' || action.decision === 'continue'}
+                  <Check />
+                {/if}
+                {action.label}
+              </Button>
+            {/each}
           {:else if node.state === 'waiting-approval'}
             <Button size="sm" disabled={busy} onclick={onApprove}><Check />Approve</Button>
           {:else if node.state === 'failed'}

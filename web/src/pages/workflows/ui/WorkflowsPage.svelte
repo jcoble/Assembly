@@ -274,13 +274,20 @@
     }
   }
 
-  function answer(run: WorkflowRunRecord, nodeId: string, engineStepId: string | undefined, decision: WorkflowPauseDecision): void {
+  function answer(
+    run: WorkflowRunRecord,
+    step: { nodeId: string; engineStepId?: string; stepKind?: string; roleId: string; failure: { code: string } | null; scopeGranted?: boolean },
+    decision: WorkflowPauseDecision
+  ): void {
     void control('Answer', () =>
       answerWorkflowPause(
         {
           runId: run.id,
-          nodeId,
-          engineStepId,
+          nodeId: step.nodeId,
+          engineStepId: step.engineStepId,
+          stepKind: step.stepKind ?? step.roleId,
+          outcomeReason: step.failure?.code ?? null,
+          scopeGranted: step.scopeGranted === true,
           expectedVersion: run.engineVersion,
           epoch: run.engineOwnerEpoch,
           decision,
@@ -424,7 +431,7 @@
           {busy}
           local={isLocalMachine}
           timeline={timeline?.runId === run.id ? timeline : { items: [], loading: true, error: '' }}
-          onAnswer={(decision) => answer(run, step.nodeId, step.engineStepId, decision)}
+          onAnswer={(decision) => answer(run, step, decision)}
           onApprove={() => void control('Approve', () => approveWorkflowGate({ runId: run.id, nodeId: step.nodeId, engineStepId: step.engineStepId, expectedVersion: run.engineVersion, epoch: run.engineOwnerEpoch, approval: { approved: true }, idempotencyKey: key('approve') }, machine))}
           onRetry={() => void control('Retry', () => retryWorkflowNode({ runId: run.id, nodeId: step.nodeId, engineStepId: step.engineStepId, expectedVersion: run.engineVersion, epoch: run.engineOwnerEpoch, idempotencyKey: key('retry') }, machine))}
           onOpenChat={() => openChat(step.ownedId)}

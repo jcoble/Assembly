@@ -14,6 +14,8 @@ import {
 import { sessionDirectoryStore } from '@/entities/session';
 import {
   assembleBuildBoardSnapshots,
+  buildBuildBoardStepCommand,
+  resolveBuildBoardQuestionEpoch,
   type BuildBoardCardAction,
   type BuildBoardMachineSnapshot,
   type BuildBoardQuestion,
@@ -98,6 +100,7 @@ export async function readBuildBoard(
     taskDetails,
     runItems: engineStreamStore.topicItems('runs'),
     needItems: engineStreamStore.topicItems('needs_me'),
+    sessionItems: engineStreamStore.topicItems('sessions'),
     sessions: sessionDirectoryStore.list,
     localMachine,
     todayMidnightMs
@@ -112,6 +115,7 @@ export async function submitBuildBoardQuestionAnswer(
 ): Promise<void> {
   const localMachine = socketConnectionStore.localEngineMachine ?? 'local';
   const targetMachine = machine === localMachine ? 'local' : machine;
+  const remoteMachine = machine === localMachine || machine === 'local' ? undefined : machine;
 
   if (question.source === 'board') {
     const answerValue =
@@ -135,13 +139,25 @@ export async function submitBuildBoardQuestionAnswer(
   if (!question.need_id) {
     throw new Error('Question has no backing need identifier.');
   }
+  const sessionEpoch = await resolveBuildBoardQuestionEpoch(machine, question, {
+    sessionItems: engineStreamStore.topicItems('sessions'),
+    readSessionEntity: async (sessionId) => {
+      const entity = await socketClient.call<Record<string, unknown> | null>(
+        'engine',
+        'entity',
+        { entityKind: 'session', entityId: sessionId, machine: remoteMachine },
+        { channel: 'bulk', signal: options.signal }
+      );
+      return entity && typeof entity === 'object' ? entity : null;
+    }
+  });
   const result = await sendEngineCommand(
     {
       commandId: crypto.randomUUID(),
       entityId: question.need_id,
       expectedVersion: question.need_version,
-      epoch: 0,
-      machine: machine === localMachine ? undefined : machine,
+      epoch: sessionEpoch,
+      machine: remoteMachine,
       surface: 'board',
       command: {
         kind: 'resolve_need',
@@ -163,31 +179,16 @@ export async function submitBuildBoardStepDecision(
   decision: BuildBoardStepDecision
 ): Promise<void> {
   const localMachine = socketConnectionStore.localEngineMachine ?? 'local';
-  const engineDecision =
-    decision === 'approve'
-      ? 'approve'
-      : decision === 'another-round'
-        ? 'retry'
-        : decision === 'accept'
-          ? 'approve'
-          : 'cancel';
+  const command = buildBuildBoardStepCommand(step, decision);
 
   const result = await sendEngineCommand({
     commandId: crypto.randomUUID(),
     entityId: step.run_id,
     expectedVersion: step.engine_run_version,
     epoch: step.engine_owner_epoch,
-    machine: machine === localMachine ? undefined : machine,
+    machine: machine === localMachine || machine === 'local' ? undefined : machine,
     surface: 'board',
-    command:
-      engineDecision === 'cancel'
-        ? { kind: 'cancel_run' }
-        : {
-            kind: 'decide_workflow_step',
-            stepId: step.engine_step_id,
-            decision: engineDecision,
-            reply: null
-          }
+    command
   });
   if (!result.applied) {
     throw new Error(result.error ?? 'Workflow decision was not applied.');

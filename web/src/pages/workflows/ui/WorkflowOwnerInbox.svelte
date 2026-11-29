@@ -19,6 +19,7 @@
     approveWorkflowGate,
     listWorkflowOwnerInboxSteps
   } from '../api/workflowEngineClient';
+  import { supportedWorkflowWaitingActions } from '../model/workflowEngineMapper';
   import {
     workflowErrorText,
     type WorkflowOwnerInboxStep,
@@ -73,7 +74,7 @@
     const targetMachine = step.machine === localMachine ? null : step.machine;
     const idempotencyKey = `agents:inbox:${crypto.randomUUID()}`;
     try {
-      if (decision === 'approve') {
+      if (decision === 'approve' && step.stepKind === 'gate') {
         await approveWorkflowGate(
           {
             runId: step.runId,
@@ -92,6 +93,9 @@
             runId: step.runId,
             nodeId: step.nodeId,
             engineStepId: step.engineStepId,
+            stepKind: step.stepKind,
+            outcomeReason: step.outcomeReason,
+            scopeGranted: step.scopeGranted,
             expectedVersion: step.engineRunVersion,
             epoch: step.engineOwnerEpoch,
             decision,
@@ -142,13 +146,23 @@
             </span>
             {#if step.reason}<span class="line-clamp-3 text-[13px]" title={step.reason}>{step.reason}</span>{/if}
             <span class="flex flex-wrap gap-2">
-              {#if step.state === 'waiting-approval'}
-                <Button size="sm" disabled={busy} onclick={() => void act('Approve', step, 'approve')}><Check />Approve</Button>
-              {:else}
-                <Button size="sm" disabled={busy} onclick={() => void act('Another round', step, 'another-round')}><RotateCcw />Another round</Button>
-                <Button size="sm" variant="outline" disabled={busy} onclick={() => void act('Accept', step, 'accept')}><Check />Accept</Button>
-                <Button size="sm" variant="ghost" disabled={busy} onclick={() => void act('Stop', step, 'stop')}><CircleStop />Stop</Button>
-              {/if}
+              {#each supportedWorkflowWaitingActions(step) as action (action.decision)}
+                <Button
+                  size="sm"
+                  variant={action.primary ? 'default' : action.decision === 'stop' ? 'ghost' : 'outline'}
+                  disabled={busy}
+                  onclick={() => void act(action.label, step, action.decision)}
+                >
+                  {#if action.decision === 'retry'}
+                    <RotateCcw />
+                  {:else if action.decision === 'stop'}
+                    <CircleStop />
+                  {:else if action.decision === 'approve' || action.decision === 'continue'}
+                    <Check />
+                  {/if}
+                  {action.label}
+                </Button>
+              {/each}
               {#if step.ownedId}
                 {@const ownedId = step.ownedId}
                 <Button size="sm" variant="ghost" onclick={() => openSession(ownedId, step.machine)}>Open</Button>

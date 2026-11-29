@@ -11,9 +11,135 @@ import type {
   WorkflowNodeRunRecord,
   WorkflowNodeState,
   WorkflowOwnerInboxStep,
+  WorkflowPauseDecision,
   WorkflowRunRecord,
-  WorkflowRunState
+  WorkflowRunState,
+  WorkflowWaitingAction
 } from './workflowRecords';
+
+const RETRYABLE_WAITING_REASONS = new Set(['session_lost', 'timed_out', 'interrupted', 'command_uncertain']);
+
+export interface WorkflowRunPageResponse {
+  run?: unknown;
+  steps?: unknown;
+  next?: unknown;
+}
+
+/**
+ * Reads every step page of a `.NET` `workflow/run` response following `next` cursors until
+ * exhaustion, deduplicating step IDs, stopping on non-advancing cursors, and honoring `AbortSignal`.
+ */
+export async function collectWorkflowRunPages(
+  fetchPage: (after: string | undefined) => Promise<WorkflowRunPageResponse>,
+  signal?: AbortSignal
+): Promise<{ run: Record<string, unknown> | null; steps: Record<string, unknown>[] } | null> {
+  let after: string | undefined;
+  const seenCursors = new Set<string>();
+  const seenStepIds = new Set<string>();
+  const steps: Record<string, unknown>[] = [];
+  let latestRun: Record<string, unknown> | null = null;
+
+  while (true) {
+    if (signal?.aborted) return null;
+    const page = await fetchPage(after);
+    if (signal?.aborted) return null;
+    if (page.run && typeof page.run === 'object') {
+      latestRun = page.run as Record<string, unknown>;
+    }
+    const pageSteps = Array.isArray(page.steps) ? (page.steps as Record<string, unknown>[]) : [];
+    for (const step of pageSteps) {
+      const sid = typeof step?.id === 'string' ? step.id : '';
+      if (sid) {
+        if (seenStepIds.has(sid)) continue;
+        seenStepIds.add(sid);
+      }
+      steps.push(step);
+    }
+    const next = typeof page.next === 'string' && page.next.length > 0 ? page.next : null;
+    if (!next || seenCursors.has(next)) break;
+    seenCursors.add(next);
+    after = next;
+  }
+
+  return { run: latestRun, steps };
+}
+
+/**
+ * Returns only the waiting-step actions supported by `.NET` `WorkflowControlTransitions.StepControl`.
+ */
+export function supportedWorkflowWaitingActions(step: {
+  stepKind?: string | null;
+  outcomeReason?: string | null;
+  scopeGranted?: boolean;
+}): WorkflowWaitingAction[] {
+  if (step.stepKind === 'gate') {
+    return [{ decision: 'approve', label: 'Approve', primary: true }];
+  }
+  if (step.stepKind === 'command' && step.outcomeReason === 'policy') {
+    return [
+      { decision: 'approve', label: 'Allow once', primary: true },
+      { decision: 'deny', label: 'Deny' },
+      { decision: 'stop', label: 'Stop' }
+    ];
+  }
+  if (step.outcomeReason && RETRYABLE_WAITING_REASONS.has(step.outcomeReason)) {
+    return [
+      { decision: 'retry', label: 'Retry', primary: true },
+      { decision: 'stop', label: 'Stop' }
+    ];
+  }
+  if (step.outcomeReason === 'scope_required' && step.scopeGranted) {
+    return [
+      { decision: 'continue', label: 'Continue', primary: true },
+      { decision: 'stop', label: 'Stop' }
+    ];
+  }
+  return [{ decision: 'stop', label: 'Stop' }];
+}
+
+/**
+ * Builds the `.NET` `engine/command` payload for a waiting workflow step, rejecting unsupported
+ * transitions instead of submitting invalid `approve` decisions for agent recovery waits.
+ */
+export function buildWorkflowStepDecisionCommand(params: {
+  stepId: string;
+  stepKind?: string | null;
+  outcomeReason?: string | null;
+  scopeGranted?: boolean;
+  decision: WorkflowPauseDecision;
+  reply?: string | null;
+}): Record<string, unknown> {
+  const { stepId, stepKind, outcomeReason, scopeGranted, decision, reply = null } = params;
+  if (decision === 'stop') {
+    return { kind: 'cancel_run' };
+  }
+  const canApproveOrDeny = stepKind === 'gate' || (stepKind === 'command' && outcomeReason === 'policy');
+  if (decision === 'approve' || decision === 'deny') {
+    if (!canApproveOrDeny) {
+      throw new Error(
+        `Decision "${decision}" is not supported for waiting step (${stepKind ?? 'unknown'}/${outcomeReason ?? 'unknown'}).`
+      );
+    }
+    return { kind: 'decide_workflow_step', stepId, decision, reply };
+  }
+  if (decision === 'retry') {
+    if (!outcomeReason || !RETRYABLE_WAITING_REASONS.has(outcomeReason)) {
+      throw new Error(
+        `Decision "retry" is not supported for waiting step (${stepKind ?? 'unknown'}/${outcomeReason ?? 'unknown'}).`
+      );
+    }
+    return { kind: 'decide_workflow_step', stepId, decision: 'retry', reply };
+  }
+  if (decision === 'continue') {
+    if (outcomeReason !== 'scope_required' || !scopeGranted) {
+      throw new Error(
+        `Decision "continue" is not supported for waiting step (${stepKind ?? 'unknown'}/${outcomeReason ?? 'unknown'}).`
+      );
+    }
+    return { kind: 'decide_workflow_step', stepId, decision: 'continue', reply };
+  }
+  throw new Error(`Unsupported workflow decision: ${String(decision)}`);
+}
 
 function str(v: unknown, fallback = ''): string {
   return typeof v === 'string' ? v : fallback;
@@ -156,6 +282,8 @@ export function mapEngineRunAndSteps(
       nodeId: key,
       engineStepId,
       receiptId: nullableStr(step.receiptId),
+      stepKind: kind,
+      scopeGranted: step.scopeGranted === true,
       roleId: kind,
       state,
       attempt: Math.max(1, num(step.attempt, 1)),
@@ -338,6 +466,9 @@ export function extractOwnerInboxSteps(
       engineStepId: step.key.id,
       engineRunVersion: runItem?.version ?? 0,
       engineOwnerEpoch: num(runItem?.value.ownerEpoch, 0),
+      stepKind: kind,
+      outcomeReason: nullableStr(sv.outcomeReason),
+      scopeGranted: sv.scopeGranted === true,
       state: kind === 'gate' ? 'waiting-approval' : 'waiting-input',
       workflowName: nullableStr(runItem?.value.title),
       taskKey: null,

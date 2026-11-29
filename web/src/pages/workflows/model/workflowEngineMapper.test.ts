@@ -2,10 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { EngineItem } from '@/shared/api';
 import {
+  buildWorkflowStepDecisionCommand,
+  collectWorkflowRunPages,
   extractOwnerInboxSteps,
   mapEngineHistoryItems,
   mapEngineReceiptToReviewReport,
-  mapEngineRunAndSteps
+  mapEngineRunAndSteps,
+  supportedWorkflowWaitingActions
 } from './workflowEngineMapper.ts';
 import { buildWorkflowTimeline } from './workflowTimelineProjection.ts';
 
@@ -159,4 +162,150 @@ test('workflowEngineMapper maps .NET runs, steps, owner inbox, receipts, and tim
   assert.equal(inbox[0].runId, 'run-1');
   assert.equal(inbox[0].engineStepId, 'step-3');
   assert.equal(inbox[0].reason, 'Approve merge?');
+});
+
+test('collectWorkflowRunPages follows workflow/run next cursors, deduplicates steps, stops on repeating cursors, and respects AbortSignal', async () => {
+  const seenAfter: Array<string | undefined> = [];
+  const pages: Record<string, { run: Record<string, unknown>; steps: Record<string, unknown>[]; next?: string }> = {
+    '': {
+      run: { id: 'run-big', version: 2, state: 'running', title: 'Large run' },
+      steps: [
+        { id: 's1', definitionKey: 'step1', kind: 'agent', state: 'succeeded', dependencies: [] },
+        { id: 's2', definitionKey: 'step2', kind: 'agent', state: 'succeeded', dependencies: [{ id: 's1' }] }
+      ],
+      next: 'cursor-1'
+    },
+    'cursor-1': {
+      run: { id: 'run-big', version: 2, state: 'running', title: 'Large run' },
+      steps: [
+        { id: 's2', definitionKey: 'step2', kind: 'agent', state: 'succeeded', dependencies: [{ id: 's1' }] },
+        { id: 's3', definitionKey: 'step3', kind: 'gate', state: 'waiting', needsOwner: true, dependencies: [{ id: 's2' }] }
+      ],
+      next: 'cursor-2'
+    },
+    'cursor-2': {
+      run: { id: 'run-big', version: 3, state: 'needs_me', title: 'Large run' },
+      steps: [
+        { id: 's4', definitionKey: 'step4', kind: 'command', state: 'pending', dependencies: [{ id: 's3' }] }
+      ]
+    }
+  };
+
+  const collected = await collectWorkflowRunPages(async (after) => {
+    seenAfter.push(after);
+    return pages[after ?? ''];
+  });
+  assert.ok(collected);
+  assert.deepEqual(seenAfter, [undefined, 'cursor-1', 'cursor-2']);
+  assert.equal(collected.run?.version, 3);
+  assert.deepEqual(
+    collected.steps.map((s) => s.id),
+    ['s1', 's2', 's3', 's4']
+  );
+
+  // Non-advancing / repeating cursor stops safely instead of looping forever.
+  let repeatCalls = 0;
+  const nonAdvancing = await collectWorkflowRunPages(async () => {
+    repeatCalls += 1;
+    return {
+      run: { id: 'run-loop', version: 1, state: 'running' },
+      steps: [{ id: `s-${repeatCalls}`, definitionKey: `k-${repeatCalls}`, kind: 'agent', state: 'pending' }],
+      next: 'stuck-cursor'
+    };
+  });
+  assert.ok(nonAdvancing);
+  assert.equal(repeatCalls, 2);
+
+  // AbortSignal stops pagination mid-flight without requesting further pages.
+  const controller = new AbortController();
+  let abortCalls = 0;
+  const aborted = await collectWorkflowRunPages(async () => {
+    abortCalls += 1;
+    controller.abort();
+    return {
+      run: { id: 'run-abort', version: 1, state: 'running' },
+      steps: [{ id: 's1', definitionKey: 'k1', kind: 'agent', state: 'pending' }],
+      next: 'cursor-next'
+    };
+  }, controller.signal);
+  assert.equal(aborted, null);
+  assert.equal(abortCalls, 1);
+});
+
+test('supportedWorkflowWaitingActions and buildWorkflowStepDecisionCommand match WorkflowControlTransitions.StepControl', () => {
+  // Non-gate recovery waits expose retry + stop ONLY and reject approve.
+  for (const outcomeReason of ['session_lost', 'timed_out', 'interrupted', 'command_uncertain']) {
+    const actions = supportedWorkflowWaitingActions({ stepKind: 'agent', outcomeReason, scopeGranted: false });
+    assert.deepEqual(
+      actions.map((a) => a.decision),
+      ['retry', 'stop'],
+      `expected retry+stop for ${outcomeReason}`
+    );
+    assert.deepEqual(
+      buildWorkflowStepDecisionCommand({
+        stepId: 'step-9',
+        stepKind: 'agent',
+        outcomeReason,
+        scopeGranted: false,
+        decision: 'retry',
+        reply: null
+      }),
+      { kind: 'decide_workflow_step', stepId: 'step-9', decision: 'retry', reply: null }
+    );
+    assert.throws(
+      () =>
+        buildWorkflowStepDecisionCommand({
+          stepId: 'step-9',
+          stepKind: 'agent',
+          outcomeReason,
+          scopeGranted: false,
+          decision: 'approve',
+          reply: null
+        }),
+      /not supported/i
+    );
+  }
+
+  // Command policy wait allows approve/deny/stop and rejects retry.
+  assert.deepEqual(
+    supportedWorkflowWaitingActions({ stepKind: 'command', outcomeReason: 'policy', scopeGranted: false }).map((a) => a.decision),
+    ['approve', 'deny', 'stop']
+  );
+  assert.deepEqual(
+    buildWorkflowStepDecisionCommand({
+      stepId: 'step-cmd',
+      stepKind: 'command',
+      outcomeReason: 'policy',
+      decision: 'approve',
+      reply: null
+    }),
+    { kind: 'decide_workflow_step', stepId: 'step-cmd', decision: 'approve', reply: null }
+  );
+
+  // Scope-required wait with scopeGranted=true exposes continue + stop; without grant exposes only stop.
+  assert.deepEqual(
+    supportedWorkflowWaitingActions({ stepKind: 'agent', outcomeReason: 'scope_required', scopeGranted: true }).map((a) => a.decision),
+    ['continue', 'stop']
+  );
+  assert.deepEqual(
+    buildWorkflowStepDecisionCommand({
+      stepId: 'step-scope',
+      stepKind: 'agent',
+      outcomeReason: 'scope_required',
+      scopeGranted: true,
+      decision: 'continue',
+      reply: null
+    }),
+    { kind: 'decide_workflow_step', stepId: 'step-scope', decision: 'continue', reply: null }
+  );
+  assert.deepEqual(
+    supportedWorkflowWaitingActions({ stepKind: 'agent', outcomeReason: 'scope_required', scopeGranted: false }).map((a) => a.decision),
+    ['stop']
+  );
+
+  // Command preparation_stale wait supports only cancel/stop.
+  assert.deepEqual(
+    supportedWorkflowWaitingActions({ stepKind: 'command', outcomeReason: 'preparation_stale', scopeGranted: false }).map((a) => a.decision),
+    ['stop']
+  );
 });

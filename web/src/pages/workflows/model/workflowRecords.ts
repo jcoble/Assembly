@@ -183,6 +183,10 @@ export interface WorkflowNodeRunRecord {
   engineStepId?: string;
   /** Optional .NET Engine `receipt_id` for reading full receipt details. */
   receiptId?: string | null;
+  /** Underlying .NET Engine `engine_step.kind` (`gate`, `command`, `agent`, `review`, ...). */
+  stepKind?: string;
+  /** Whether a `scope_required` waiting step already has scope confirmation granted. */
+  scopeGranted?: boolean;
   roleId: string;
   state: WorkflowNodeState;
   attempt: number;
@@ -258,7 +262,13 @@ export interface CreateWorkflowRunDto {
   idempotencyKey: string;
 }
 
-export type WorkflowPauseDecision = 'another-round' | 'accept' | 'stop';
+export type WorkflowPauseDecision = 'approve' | 'deny' | 'retry' | 'continue' | 'stop';
+
+export interface WorkflowWaitingAction {
+  decision: WorkflowPauseDecision;
+  label: string;
+  primary?: boolean;
+}
 
 export interface AnswerWorkflowPauseDto {
   runId: string;
@@ -267,6 +277,9 @@ export interface AnswerWorkflowPauseDto {
   reply: string | null;
   idempotencyKey: string;
   engineStepId?: string;
+  stepKind?: string;
+  outcomeReason?: string | null;
+  scopeGranted?: boolean;
   expectedVersion?: number;
   epoch?: number;
 }
@@ -358,6 +371,9 @@ export interface WorkflowOwnerInboxStep {
   engineStepId: string;
   engineRunVersion: number;
   engineOwnerEpoch: number;
+  stepKind: string;
+  outcomeReason: string | null;
+  scopeGranted: boolean;
   state: 'waiting-approval' | 'waiting-input';
   workflowName: string | null;
   taskKey: string | null;

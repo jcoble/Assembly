@@ -13,6 +13,7 @@
   import {
     sessionWaitingLabel,
     sessionWaitsOnOwner,
+    supportedBuildBoardStepActions,
     type BuildBoardMachineSnapshot,
     type BuildBoardNote,
     type BuildBoardStep,
@@ -173,13 +174,16 @@
             </span>
             {#if step.reason}<p class="line-clamp-3" title={step.reason}>{step.reason}</p>{/if}
             <span class="flex flex-wrap gap-1 pt-1.5">
-              {#if step.state === 'waiting-approval'}
-                <Button size="xs" disabled={busy} onclick={() => void act('Approve', machine, step, 'approve')}>Approve</Button>
-              {:else}
-                <Button size="xs" disabled={busy} onclick={() => void act('Another round', machine, step, 'another-round')}>Another round</Button>
-                <Button size="xs" variant="secondary" disabled={busy} onclick={() => void act('Accept', machine, step, 'accept')}>Accept</Button>
-                <Button size="xs" variant="secondary" disabled={busy} onclick={() => void act('Stop', machine, step, 'stop')}>Stop</Button>
-              {/if}
+              {#each supportedBuildBoardStepActions(step) as action (action.decision)}
+                <Button
+                  size="xs"
+                  variant={action.primary ? 'default' : 'secondary'}
+                  disabled={busy}
+                  onclick={() => void act(action.label, machine, step, action.decision)}
+                >
+                  {action.label}
+                </Button>
+              {/each}
               {#if step.owned_id}
                 {@const ownedId = step.owned_id}
                 <Button size="xs" variant="secondary" onclick={() => onOpenSession(ownedId, machine)}>Open</Button>
