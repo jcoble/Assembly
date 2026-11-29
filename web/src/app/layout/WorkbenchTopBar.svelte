@@ -1,5 +1,6 @@
 <script lang="ts">
   import {
+    Columns2,
     FileCode2,
     FolderOpen,
     GitBranch,
@@ -14,11 +15,19 @@
     PanelRight,
     Plus,
     Settings,
+    Workflow,
     X
   } from '@lucide/svelte';
-  import { engineStreamStore } from '@/shared/api';
   import { sessionSelectionStore } from '@/entities/session';
-  import { workbenchNavigationStore, type SecondaryTabKind } from '@/shared/routing';
+  import { BuildBoardButton } from '@/pages/build-board';
+  import {
+    disposeCodeEditorTab,
+    isCodeEditorPathDirty,
+    requestCloseCodeEditorTab
+  } from '@/pages/code-editor';
+  import { requestFileExplorerFilterFocus } from '@/pages/file-explorer';
+  import { engineStreamStore } from '@/shared/api';
+  import { workbenchNavigationStore, type SecondaryTab, type SecondaryTabKind } from '@/shared/routing';
   import { workbenchLayoutStore } from './workbenchLayoutStore.svelte';
 
   let addMenuOpen = $state(false);
@@ -49,6 +58,29 @@
   const leftSpacerWidth = $derived(
     workbenchLayoutStore.railOpen ? Math.max(12, workbenchLayoutStore.railWidth - 116) : 12
   );
+
+  function openAddMenuItem(item: { kind: SecondaryTabKind; tabTitle: string }): void {
+    addMenuOpen = false;
+    if (item.kind === 'code-editor') {
+      workbenchNavigationStore.openFullFrame(null);
+      workbenchNavigationStore.selectRightTab('file-explorer');
+      requestFileExplorerFilterFocus();
+      return;
+    }
+    workbenchNavigationStore.openSecondaryTab(item.kind, item.tabTitle);
+  }
+
+  function closeTab(tab: SecondaryTab): void {
+    if (tab.kind === 'code-editor' && tab.payload?.path) {
+      if (isCodeEditorPathDirty(tab.payload.path, tab.payload.target, tab.id)) {
+        workbenchNavigationStore.selectSecondaryTab(tab.id);
+        requestCloseCodeEditorTab(tab.id, tab.payload.path, tab.payload.target);
+        return;
+      }
+      disposeCodeEditorTab(tab.payload.path, tab.payload.target, tab.id);
+    }
+    workbenchNavigationStore.closeSecondaryTab(tab.id);
+  }
 </script>
 
 <svelte:window
@@ -95,8 +127,24 @@
         <button
           type="button"
           class="home-extra"
-          title="Build Board & Messages"
+          title="Workflows"
+          onclick={() => workbenchNavigationStore.openFullFrame('workflows')}
+        >
+          <Workflow size={14} />
+        </button>
+        <button
+          type="button"
+          class="home-extra"
+          title="Build Board"
           onclick={() => workbenchNavigationStore.openFullFrame('build-board')}
+        >
+          <Columns2 size={14} />
+        </button>
+        <button
+          type="button"
+          class="home-extra"
+          title="Messages"
+          onclick={() => workbenchNavigationStore.openFullFrame('agent-mail')}
         >
           <MessagesSquare size={14} />
         </button>
@@ -151,12 +199,15 @@
         >
           <Icon size={13} />
           <span>{tab.title}</span>
+          {#if tab.kind === 'code-editor' && isCodeEditorPathDirty(tab.payload?.path, tab.payload?.target, tab.id)}
+            <span class="tab-dirty-dot" title="Unsaved changes" aria-label="Unsaved changes"></span>
+          {/if}
         </button>
         <button
           type="button"
           class="chrome-tab-close"
           title="Close tab"
-          onclick={() => workbenchNavigationStore.closeSecondaryTab(tab.id)}
+          onclick={() => closeTab(tab)}
         >
           <X size={11} />
         </button>
@@ -189,10 +240,7 @@
               <button
                 type="button"
                 class="menu-item"
-                onclick={() => {
-                  addMenuOpen = false;
-                  workbenchNavigationStore.openSecondaryTab(item.kind, item.tabTitle);
-                }}
+                onclick={() => openAddMenuItem(item)}
               >
                 <Icon size={14} />
                 <span>{item.label}</span>
@@ -207,17 +255,9 @@
     <div class="drag-spacer drag-spacer-flex" data-window-drag-region aria-hidden="true"></div>
   </div>
 
-  <!-- Right controls: Needs badge (when active), `+` (when no split tabs open), expand, right-panel toggle -->
+  <!-- Right controls: Build Board button (with badge), `+` (when no split tabs open), expand, right-panel toggle -->
   <div class="topbar-right">
-    {#if engineStreamStore.needCount > 0}
-      <button
-        type="button"
-        class="needs-pill"
-        onclick={() => workbenchNavigationStore.openFullFrame('build-board')}
-      >
-        {engineStreamStore.needCount} need you
-      </button>
-    {/if}
+    <BuildBoardButton />
 
     {#if !workbenchNavigationStore.hasSecondaryPane}
       <div class="menu-anchor">
@@ -245,10 +285,7 @@
               <button
                 type="button"
                 class="menu-item"
-                onclick={() => {
-                  addMenuOpen = false;
-                  workbenchNavigationStore.openSecondaryTab(item.kind, item.tabTitle);
-                }}
+                onclick={() => openAddMenuItem(item)}
               >
                 <Icon size={14} />
                 <span>{item.label}</span>
@@ -429,6 +466,14 @@
     padding: 0;
   }
 
+  .tab-dirty-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: var(--color-attention);
+    flex-shrink: 0;
+  }
+
   .chrome-tab-close {
     display: inline-flex;
     align-items: center;
@@ -452,18 +497,6 @@
     align-items: center;
     gap: 6px;
     flex-shrink: 0;
-  }
-
-  .needs-pill {
-    height: 24px;
-    padding: 0 9px;
-    border-radius: 999px;
-    border: 1px solid rgba(245, 185, 91, 0.35);
-    background: var(--color-attention-bg);
-    color: var(--color-attention);
-    font-size: 11.5px;
-    font-weight: 500;
-    cursor: pointer;
   }
 
   .chrome-icon-btn {

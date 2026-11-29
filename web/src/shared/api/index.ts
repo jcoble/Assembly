@@ -51,3 +51,4 @@ export * from './endpoints/engineCommandSocket';
 export * from './endpoints/engineUsageSocket';
 export * from './endpoints/agentMailSocket';
 export * from './endpoints/sourceIntelligenceSocket';
+export * from './endpoints/notionSocket';

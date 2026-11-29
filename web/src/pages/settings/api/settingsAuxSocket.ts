@@ -1,9 +1,9 @@
 /**
- * settingsAuxSocket.ts — typed `backendGap()` endpoints for Settings capabilities
- * whose `.NET` RPCs do not exist yet, keeping 100% of the 1:1 UI controls intact.
+ * settingsAuxSocket.ts — `.NET` WebSocket RPCs for host font enumeration and
+ * Utility Model (`helper/*`) settings, secure API-key storage, and live probes.
  */
 
-import { backendGap } from '@/shared/api';
+import { socketClient } from '@/shared/api';
 
 export type HelperRoute = 'cli' | 'api';
 export type HelperVendor = string;
@@ -21,35 +21,65 @@ export interface HelperSettingsView {
   modelsByVendor: Record<string, string[]>;
 }
 
+export interface SetHelperKeyResult {
+  hasKey: boolean;
+}
+
+export interface HelperTestResult {
+  ok: boolean;
+  message: string;
+}
+
 export async function listInstalledFontFamilies(
-  _signal?: AbortSignal
+  signal?: AbortSignal
 ): Promise<InstalledFontsResult> {
-  return backendGap(
+  return await socketClient.call<InstalledFontsResult>(
     'fonts',
     'listInstalledFamilies',
-    'tauriSource.ts:listInstalledFontFamiliesFromTauri'
+    {},
+    { signal, key: 'fonts:listInstalledFamilies' }
   );
 }
 
-export async function readHelperSettings(_signal?: AbortSignal): Promise<HelperSettingsView> {
-  return backendGap('helper', 'readSettings', 'tauriSource.ts:readHelperSettingsFromTauri');
+export async function readHelperSettings(signal?: AbortSignal): Promise<HelperSettingsView> {
+  return await socketClient.call<HelperSettingsView>(
+    'helper',
+    'readSettings',
+    {},
+    { signal, key: 'helper:readSettings' }
+  );
 }
 
 export async function writeHelperSettings(
-  _args: { vendor: HelperVendor | null; model: string; route: HelperRoute },
-  _signal?: AbortSignal
-): Promise<void> {
-  return backendGap('helper', 'writeSettings', 'tauriSource.ts:writeHelperSettingsFromTauri');
+  args: { vendor: HelperVendor | null; model: string; route: HelperRoute },
+  signal?: AbortSignal
+): Promise<HelperSettingsView> {
+  return await socketClient.call<HelperSettingsView>(
+    'helper',
+    'writeSettings',
+    { ...args },
+    { signal }
+  );
 }
 
 export async function setHelperKey(
-  _vendor: HelperVendor,
-  _key: string,
-  _signal?: AbortSignal
-): Promise<void> {
-  return backendGap('helper', 'setKey', 'tauriSource.ts:setHelperKeyFromTauri');
+  vendor: HelperVendor,
+  key: string,
+  signal?: AbortSignal
+): Promise<SetHelperKeyResult> {
+  return await socketClient.call<SetHelperKeyResult>(
+    'helper',
+    'setKey',
+    { vendor, key },
+    { signal }
+  );
 }
 
-export async function testHelperConnection(_signal?: AbortSignal): Promise<{ message: string }> {
-  return backendGap('helper', 'test', 'tauriSource.ts:testHelperFromTauri');
+export async function testHelperConnection(signal?: AbortSignal): Promise<HelperTestResult> {
+  return await socketClient.call<HelperTestResult>(
+    'helper',
+    'test',
+    {},
+    { signal, key: 'helper:test' }
+  );
 }

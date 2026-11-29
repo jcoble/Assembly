@@ -11,11 +11,13 @@ namespace Assembly.Infrastructure.Updates;
 
 internal sealed record CliInstalled(string Version, string Manager, string Source, IReadOnlyList<CliFile> Files);
 internal sealed record CliFile(string Path, string Resolved, string Hash);
+internal sealed record CliUpdateOutcome(string PreviousVersion, string InstalledVersion, bool Updated, string Message);
 
-/// <summary>Only fixed CLI version and installed npm-root reads; never launches an adapter or an update.</summary>
+/// <summary>Fixed CLI version/npm-root reads and verified CLI updates; never launches an adapter.</summary>
 internal sealed class CliCommand(TimeProvider time)
 {
     private const int StdoutLimit = 64 * 1024, StderrLimit = 16 * 1024;
+    private const int UpdateStdoutLimit = 512 * 1024, UpdateStderrLimit = 256 * 1024;
     private static readonly UTF8Encoding Utf8 = new(false, true);
     private static readonly IReadOnlyDictionary<string, KnownCli> Known = new Dictionary<string, KnownCli>(StringComparer.Ordinal)
     {
@@ -89,6 +91,51 @@ internal sealed class CliCommand(TimeProvider time)
         { throw Failure("probe_failed"); }
     }
 
+    public async Task<CliUpdateOutcome> UpdateAsync(IAgentLauncher launcher, AgentDescriptor descriptor,
+        IReadOnlyDictionary<string, string> environment, string? targetVersion, CancellationToken ct)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(28), time);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct, deadline.Token);
+        try
+        {
+            if (descriptor.VendorFamily is null || !Known.TryGetValue(descriptor.VendorFamily, out var cli))
+                throw UpdateFailure("unsupported_provider");
+            var before = await ProbeAsync(launcher, descriptor, environment, stop.Token);
+            RequireSelectedConfiguration(launcher, descriptor, environment);
+            await RequireUnchangedAsync(before, stop.Token);
+            if (cli.UpdatesItself)
+            {
+                var executable = Resolve(descriptor.Cli ?? cli.Name, cli.Name, environment)
+                    ?? throw UpdateFailure("cli_missing", "CLI executable is missing.");
+                await ReadAsync(executable, ["update"], environment, stop.Token, UpdateStdoutLimit, UpdateStderrLimit, "CLI update failed.");
+            }
+            else
+            {
+                if (before.Manager != "npm" || before.Source != "npm")
+                    throw UpdateFailure("unsupported_installation", "This CLI was not installed with npm; update it the way it was installed.");
+                if (targetVersion is null || !CliVersion.IsStable(targetVersion))
+                    throw UpdateFailure("release_unverified", "Verified release version is unavailable.");
+                if (CliVersion.Compare(before.Version, targetVersion) != "update_available")
+                    return new(before.Version, before.Version, false, $"Already up to date ({before.Version}).");
+                var npm = Resolve("npm", "npm", environment)
+                    ?? throw UpdateFailure("npm_missing", "npm is required to update this CLI.");
+                await ReadAsync(npm, ["install", "--global", "--no-audit", "--no-fund", $"{cli.Package}@{targetVersion}"],
+                    environment, stop.Token, UpdateStdoutLimit, UpdateStderrLimit, "CLI update failed.");
+            }
+            RequireSelectedConfiguration(launcher, descriptor, environment);
+            var after = await ProbeAsync(launcher, descriptor, environment, stop.Token);
+            if (!cli.UpdatesItself && targetVersion is not null && CliVersion.Compare(after.Version, targetVersion) == "update_available")
+                throw UpdateFailure("version_readback_mismatch", $"CLI still reports {after.Version} after updating to {targetVersion}.");
+            var updated = !string.Equals(before.Version, after.Version, StringComparison.Ordinal);
+            var message = updated ? $"Updated from {before.Version} to {after.Version}." : $"Already up to date ({after.Version}).";
+            return new(before.Version, after.Version, updated, message);
+        }
+        catch (OperationCanceledException) { ct.ThrowIfCancellationRequested(); throw UpdateFailure("timeout", "CLI update timed out."); }
+        catch (CallFailed) { throw; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or DecoderFallbackException or Win32Exception or ArgumentException)
+        { throw UpdateFailure("update_failed"); }
+    }
+
     // This local check retains the original explicit map; auth callers may intentionally carry a flattened map.
     internal static void RequireSelectedConfiguration(IAgentLauncher launcher, AgentDescriptor captured,
         IReadOnlyDictionary<string, string> environment)
@@ -142,7 +189,8 @@ internal sealed class CliCommand(TimeProvider time)
     }
 
     private static async Task<string> ReadAsync(string executable, IReadOnlyList<string> args,
-        IReadOnlyDictionary<string, string> environment, CancellationToken ct)
+        IReadOnlyDictionary<string, string> environment, CancellationToken ct,
+        int stdoutLimit = StdoutLimit, int stderrLimit = StderrLimit, string failureMessage = "CLI check unavailable.")
     {
         ct.ThrowIfCancellationRequested();
         var command = ProcessGroup.Leading(new(executable, args, Path.GetDirectoryName(executable)!, environment, ReplaceEnvironment: true));
@@ -156,12 +204,12 @@ internal sealed class CliCommand(TimeProvider time)
         };
         foreach (var arg in command.Arguments) info.ArgumentList.Add(arg);
         info.Environment.Clear(); foreach (var (key, value) in environment) info.Environment[key] = value;
-        using var process = Process.Start(info) ?? throw Failure("start_failed");
+        using var process = Process.Start(info) ?? throw new CallFailed(failureMessage, "start_failed");
         process.StandardInput.Close();
         using var overflow = new CancellationTokenSource();
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct, overflow.Token);
-        var stdout = Drain(process.StandardOutput.BaseStream, StdoutLimit, overflow);
-        var stderr = Drain(process.StandardError.BaseStream, StderrLimit, overflow);
+        var stdout = Drain(process.StandardOutput.BaseStream, stdoutLimit, overflow);
+        var stderr = Drain(process.StandardError.BaseStream, stderrLimit, overflow);
         try { await process.WaitForExitAsync(stop.Token); }
         catch (OperationCanceledException) when (overflow.IsCancellationRequested && !ct.IsCancellationRequested) { }
         finally
@@ -172,9 +220,9 @@ internal sealed class CliCommand(TimeProvider time)
             await process.WaitForExitAsync(CancellationToken.None);
             await Task.WhenAll(stdout, stderr);
         }
-        if (overflow.IsCancellationRequested) throw Failure("output_too_large");
+        if (overflow.IsCancellationRequested) throw new CallFailed(failureMessage, "output_too_large");
         ct.ThrowIfCancellationRequested();
-        if (process.ExitCode != 0) throw Failure("nonzero_exit");
+        if (process.ExitCode != 0) throw new CallFailed(failureMessage, "nonzero_exit");
         return Utf8.GetString(await stdout);
     }
 
@@ -190,5 +238,6 @@ internal sealed class CliCommand(TimeProvider time)
     }
 
     private static CallFailed Failure(string reason) => new("CLI check unavailable.", reason);
+    private static CallFailed UpdateFailure(string reason, string message = "CLI update unavailable.") => new(message, reason);
     private sealed record KnownCli(string Name, string Package, string Prefix, string Suffix, bool UpdatesItself);
 }

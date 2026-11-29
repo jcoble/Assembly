@@ -1,4 +1,3 @@
-import { backendGap } from '../socket/backendGap';
 import { socketClient } from '../socket/socketClient';
 
 export interface InstalledCliDto {
@@ -28,6 +27,24 @@ export interface CliCheckResultDto {
   candidate?: CliCandidateDto | null;
   comparison: string;
   reason?: string | null;
+}
+
+export interface CliUpdateArgsDto {
+  machineId: string;
+  providerId: string;
+  accountContext: string;
+  configurationTargetId: string;
+}
+
+export interface CliUpdateResultDto {
+  machineId: string;
+  providerId: string;
+  accountContext: string;
+  configurationTargetId: string;
+  previousVersion?: string | null;
+  installedVersion?: string | null;
+  updated: boolean;
+  message: string;
 }
 
 export async function fetchInstalledTools(options: { signal?: AbortSignal } = {}): Promise<InstalledToolsDto> {
@@ -72,18 +89,14 @@ export async function checkProviderCli(
 }
 
 export async function checkLocalDesktopUpdate(
-  _options: { signal?: AbortSignal } = {}
-): Promise<never> {
-  return backendGap(
-    'updates',
-    'checkLocal',
-    'mac-command-bar/src/lib/shell/settings/SettingsUpdatesControls.svelte'
-  );
+  options: { signal?: AbortSignal } = {}
+): Promise<{ checked: boolean }> {
+  return await socketClient.call<{ checked: boolean }>('updates', 'checkLocal', {}, options);
 }
 
 export async function runProviderCliUpdate(
-  _provider: string,
-  _machine?: string
-): Promise<never> {
-  return backendGap('updates', 'updateCli', 'shell/providers/providerCliUpdateService.svelte.ts');
+  args: CliUpdateArgsDto,
+  options: { signal?: AbortSignal } = {}
+): Promise<CliUpdateResultDto> {
+  return await socketClient.call<CliUpdateResultDto>('updates', 'updateCli', { ...args }, options);
 }
