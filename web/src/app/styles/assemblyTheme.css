@@ -134,6 +134,13 @@
   --space-5: 24px;
   --space-6: 32px;
 
+  /* Typography scale matching mac-command-bar /next shell */
+  --text-heading: 16px;
+  --text-heading-weight: 700;
+  --text-body: 14px;
+  --text-quiet: 13px;
+  --color-surface-raised: var(--color-elevated);
+
   /* Shared scrollbar tokens */
   --scrollbar-size: 8px;
   --scrollbar-thumb: color-mix(in srgb, var(--color-text) 18%, transparent);
@@ -233,4 +240,11 @@ body {
   box-shadow:
     0 14px 36px rgba(0, 0, 0, 0.48),
     inset 0 1px 0 var(--color-glass-highlight);
+}
+
+.dismiss-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  background: transparent;
 }

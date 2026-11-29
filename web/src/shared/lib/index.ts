@@ -6,7 +6,23 @@ export type {
   WithoutChildrenOrChild
 } from './svelteElementProps';
 export { createAbortScope, type AbortScope } from './abortScope.ts';
-export { formatElapsed, formatRelativeAge, toEpochMs } from './relativeTime';
+export {
+  formatClockTime,
+  formatFullDateTime,
+  formatFullTime,
+  formatMonthDay,
+  formatMonthDayTime,
+  formatMonthDayYear,
+  formatWeekdayTime
+} from './dateFormat.ts';
+export {
+  exactLocalTime,
+  formatAge,
+  formatElapsed,
+  formatLastActivity,
+  formatRelativeAge,
+  toEpochMs
+} from './relativeTime.ts';
 export { presentError, type PresentedError } from './errorPresentation';
 export {
   encodeRemoteWorkspacePath,

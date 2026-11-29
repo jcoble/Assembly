@@ -2,6 +2,7 @@
   import { untrack } from 'svelte';
   import { workflowRunStore } from '@/entities/workflow-run';
   import { SessionRail } from '@/features/session-rail';
+  import { ProjectsPage } from '@/pages/projects';
   import { engineStreamStore, socketConnectionStore } from '@/shared/api';
   import { getNativeChatSlotBridge } from '@/shared/native-host';
   import { workbenchNavigationStore } from '@/shared/routing';
@@ -62,7 +63,11 @@
     {/if}
 
     <main class="center-area" bind:this={centerAreaEl}>
-      {#if workbenchNavigationStore.fullFrameScreen !== null}
+      {#if workbenchNavigationStore.fullFrameScreen === 'projects'}
+        <section class="full-frame-card">
+          <ProjectsPage />
+        </section>
+      {:else if workbenchNavigationStore.fullFrameScreen !== null}
         <section class="overlay-card">
           <h2>{workbenchNavigationStore.fullFrameScreen}</h2>
           <p class="muted">Wave 1/2 page mounts here (1:1 port of mac-command-bar).</p>
@@ -136,6 +141,7 @@
   .rail-card { display: flex; flex-direction: column; background: var(--color-rail); border-radius: var(--radius-md); overflow: hidden; flex-shrink: 0; min-height: 0; }
   .center-area { display: flex; flex: 1; min-width: 0; min-height: 0; background: transparent; }
   .native-chat-slot { min-width: 280px; min-height: 0; background: transparent; border-radius: var(--radius-md); pointer-events: none; }
+  .full-frame-card { flex: 1; min-width: 0; min-height: 0; position: relative; display: flex; flex-direction: column; border-radius: var(--radius-md); overflow: hidden; background: var(--color-bg); }
   .secondary-card, .overlay-card { flex: 1; min-width: 0; min-height: 0; background: var(--color-surface-solid); border-radius: var(--radius-md); overflow: hidden; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 20px; text-align: center; }
   .secondary-placeholder { max-width: 420px; display: flex; flex-direction: column; gap: 6px; }
   .right-column { flex-shrink: 0; min-height: 0; height: 100%; }

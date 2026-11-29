@@ -1,0 +1,146 @@
+/**
+ * worktreeManagerActions.ts — Worktrees panel activation, refresh, and mutation orchestration.
+ * Ported from mac-command-bar/tauri-svelte-preview/src/lib/shell/worktrees/worktreeManagerService.ts,
+ * wired to `.NET` WebSocket endpoints via `worktreesPageSocket.ts` and `AbortScope`.
+ */
+
+import { isSocketAbort } from '@/shared/api';
+import { createAbortScope, presentError } from '@/shared/lib';
+import { workbenchTargetKey, type WorkbenchTarget } from '@/shared/routing';
+import {
+  archiveWorktreeEntry,
+  fetchTargetCheckoutSummaries,
+  fetchTargetWorktrees,
+  REMOTE_UNLINKED_MESSAGE,
+  removeWorktreeEntry
+} from '../api/worktreesPageSocket';
+import { worktreeFolderName, type WorktreeSessionInput } from './worktreeManagerRows';
+import {
+  applyWorktreeLoad,
+  beginWorktreeAction,
+  beginWorktreeLoad,
+  failWorktreeAction,
+  failWorktreeLoad,
+  finishWorktreeAction,
+  markWorktreesUnavailable,
+  setWorktreeManagerInput,
+  worktreeManager
+} from './worktreeManagerStore.svelte';
+import {
+  createWorktreeRefreshController,
+  type WorktreeRefreshController
+} from './worktreeRefreshController';
+
+export const NO_PROJECT_MESSAGE =
+  'Pick a session and this will show the worktrees of the repository it belongs to.';
+
+let loadedKey: string | null = null;
+let refreshController: WorktreeRefreshController = buildController();
+
+function buildController(): WorktreeRefreshController {
+  return createWorktreeRefreshController({
+    fetchWorktrees: fetchTargetWorktrees,
+    fetchSummaries: fetchTargetCheckoutSummaries,
+    remoteUnlinkedMessage: REMOTE_UNLINKED_MESSAGE,
+    createScope: createAbortScope,
+    isAbort: isSocketAbort,
+    formatError: (error) => presentError(error).summary
+  });
+}
+
+function inputKey(
+  target: WorkbenchTarget | null,
+  root: string | null,
+  sessions: WorktreeSessionInput[]
+): string {
+  const targetPart = target ? workbenchTargetKey(target) : '';
+  return `${targetPart}|${root ?? ''}|${sessions.map((s) => `${s.ownedId}@${s.cwd}:${s.state}`).join(',')}`;
+}
+
+export function activateWorktrees(input: {
+  target: WorkbenchTarget | null;
+  root: string | null;
+  projectName?: string;
+  sessions: WorktreeSessionInput[];
+}): void {
+  const key = inputKey(input.target, input.root, input.sessions);
+  const firstTime = !worktreeManager.activated;
+  setWorktreeManagerInput(input);
+  if (!firstTime && key === loadedKey) return;
+  loadedKey = key;
+  void refreshWorktrees();
+}
+
+export async function refreshWorktrees(): Promise<void> {
+  const ticket = beginWorktreeLoad();
+  const target = worktreeManager.target;
+  const root = (worktreeManager.root ?? '').trim();
+
+  if (!target) {
+    refreshController.cancel();
+    markWorktreesUnavailable(ticket, NO_PROJECT_MESSAGE);
+    return;
+  }
+
+  const repoName = worktreeManager.projectName || worktreeFolderName(root) || 'repository';
+  const outcome = await refreshController.run({ target, root, repoName });
+
+  if (outcome.status === 'aborted') return;
+  if (outcome.status === 'unavailable') {
+    markWorktreesUnavailable(ticket, outcome.reason);
+    return;
+  }
+  if (outcome.status === 'error') {
+    failWorktreeLoad(ticket, outcome.message);
+    return;
+  }
+  applyWorktreeLoad(ticket, outcome.worktrees, outcome.repositories);
+}
+
+export async function removeWorktree(path: string): Promise<void> {
+  const root = (worktreeManager.root ?? '').trim();
+  if (!root || !path) return;
+  beginWorktreeAction(path, 'remove');
+  try {
+    const result = await removeWorktreeEntry(root, path);
+    finishWorktreeAction(result.message, result.worktrees);
+  } catch (error) {
+    failWorktreeAction(`The worktree was not removed: ${presentError(error).summary}`);
+  }
+}
+
+export async function clearWorktreeEntry(path: string, branch: string): Promise<void> {
+  const root = (worktreeManager.root ?? '').trim();
+  if (!root || !path) return;
+  beginWorktreeAction(path, 'clear');
+  try {
+    const result = await removeWorktreeEntry(root, path);
+    const cleared = `Cleared git’s record of “${branch}”. Nothing on disk was touched.`;
+    finishWorktreeAction(
+      worktreeManager.pruneSingleRowSupport === 'available'
+        ? result.message
+        : `${cleared} This app build clears them together, so any other row whose folder was gone is cleared too.`,
+      result.worktrees
+    );
+  } catch (error) {
+    failWorktreeAction(`Nothing was cleared: ${presentError(error).summary}`);
+  }
+}
+
+export async function archiveWorktree(path: string): Promise<void> {
+  const root = (worktreeManager.root ?? '').trim();
+  if (!root || !path) return;
+  beginWorktreeAction(path, 'archive');
+  try {
+    const result = await archiveWorktreeEntry(root, path);
+    finishWorktreeAction(`${result.message} The backup is in ${result.archivePath}.`, result.worktrees);
+  } catch (error) {
+    failWorktreeAction(`Nothing was backed up: ${presentError(error).summary}`);
+  }
+}
+
+export function disposeWorktrees(): void {
+  refreshController.dispose();
+  refreshController = buildController();
+  loadedKey = null;
+}
