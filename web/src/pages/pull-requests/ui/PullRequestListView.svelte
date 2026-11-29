@@ -155,7 +155,7 @@
       type="search"
       class="search"
       aria-label="Search pull requests"
-      placeholder="Search title, branch, author or #number (press Enter)"
+      placeholder="Search title, branch, author or #number"
       maxlength={150}
       bind:value={searchInput}
       onkeydown={onSearchKey}
