@@ -1,13 +1,21 @@
 import {
-  backendGap,
+  invalidateExpectedSourceIfStale,
+  resolveExpectedSourceForProject
+} from '@/entities/git-repository';
+import {
   closeTerminal,
+  createRunSessionRpc,
   decodeTerminalBytes,
   fetchTerminals,
+  killProcess,
   listFiles,
+  listRuntimeContexts,
   readTerminal,
   readWorkspaceSnapshot,
   startTerminal,
   subscribeTerminalOutput,
+  type CreateRunSessionResultDto,
+  type ExpectedSourceDto,
   type FileListingDto,
   type TerminalInfoDto,
   type TerminalOutputDto,
@@ -28,20 +36,32 @@ export interface RunSessionStartRequest {
   cwd: string;
   script: string;
   title: string;
+  machine?: string | null;
+  session?: string | null;
+  projectId?: string | null;
 }
+
+export type RunSessionCreated = CreateRunSessionResultDto;
 
 export interface ProcessKillOutcome {
   ok: boolean;
   message: string;
 }
 
-/** Starts an owner-less local command terminal over `.NET` `/socket/terminal`. */
+/**
+ * Starts a command terminal over `.NET` `/socket/terminal`.
+ * When `owner` is a standalone Run session id, `RoutedTerminals` runs it on that session's machine
+ * (local or remote `workbox-test`) inside the session's folder.
+ */
 export async function startProjectActionTerminal(
   cwd: string,
   command: string,
-  options: { signal?: AbortSignal } = {}
+  options: { owner?: string | null; signal?: AbortSignal } = {}
 ): Promise<TerminalInfoDto> {
-  return await startTerminal({ cwd, command }, options);
+  const args = options.owner
+    ? { owner: options.owner, command }
+    : { cwd, command };
+  return await startTerminal(args, { signal: options.signal });
 }
 
 /** Stops an active project action command terminal over `.NET` `/socket/terminal`. */
@@ -51,9 +71,9 @@ export async function stopProjectActionTerminal(terminalId: string): Promise<voi
 
 /** Lists active terminals so surviving project action runs can be reconciled on open/refresh. */
 export async function listProjectActionTerminals(
-  options: { signal?: AbortSignal } = {}
+  options: { owner?: string; signal?: AbortSignal } = {}
 ): Promise<TerminalInfoDto[]> {
-  return await fetchTerminals(undefined, options);
+  return await fetchTerminals(options.owner, { signal: options.signal });
 }
 
 /** Reads a page (`<= 1 MiB`) of a command terminal's output ring. */
@@ -92,43 +112,75 @@ export async function listProjectActionFolder(
   return await listFiles({ session, dir: '' }, options);
 }
 
-/**
- * Listening-port / runtime-context scan per project folder.
- * Typed backend gap until `.NET` exposes listening-port discovery.
- */
+async function resolveRemoteExpectedSource(
+  machine: string | null | undefined,
+  signal?: AbortSignal
+): Promise<ExpectedSourceDto | null> {
+  const trimmed = machine?.trim();
+  if (!trimmed || trimmed === 'local') return null;
+  return await resolveExpectedSourceForProject(trimmed, signal);
+}
+
+/** Listening-port / runtime-context scan per project folder over `.NET` `processes/listRuntimeContexts`. */
 export async function fetchListeningProcesses(
-  _projects: readonly ProjectScanTarget[]
+  projects: readonly ProjectScanTarget[],
+  options: { machine?: string | null; session?: string | null; signal?: AbortSignal; key?: string } = {}
 ): Promise<ProjectActionProcess[]> {
-  return backendGap(
-    'processes',
-    'listRuntimeContexts',
-    'mac-command-bar/tauri-svelte-preview/src/lib/shell/stacks/stackService.ts:list_runtime_contexts'
-  );
+  const machine = options.machine ?? null;
+  const expectedSource = await resolveRemoteExpectedSource(machine, options.signal);
+  try {
+    const contexts = await listRuntimeContexts(
+      { projects, machine, session: options.session ?? null, expectedSource },
+      { signal: options.signal, key: options.key }
+    );
+    return contexts.map((context) => ({
+      pid: context.pid,
+      port: context.port,
+      command: context.command,
+      cwd: context.cwd,
+      machine
+    }));
+  } catch (err) {
+    invalidateExpectedSourceIfStale(err, machine);
+    throw err;
+  }
 }
 
-/**
- * Stop an external listening process by PID (`processBackend.ts:kill_process`).
- * Typed backend gap until `.NET` exposes process kill RPC.
- */
+/** Stops one verified listening/workspace process by exact PID over `.NET` `processes/kill`. */
 export async function killListeningProcess(
-  _pid: number,
-  _expectedCommand?: string
+  pid: number,
+  expectedCommand?: string,
+  options: { machine?: string | null; session?: string | null; signal?: AbortSignal } = {}
 ): Promise<ProcessKillOutcome> {
-  return backendGap(
-    'processes',
-    'kill',
-    'mac-command-bar/tauri-svelte-preview/src/lib/shell/processes/processBackend.ts:kill_process'
-  );
+  const machine = options.machine ?? null;
+  const expectedSource = await resolveRemoteExpectedSource(machine, options.signal);
+  try {
+    return await killProcess(
+      {
+        pid,
+        expectedCommand: expectedCommand ?? null,
+        machine,
+        session: options.session ?? null,
+        expectedSource
+      },
+      { signal: options.signal }
+    );
+  } catch (err) {
+    invalidateExpectedSourceIfStale(err, machine);
+    throw err;
+  }
 }
 
-/**
- * Create a standalone non-agent run session in the session rail.
- * Typed backend gap until `.NET` `sessions/create` supports terminal-only run sessions.
- */
-export async function createRunSession(_request: RunSessionStartRequest): Promise<string> {
-  return backendGap(
-    'sessions',
-    'createRunSession',
-    'mac-command-bar/tauri-svelte-preview/src/lib/shell/stacks/stackService.ts:onStartStack'
-  );
+/** Creates a standalone non-agent Run session in the Engine and session rail via `.NET` `sessions/createRunSession`. */
+export async function createRunSession(
+  request: RunSessionStartRequest,
+  options: { signal?: AbortSignal } = {}
+): Promise<RunSessionCreated> {
+  const expectedSource = await resolveRemoteExpectedSource(request.machine, options.signal);
+  try {
+    return await createRunSessionRpc({ ...request, expectedSource }, options);
+  } catch (err) {
+    invalidateExpectedSourceIfStale(err, request.machine);
+    throw err;
+  }
 }

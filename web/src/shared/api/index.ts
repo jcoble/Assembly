@@ -44,6 +44,7 @@ export * from './endpoints/gitDto';
 export * from './endpoints/gitSocket';
 export * from './endpoints/gitOperationSocket';
 export * from './endpoints/terminalSocket';
+export * from './endpoints/processesSocket';
 export * from './endpoints/workspacesSocket';
 export * from './endpoints/workflowSocket';
 export * from './endpoints/boardSocket';

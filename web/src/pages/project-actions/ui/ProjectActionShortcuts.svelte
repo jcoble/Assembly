@@ -13,6 +13,7 @@
   import { workbenchNavigationStore } from '@/shared/routing';
   import { matchKeybinding } from '../model/keybindingCapture.ts';
   import type { ProjectActionDefinition } from '../model/projectActionDefinitions';
+  import { resolveProjectActionContextMachine } from '../model/projectActionMachine';
   import { projectActionsStore } from '../model/projectActionsStore.svelte';
 
   const target = $derived(sessionInspectedTargetStore.target);
@@ -46,11 +47,30 @@
     )
   ]);
 
+  const machine = $derived(resolveProjectActionContextMachine(target, selectedSession));
+  const sessionId = $derived(
+    target === null
+      ? (sessionSelectionStore.selectedId ?? null)
+      : target.kind === 'session'
+        ? target.sessionId
+        : null
+  );
+  const projectId = $derived(target?.kind === 'session' ? target.projectId : null);
+
   $effect(() => {
     const activeRoot = root || null;
     const name = projectName;
+    const targetMachine = machine;
+    const activeSessionId = sessionId;
+    const activeProjectId = projectId;
     untrack(() => {
-      projectActionsStore.setContext({ activeRoot, projectName: name });
+      projectActionsStore.setContext({
+        activeRoot,
+        projectName: name,
+        machine: targetMachine,
+        sessionId: activeSessionId,
+        projectId: activeProjectId
+      });
     });
   });
 

@@ -30,6 +30,7 @@
     onStop(): void;
     onRestart(): void;
     onOpenSession(): void;
+    onStopProcess?: (pid: number, command: string, machine?: string | null) => void;
   }
   let {
     row,
@@ -38,7 +39,8 @@
     canRestart = true,
     onStop,
     onRestart,
-    onOpenSession
+    onOpenSession,
+    onStopProcess
   }: Props = $props();
 
   const tone = $derived<ChipTone>(row.state === 'running' ? 'live' : 'attention');
@@ -51,36 +53,60 @@
   });
 </script>
 
-<article class="flex flex-col gap-2 rounded-xl border bg-card px-3 py-2">
-  <header class="flex min-w-0 items-center gap-2">
-    <Button
-      variant="ghost"
-      size="sm"
-      class="min-w-0 flex-1 justify-start truncate px-1 text-[13px] font-normal"
-      onclick={onOpenSession}
-    >
-      {row.definition.name}
-    </Button>
-    <Chip {tone}>{row.statusLabel}</Chip>
-    <IconButton
-      label={`Restart ${row.definition.name}`}
-      size="xs"
-      disabled={busy || !canRestart}
-      onclick={onRestart}
-    >
-      <RotateCcw />
-    </IconButton>
-    <IconButton label={`Stop ${row.definition.name}`} size="xs" disabled={busy} onclick={onStop}>
-      <Square />
-    </IconButton>
+<article class="flex min-w-0 flex-col gap-2 overflow-hidden rounded-xl border bg-card px-3 py-2">
+  <header class="flex min-w-0 flex-col gap-1">
+    <div class="flex min-w-0 items-center gap-1.5">
+      <Button
+        variant="ghost"
+        size="sm"
+        class="min-w-0 flex-1 justify-start truncate px-1 text-[13px] font-normal"
+        onclick={onOpenSession}
+      >
+        {row.definition.name}
+      </Button>
+      <div class="flex shrink-0 items-center gap-1">
+        <IconButton
+          label={`Restart ${row.definition.name}`}
+          size="xs"
+          disabled={busy || !canRestart}
+          onclick={onRestart}
+        >
+          <RotateCcw />
+        </IconButton>
+        <IconButton label={`Stop ${row.definition.name}`} size="xs" disabled={busy} onclick={onStop}>
+          <Square />
+        </IconButton>
+      </div>
+    </div>
+    <div class="min-w-0 px-1">
+      <Chip
+        {tone}
+        class="h-auto min-h-5 max-w-full shrink justify-start rounded-xl py-0.5 text-left leading-snug whitespace-normal break-words"
+      >
+        {row.statusLabel}
+      </Chip>
+    </div>
   </header>
 
   {#if row.processes.length > 0}
-    <p class="flex flex-wrap gap-1 text-sm leading-tight text-muted-foreground">
-      {#each row.processes as process (process.pid)}
-        <span class="font-mono">port {process.port} · process {process.pid}</span>
+    <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm leading-tight text-muted-foreground">
+      {#each row.processes as process (`${process.pid}:${process.port}`)}
+        <span class="inline-flex max-w-full min-w-0 items-center gap-1 font-mono">
+          <span class="truncate">port {process.port} · process {process.pid}</span>
+          {#if onStopProcess}
+            <IconButton
+              label={`Stop process ${process.pid} on port ${process.port}`}
+              size="xs"
+              class="shrink-0"
+              disabled={busy}
+              onclick={() => onStopProcess(process.pid, process.command, process.machine ?? row.definition.machine ?? null)}
+            >
+              <Square />
+            </IconButton>
+          {/if}
+        </span>
       {/each}
-    </p>
+    </div>
   {/if}
 
   {#if lines.length > 0}
