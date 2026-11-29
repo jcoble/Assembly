@@ -6,11 +6,11 @@
   import { providerDirectoryStore } from '@/entities/provider';
   import { sessionDirectoryStore, sessionSelectionStore } from '@/entities/session';
   import { socketConnectionStore } from '@/shared/api';
-  import { preferencesStore } from '@/shared/config';
+  import { appSettingsStore, preferencesStore } from '@/shared/config';
   import { backendClockStore } from '@/shared/lib';
   import { createNativeChatSlotBridge, setNativeChatSlotBridge } from '@/shared/native-host';
   import { workbenchNavigationStore } from '@/shared/routing';
-  import { applyThemeMode } from '@/shared/theme';
+  import { applyAppFontSize, applyMonoFont, applyTheme, applyUiFont } from '@/shared/theme';
   import * as Tooltip from '@/shared/ui/tooltip';
 
   let { children }: { children: Snippet } = $props();
@@ -55,7 +55,21 @@
   });
 
   $effect(() => {
-    applyThemeMode(preferencesStore.theme);
+    void preferencesStore.loaded;
+    void preferencesStore.values;
+    untrack(() => {
+      appSettingsStore.syncFromPreferences();
+    });
+  });
+
+  $effect(() => {
+    applyTheme(appSettingsStore.settings.appearance.themeId);
+  });
+
+  $effect(() => {
+    applyUiFont(appSettingsStore.settings.appearance.uiFontId);
+    applyMonoFont(appSettingsStore.settings.appearance.monoFontId);
+    applyAppFontSize(appSettingsStore.settings.appearance.appFontSize);
   });
 
   $effect(() => {

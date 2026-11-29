@@ -1,5 +1,18 @@
-export type ThemeMode = 'glass' | 'assembly' | 'houston';
+import { isThemeId } from './themeRegistry.ts';
+
+export type ThemeMode =
+  | 'glass'
+  | 'assembly'
+  | 'houston'
+  | 'dracula'
+  | 'tokyo-night'
+  | 'graphite'
+  | 'amy'
+  | 'ayu-light'
+  | 'cobalt'
+  | 'rose-pine-dawn'
+  | 'tomorrow';
 
 export function isThemeMode(value: unknown): value is ThemeMode {
-  return value === 'glass' || value === 'assembly' || value === 'houston';
+  return isThemeId(value);
 }

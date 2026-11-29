@@ -2,6 +2,7 @@
   import { untrack } from 'svelte';
   import { workflowRunStore } from '@/entities/workflow-run';
   import { SessionRail } from '@/features/session-rail';
+  import { SettingsPage } from '@/pages/settings';
   import { engineStreamStore, socketConnectionStore } from '@/shared/api';
   import { getNativeChatSlotBridge } from '@/shared/native-host';
   import { workbenchNavigationStore } from '@/shared/routing';
@@ -62,7 +63,12 @@
     {/if}
 
     <main class="center-area" bind:this={centerAreaEl}>
-      {#if workbenchNavigationStore.fullFrameScreen !== null}
+      {#if workbenchNavigationStore.fullFrameScreen === 'settings'}
+        <SettingsPage
+          initialSection={workbenchNavigationStore.settingsSection}
+          onClose={() => workbenchNavigationStore.openFullFrame(null)}
+        />
+      {:else if workbenchNavigationStore.fullFrameScreen !== null}
         <section class="overlay-card">
           <h2>{workbenchNavigationStore.fullFrameScreen}</h2>
           <p class="muted">Wave 1/2 page mounts here (1:1 port of mac-command-bar).</p>
