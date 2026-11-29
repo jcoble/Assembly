@@ -18,6 +18,7 @@ use crate::core::native_views::native_view_id::NativeViewId;
 use crate::core::native_views::passthrough_surface::HybridIpcMessage;
 use crate::core::native_views::shared_webview::SharedWebView;
 use crate::core::native_views::views::NativeViews;
+use crate::core::state::preferences::Preferences;
 use crate::core::state::selected_session::SelectedSession;
 use crate::core::theme::look::Look;
 use crate::features::session::client::socket_session_client::SocketSessionClient;
@@ -63,6 +64,8 @@ pub struct HybridFrame {
     webview_id: Option<NativeViewId>,
     /// Current `#native-chat-slot` bounds reported by SvelteKit's `ResizeObserver`.
     chat_rect: Option<Bounds<Pixels>>,
+    /// Active outer canvas colour synced from SvelteKit (`--color-canvas`) so gutters match the chosen theme.
+    canvas_bg: Option<Hsla>,
     /// Armed on a left mouse-down inside an empty top-bar drag strip so the next move starts a macOS window drag.
     should_move: bool,
     /// Processes `window.ipc.postMessage` slot and session-selection messages; dropped with the frame.
@@ -142,6 +145,25 @@ impl HybridFrame {
                     HybridIpcMessage::FocusWeb => {
                         SharedWebView::focus_webview(cx);
                     }
+                    HybridIpcMessage::SyncAppearance {
+                        theme_id,
+                        app_font_size,
+                        ui_font_id,
+                        mono_font_id,
+                        canvas_color,
+                    } => {
+                        frame.canvas_bg = canvas_color
+                            .as_deref()
+                            .and_then(|hex| gpui_kit::component::try_parse_color(hex).ok());
+                        Preferences::apply_hybrid_appearance(
+                            &theme_id,
+                            app_font_size,
+                            &ui_font_id,
+                            &mono_font_id,
+                            cx,
+                        );
+                        cx.notify();
+                    }
                 });
                 if updated.is_err() {
                     return;
@@ -169,6 +191,7 @@ impl HybridFrame {
             creating: None,
             webview_id,
             chat_rect: None,
+            canvas_bg: None,
             should_move: false,
             _ipc,
             _gtk_pump,
@@ -286,8 +309,8 @@ impl Render for HybridFrame {
         div()
             .size_full()
             .relative()
-            // Match SvelteKit's dark outer canvas (`--color-canvas`) so panel gutters and rounded Chat corners blend seamlessly.
-            .bg(rgb(0x000000))
+            // Match SvelteKit's active outer canvas (`--color-canvas`) so panel gutters and rounded Chat corners blend seamlessly.
+            .bg(self.canvas_bg.unwrap_or_else(|| rgb(0x000000).into()))
             // Record full-window bounds for the transparent WKWebView BEFORE painting Chat so nothing sits above
             // Chat in GPUI's element/hitbox order.
             .when_some(self.webview_id, |root, id| {

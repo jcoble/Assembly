@@ -123,12 +123,12 @@ fn a_closed_fold_that_hides_the_end_of_a_reply_says_so() {
 
 // Pins: g0-session#2, g0-session#12
 #[test]
-fn the_loading_line_goes_first_and_the_working_line_last() {
+fn the_loading_line_goes_first_and_the_working_line_sits_ahead_of_live_thoughts_and_tail_reply() {
     let items = items();
     let entries = Entry::all(&items, &HashMap::new(), &HashSet::new(), true, Some("r1"));
     assert_eq!(
         keys(&items, &entries),
-        ["line:loading", "u", "th", "before", "reply", "line:working"]
+        ["line:loading", "u", "before", "line:working", "th", "reply"]
     );
 }
 
@@ -171,6 +171,6 @@ fn a_running_turns_tool_calls_draw_in_its_card_not_as_rows() {
     let entries = Entry::all(&items, &HashMap::new(), &HashSet::new(), false, Some("r1"));
     assert_eq!(
         keys(&items, &entries),
-        ["u", "th", "before", "reply", "old", "line:working"]
+        ["u", "before", "reply", "old", "line:working", "th"]
     );
 }

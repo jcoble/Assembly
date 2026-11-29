@@ -28,6 +28,25 @@ export function focusNativeWebView(): void {
   postHybridIpc({ t: 'focus_web' });
 }
 
+export interface NativeAppearanceSync {
+  themeId: string;
+  appFontSize: number;
+  uiFontId: string;
+  monoFontId: string;
+  canvasColor?: string | null;
+}
+
+export function syncNativeAppearance(appearance: NativeAppearanceSync): void {
+  postHybridIpc({
+    t: 'sync_appearance',
+    theme_id: appearance.themeId,
+    app_font_size: appearance.appFontSize,
+    ui_font_id: appearance.uiFontId,
+    mono_font_id: appearance.monoFontId,
+    canvas_color: appearance.canvasColor ?? null
+  });
+}
+
 export type HybridHostEvent =
   | {
       type: 'sessionCommitted';

@@ -1,27 +1,35 @@
-//! `SentMessage` draws a prompt: its text, folded past ten lines until opened, the images attached to it (their
-//! "Attached image:" lines taken off the text) as chips that open the lightbox, and who sent it when another
-//! session did. The prompt sits in the kit's chat bubble. Replaces SentText.svelte, SentImage.svelte and chat/sender.ts.
+//! `SentMessage` draws a prompt: its selectable plain text (folded past ten lines until opened), the images attached
+//! to it (their "Attached image:" lines stripped from the text) as clickable thumbnail tiles that open the lightbox,
+//! and who sent it when another session did. When a message contains only attached images, no empty text bubble is
+//! drawn. Replaces SentText.svelte, SentImage.svelte and chat/sender.ts.
+
+use std::sync::Arc;
 
 use crate::core::theme::text::{TextRole, TextRoleExt as _};
+use gpui_kit::assets::IconName as Glyph;
 use gpui_kit::component::bubble::{Bubble, BubbleContent, BubbleVariant};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::message::MessageAlignment;
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::text::TextView;
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::core::state::preferences::Preferences;
 use crate::core::theme::look::Look;
-use crate::core::theme::metrics::CORNER_BUBBLE;
+use crate::core::theme::metrics::{CORNER_BUBBLE, CORNER_TILE};
 
 use super::session_action::{OnAction, SessionAction};
-use crate::components::chip_button::chip_button;
 use crate::core::ui::access::Named as _;
 
-/// The bubble's widest and its padding, the approved mock's `.bubble`.
+/// The bubble's widest and tighter padding for a cleaner, more compact prompt bubble.
 const BUBBLE_WIDTH: Pixels = px(470.);
-const BUBBLE_PADDING_X: Pixels = px(16.);
-const BUBBLE_PADDING_Y: Pixels = px(10.);
+const BUBBLE_PADDING_X: Pixels = px(12.);
+const BUBBLE_PADDING_Y: Pixels = px(7.);
+/// Rounded thumbnail tile dimensions for attached images sent in a prompt.
+const THUMB_WIDTH: Pixels = px(96.);
+const THUMB_HEIGHT: Pixels = px(72.);
 /// A prompt folds past this many lines.
 pub const FOLD_LINES: usize = 10;
 
@@ -34,10 +42,28 @@ pub struct SentMessage {
     pub sender: Option<String>,
     pub sender_machine: Option<String>,
     pub sender_label: Option<String>,
-    /// The attached images its lines name, as (path, name); a click reads one and opens it full size.
-    pub images: Vec<(String, String)>,
+    /// The attached images its lines name, as (path, name, loaded thumbnail); a click opens the image full size.
+    pub images: Vec<(String, String, Option<Arc<RenderImage>>)>,
     pub open: bool,
     pub on_action: OnAction,
+}
+
+/// Escapes markdown metacharacters and preserves single line breaks so plain user text stays literal inside a
+/// selectable `TextView`.
+fn escape_plain_markdown(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 16);
+    for ch in text.chars() {
+        match ch {
+            '\\' | '`' | '*' | '_' | '{' | '}' | '[' | ']' | '(' | ')' | '#' | '+' | '-' | '.'
+            | '!' | '|' | '>' | '~' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            '\n' => out.push_str("  \n"),
+            _ => out.push(ch),
+        }
+    }
+    out
 }
 
 /// The text to show, and whether more is folded away: the first `FOLD_LINES` lines of a longer prompt, until opened.
@@ -116,51 +142,96 @@ impl RenderOnce for SentMessage {
                         .into_any_element(),
                 }
             });
-        // Each attached image is the shared chip; a click opens it full size.
-        let images = self.images.iter().enumerate().map(|(at, (path, name))| {
-            let on_action = self.on_action.clone();
-            let file = super::lightbox::last_part(path).to_string();
-            chip_button(
-                SharedString::from(format!("{}:image:{at}", self.key)),
-                false,
-                cx,
-            )
-            .named(name.clone())
-            .child(div().text_role(TextRole::Meta, cx).child(name.clone()))
-            .on_click(move |_, window, cx| {
-                let name = file.clone();
-                on_action(SessionAction::ShowImage { name }, window, cx)
-            })
-        });
+        // Each attached image renders as a rounded thumbnail preview (falling back to an image icon while loading);
+        // clicking opens the full-size lightbox.
+        let images = self
+            .images
+            .iter()
+            .enumerate()
+            .map(|(at, (path, name, thumb))| {
+                let on_action = self.on_action.clone();
+                let file = super::lightbox::last_part(path).to_string();
+                let tooltip_name = name.clone();
+                let label = name.clone();
+                let tile = div()
+                    .id(SharedString::from(format!("{}:image:{at}", self.key)))
+                    .w(THUMB_WIDTH)
+                    .h(THUMB_HEIGHT)
+                    .rounded(CORNER_TILE)
+                    .overflow_hidden()
+                    .border_1()
+                    .border_color(look.hairline_strong)
+                    .bg(look.card)
+                    .cursor_pointer()
+                    .hover(|tile| tile.border_color(look.line_selected))
+                    .tooltip(move |window, cx| Tooltip::new(tooltip_name.clone()).build(window, cx))
+                    .on_click(move |_, window, cx| {
+                        let name = file.clone();
+                        on_action(SessionAction::ShowImage { name }, window, cx)
+                    });
+                match thumb {
+                    Some(image) => tile
+                        .child(img(image.clone()).size_full().object_fit(ObjectFit::Cover))
+                        .into_any_element(),
+                    None => tile
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .gap_1()
+                        .px_2()
+                        .child(Icon::new(Glyph::Image).small().text_color(look.text_3))
+                        .child(
+                            div()
+                                .w_full()
+                                .truncate()
+                                .text_center()
+                                .text_role(TextRole::Meta, cx)
+                                .text_color(look.text_3)
+                                .child(label),
+                        )
+                        .into_any_element(),
+                }
+            });
+        let has_bubble = !text.is_empty() || toggle.is_some();
+        let text_id = SharedString::from(format!("{}:user-text", self.key));
         v_flex()
             .ml_auto()
+            .items_end()
             .max_w(BUBBLE_WIDTH)
             .gap_1()
             .children(sender)
-            // The kit's chat bubble, its surface drawn as the mock's `.bubble`.
-            .child(
-                Bubble::new()
-                    .with_variant(BubbleVariant::Outline)
-                    .alignment(MessageAlignment::End)
-                    .max_w_full()
-                    .content(
-                        BubbleContent::new()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .px(BUBBLE_PADDING_X)
-                            .py(BUBBLE_PADDING_Y)
-                            .text_size(chat_size)
-                            .line_height(chat_height)
-                            .rounded(CORNER_BUBBLE)
-                            .bg(look.bubble)
-                            .border_color(look.bubble_border),
-                    )
-                    .when(!text.is_empty(), |bubble| bubble.child(text.to_string()))
-                    .children(toggle),
-            )
+            // Render the bubble only when there is prompt text (image-only messages show thumbnails alone).
+            .when(has_bubble, |column| {
+                column.child(
+                    Bubble::new()
+                        .with_variant(BubbleVariant::Outline)
+                        .alignment(MessageAlignment::End)
+                        .max_w_full()
+                        .content(
+                            BubbleContent::new()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .px(BUBBLE_PADDING_X)
+                                .py(BUBBLE_PADDING_Y)
+                                .text_size(chat_size)
+                                .line_height(chat_height)
+                                .rounded(CORNER_BUBBLE)
+                                .bg(look.bubble)
+                                .border_color(look.bubble_border),
+                        )
+                        .when(!text.is_empty(), |bubble| {
+                            bubble.child(
+                                TextView::markdown(text_id.clone(), escape_plain_markdown(text))
+                                    .selectable(true),
+                            )
+                        })
+                        .children(toggle),
+                )
+            })
             .when(!self.images.is_empty(), |column| {
-                column.child(h_flex().gap_1().flex_wrap().children(images))
+                column.child(h_flex().justify_end().gap_2().flex_wrap().children(images))
             })
     }
 }

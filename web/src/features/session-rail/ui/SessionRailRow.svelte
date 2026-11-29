@@ -222,7 +222,7 @@
   .title {
     flex: 1;
     min-width: 0;
-    font-size: 12.5px;
+    font-size: var(--app-font-size, 13px);
     font-weight: 500;
     line-height: 1.3;
     color: var(--color-text);
@@ -233,7 +233,7 @@
 
   .age {
     flex-shrink: 0;
-    font-size: 11px;
+    font-size: calc(var(--app-font-size, 13px) * 0.85);
     color: var(--color-text-3);
     font-variant-numeric: tabular-nums;
   }
@@ -252,7 +252,7 @@
   .details {
     flex: 1;
     min-width: 0;
-    font-size: 11px;
+    font-size: calc(var(--app-font-size, 13px) * 0.85);
     color: var(--color-text-3);
     overflow: hidden;
     text-overflow: ellipsis;
@@ -287,7 +287,7 @@
   }
 
   .line-3 {
-    font-size: 11px;
+    font-size: calc(var(--app-font-size, 13px) * 0.85);
     color: var(--color-text-2);
     overflow: hidden;
     text-overflow: ellipsis;

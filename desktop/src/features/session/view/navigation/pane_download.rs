@@ -77,7 +77,6 @@ impl SessionPane {
             .size_full()
             .flex()
             .flex_col()
-            .child(self.header.clone())
             .child(
                 div()
                     .flex_1()

@@ -5,6 +5,7 @@
 use std::rc::Rc;
 
 use crate::core::state::preferences::Preferences;
+use crate::core::theme::look::Look;
 use crate::core::theme::text::TextRole;
 use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerState};
 use gpui_kit::*;
@@ -18,9 +19,6 @@ pub type RenderRow = Rc<dyn Fn(&Entry, bool, &mut Window, &mut App) -> AnyElemen
 
 /// Load the next older page when the top row on screen is this close to the first loaded entry.
 pub const LOAD_OLDER_WITHIN: usize = 10;
-
-/// The strip under the rows that the scroll-to-bottom arrow sits in: its 32 px and its space from the edge.
-const ARROW_STRIP: Pixels = px(48.);
 
 pub struct Timeline {
     scroller: Entity<MessageScrollerState>,
@@ -249,22 +247,23 @@ impl Timeline {
 impl EventEmitter<TimelineEvent> for Timeline {}
 
 impl Render for Timeline {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (entries, render_row) = (self.entries.clone(), self.render_row.clone());
         let count = entries.len();
+        let surface = Look::of(cx).tile;
         MessageScroller::new("timeline", self.scroller.clone(), move |at, window, cx| {
             entries.get(at).map_or_else(
                 || div().into_any_element(),
                 |(_, entry)| render_row(entry, at + 1 == count, window, cx),
             )
         })
+        // Blend the scrolled transcript smoothly into the chat surface above the composer instead of clipping hard.
+        .with_bottom_fade(surface)
         // The kit's space between rows sits outside them; the rows draw their own (RenderRow).
         .with_row_style(StyleRefinement::default().pb_0())
-        // The mock's feed starts 22 px under the header.
-        .with_list_style(StyleRefinement::default().pt(px(22.)))
-        // The scroll-to-bottom arrow is drawn over the bottom of the scroller. The rows stop above a strip tall
-        // enough to hold it, so it never covers one.
-        .with_content_style(StyleRefinement::default().flex_1().h_auto().mb(ARROW_STRIP))
+        // Comfortable breathing room at the top and under the newest row when sitting at the live edge.
+        .with_list_style(StyleRefinement::default().pt(px(16.)).pb(px(18.)))
+        .with_content_style(StyleRefinement::default().flex_1().h_auto())
         .flex()
         .flex_col()
         .size_full()

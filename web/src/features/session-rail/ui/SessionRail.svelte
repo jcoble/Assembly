@@ -415,7 +415,7 @@
     border-radius: var(--radius-sm);
     background: transparent;
     color: var(--color-text-3);
-    font-size: 10.5px;
+    font-size: calc(var(--app-font-size, 13px) * 0.81);
     font-weight: 700;
     letter-spacing: 0.05em;
     text-transform: uppercase;
@@ -453,7 +453,7 @@
     border-radius: var(--radius-sm);
     background: transparent;
     color: var(--color-text-2);
-    font-size: 12px;
+    font-size: calc(var(--app-font-size, 13px) * 0.92);
     font-weight: 600;
     cursor: pointer;
     text-align: left;
@@ -507,7 +507,7 @@
   .header-count {
     margin-left: auto;
     flex-shrink: 0;
-    font-size: 11px;
+    font-size: calc(var(--app-font-size, 13px) * 0.85);
     font-weight: 500;
     color: var(--color-text-3);
     font-variant-numeric: tabular-nums;
@@ -516,7 +516,7 @@
   .empty-state {
     padding: 16px 10px;
     color: var(--color-text-3);
-    font-size: 12px;
+    font-size: calc(var(--app-font-size, 13px) * 0.92);
   }
 
   .load-more {

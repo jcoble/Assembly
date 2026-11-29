@@ -104,6 +104,15 @@ pub enum HybridIpcMessage {
     /// Moves native keyboard focus (`NSWindow.firstResponder`) into `WKWebView` when the user clicks
     /// SvelteKit chrome while GPUI Chat held focus, so `Escape` and shortcuts reach the web side.
     FocusWeb,
+    /// Mirrors SvelteKit Settings theme, font, and font-size changes directly into GPUI Chat with zero lag.
+    SyncAppearance {
+        theme_id: String,
+        app_font_size: f32,
+        ui_font_id: String,
+        mono_font_id: String,
+        #[serde(default)]
+        canvas_color: Option<String>,
+    },
 }
 
 /// Built hybrid surface + shared handles handed back to `SharedWebView`.

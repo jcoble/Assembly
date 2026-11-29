@@ -38,20 +38,30 @@ pub fn steps(items: &[Item], run: &str, started_at: i64, now: i64) -> Vec<Step> 
     steps
 }
 
-/// "3 steps · 0:41", "1 step · 1:02:05", or only the time before the first step; with a plan, its step and length
-/// ("Step 3 of 5 · 0:41") in place of the count.
+/// Human-readable elapsed working time: "3s", "2m 5s", "1h 2m 5s".
+pub fn working_duration(ms: i64) -> String {
+    let total_seconds = ms.max(0) / 1000;
+    let hours = total_seconds / 3600;
+    let minutes = (total_seconds / 60) % 60;
+    let seconds = total_seconds % 60;
+    match (hours, minutes, seconds) {
+        (0, 0, s) => format!("{s}s"),
+        (0, m, 0) => format!("{m}m"),
+        (0, m, s) => format!("{m}m {s}s"),
+        (h, 0, 0) => format!("{h}h"),
+        (h, m, 0) => format!("{h}h {m}m"),
+        (h, m, s) => format!("{h}h {m}m {s}s"),
+    }
+}
+
+/// "Working for 3s", "Working for 41s · 1 step", "Working for 2m 5s · 3 steps", or with a plan
+/// ("Working for 2m 41s · Step 3 of 5").
 pub fn footer(steps: usize, plan: Option<(usize, usize)>, ms: i64) -> String {
-    let seconds = ms.max(0) / 1000;
-    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
-    let time = if hours > 0 {
-        format!("{hours}:{minutes:02}:{seconds:02}")
-    } else {
-        format!("{minutes}:{seconds:02}")
-    };
+    let time = working_duration(ms);
     match (plan, steps) {
-        (Some((step, of)), _) => format!("Step {step} of {of} · {time}"),
-        (None, 0) => time,
-        (None, 1) => format!("1 step · {time}"),
-        (None, _) => format!("{steps} steps · {time}"),
+        (Some((step, of)), _) => format!("Working for {time} · Step {step} of {of}"),
+        (None, 0) => format!("Working for {time}"),
+        (None, 1) => format!("Working for {time} · 1 step"),
+        (None, _) => format!("Working for {time} · {steps} steps"),
     }
 }

@@ -8,6 +8,7 @@ use crate::core::state::{
 use crate::core::theme::text::{TextRole, TextRoleExt as _};
 use crate::core::ui::access::control_ids as ids;
 use crate::core::ui::access::{Control as _, Named as _};
+use crate::core::ui::spinner::Spinner;
 use crate::core::ui::{
     changed_tree::{TREE_WIDTH, TreeHandler},
     diff_header::{file_heading, part_heading, viewed_button},
@@ -19,8 +20,8 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::diff::{Diff, DiffMode};
 use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
+use crate::core::ui::spinner::Spinner;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex,
 };

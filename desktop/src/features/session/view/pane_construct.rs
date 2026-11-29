@@ -111,7 +111,10 @@ impl SessionPane {
             cx.observe(&composer, |pane, _, cx| pane.publish_live(cx)),
             cx.on_release({
                 let publisher = cx.entity_id();
-                move |_, cx| LiveFacts::clear(publisher, cx)
+                move |pane: &mut SessionPane, cx| {
+                    pane.clear_thumbnails(None, cx);
+                    LiveFacts::clear(publisher, cx);
+                }
             }),
         ];
         let selected = SelectedSession::try_global(cx)
@@ -160,6 +163,8 @@ impl SessionPane {
             reading: HashMap::new(),
             expands: HashMap::new(),
             open_asks: HashSet::new(),
+            open_thinking: HashSet::new(),
+            rendered_markdown: HashMap::new(),
             growing: HashSet::new(),
             grow_asked: false,
             _clock: None,
@@ -172,6 +177,11 @@ impl SessionPane {
             _selected: selected,
             _page: None,
             _loads: HashMap::new(),
+            thumb_images: HashMap::new(),
+            thumb_skipped: HashSet::new(),
+            thumb_wanted: Vec::new(),
+            thumb_reading: false,
+            _thumb_queue: None,
             _writes: HashMap::new(),
             read_to: 0,
             _heard: heard,

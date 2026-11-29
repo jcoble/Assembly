@@ -39,6 +39,16 @@ impl Entry {
         }
         // Each fold's heading, by run id, as its index in `list`.
         let mut heads: HashMap<&str, usize> = HashMap::new();
+        // While a turn is running, keep its thought traces below the activity card (and before any trailing reply)
+        // so live thoughts stay visible outside tool calls at the bottom of the turn's work.
+        let last_live_work = live_run.and_then(|run| {
+            items.iter().rposition(|item| {
+                item.run_id.as_deref() == Some(run)
+                    && matches!(item.kind, ItemKind::Tool { .. } | ItemKind::Thinking { .. })
+            })
+        });
+        let mut live_thoughts: Vec<usize> = Vec::new();
+        let mut live_tail_replies: Vec<usize> = Vec::new();
         for (at, item) in items.iter().enumerate() {
             let fold = item.run_id.as_ref().and_then(|run| folds.get(run));
             if let Some(fold) = fold.filter(|fold| fold.work.contains(&item.key)) {
@@ -62,6 +72,18 @@ impl Entry {
             if in_card(item, live_run) {
                 continue;
             }
+            if live_run.is_some() && item.run_id.as_deref() == live_run {
+                if matches!(item.kind, ItemKind::Thinking { .. }) {
+                    live_thoughts.push(at);
+                    continue;
+                }
+                if last_live_work.is_some_and(|work_at| at > work_at)
+                    && matches!(item.kind, ItemKind::Message { .. })
+                {
+                    live_tail_replies.push(at);
+                    continue;
+                }
+            }
             let draws = match &item.kind {
                 ItemKind::Error { message, code } => {
                     Notice::of_error(message, code.as_deref()).is_some()
@@ -74,6 +96,8 @@ impl Entry {
         }
         if live_run.is_some() {
             list.push(Entry::Working);
+            list.extend(live_thoughts.into_iter().map(Entry::Item));
+            list.extend(live_tail_replies.into_iter().map(Entry::Item));
         }
         list
     }

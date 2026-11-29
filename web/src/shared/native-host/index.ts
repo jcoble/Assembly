@@ -12,7 +12,9 @@ export {
   requestBackendPush,
   selectNativeSession,
   subscribeHybridHostEvents,
-  type HybridHostEvent
+  syncNativeAppearance,
+  type HybridHostEvent,
+  type NativeAppearanceSync
 } from './nativeHostIpc';
 export {
   createNativeChatSlotBridge,

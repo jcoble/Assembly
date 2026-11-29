@@ -11,7 +11,8 @@
   import {
     createNativeChatSlotBridge,
     setNativeChatSlotBridge,
-    subscribeHybridHostEvents
+    subscribeHybridHostEvents,
+    syncNativeAppearance
   } from '@/shared/native-host';
   import { workbenchNavigationStore } from '@/shared/routing';
   import { applyAppFontSize, applyMonoFont, applyTheme, applyUiFont } from '@/shared/theme';
@@ -71,13 +72,20 @@
   });
 
   $effect(() => {
-    applyTheme(appSettingsStore.settings.appearance.themeId);
-  });
-
-  $effect(() => {
-    applyUiFont(appSettingsStore.settings.appearance.uiFontId);
-    applyMonoFont(appSettingsStore.settings.appearance.monoFontId);
-    applyAppFontSize(appSettingsStore.settings.appearance.appFontSize);
+    const theme = applyTheme(appSettingsStore.settings.appearance.themeId);
+    const uiFontId = appSettingsStore.settings.appearance.uiFontId;
+    const monoFontId = appSettingsStore.settings.appearance.monoFontId;
+    const appFontSize = appSettingsStore.settings.appearance.appFontSize;
+    applyUiFont(uiFontId);
+    applyMonoFont(monoFontId);
+    applyAppFontSize(appFontSize);
+    syncNativeAppearance({
+      themeId: theme.id,
+      appFontSize,
+      uiFontId,
+      monoFontId,
+      canvasColor: theme.tokens['--color-canvas'] ?? null
+    });
   });
 
   $effect(() => {

@@ -23,7 +23,7 @@ use crate::features::session::client::socket_session_client::SocketSessionClient
 use crate::features::session::composer::answer_panel::AnswerPanel;
 use crate::features::session::composer::shape::next_answer;
 use crate::features::session::view::ask_row::AskRow;
-use crate::features::session::view::plan_card::{PlanCard, turn_file_changes};
+use crate::features::session::view::plan_card::{PlanCard, turn_changed_files, turn_file_changes};
 use crate::features::session::view::session_action::SessionAction;
 
 impl SessionPane {
@@ -234,9 +234,13 @@ impl SessionPane {
     fn plan_chip(&self) -> Option<PlanCard> {
         let items = (self.view.plan.as_ref()).map_or_else(Vec::new, |(_, items)| items.clone());
         let changes = turn_file_changes(&self.view.items);
+        let changed_files = turn_changed_files(&self.view.items);
         (!items.is_empty() || changes.is_some()).then(|| PlanCard {
             items,
             changes,
+            changed_files,
+            session: self.session.clone().unwrap_or_default().into(),
+            expected_source: self.row_source.clone(),
             open: self.plan_open,
             running: self.view.active_run(self.known_run.as_deref()).is_some(),
             on_action: self.on_action.clone(),
@@ -323,7 +327,6 @@ impl Render for SessionPane {
                     cx.notify();
                 }
             }))
-            .child(self.header.clone())
             .when_some(bg_download, |pane, progress| {
                 pane.child(Self::render_download_strip(progress, cx))
             })

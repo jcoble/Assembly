@@ -6,9 +6,9 @@
 //! card; a workflow run's steps can be drawn with it too. Section 11's StepRow.
 
 use crate::core::theme::text::{TextRole, TextRoleExt as _};
+use crate::core::ui::shimmer::Shimmer;
 use crate::core::ui::spinner::Spinner;
 use gpui_kit::assets::IconName as Glyph;
-use gpui_kit::component::shimmer::ShimmerText;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -58,15 +58,18 @@ impl RenderOnce for StepRow {
                 .into_any_element(),
         };
         let sign = match self.state {
-            StepState::Running => (Spinner::new().xsmall().color(theme.success)).into_any_element(),
+            StepState::Running => (Spinner::new()
+                .xsmall()
+                .color(theme.success)
+                .isolated(format!("{}:spinner", self.id)))
+            .into_any_element(),
             StepState::Done => mark(Glyph::CircleCheck, theme.success),
             StepState::Failed => mark(Glyph::CircleX, theme.danger),
             StepState::Unfinished => mark(Glyph::Dot, muted),
         };
         let title = if self.state == StepState::Running {
-            // Once, when it starts: the kit's shimmer moves on every display frame, and a step can run for hours.
-            ShimmerText::new(self.title)
-                .id(SharedString::from(format!("{}:shimmer", self.id)))
+            // Once, when it starts, inside its own isolated entity so a step running for hours adds zero steady CPU.
+            Shimmer::new(format!("{}:shimmer", self.id), self.title)
                 .once(true)
                 .into_any_element()
         } else {

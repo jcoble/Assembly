@@ -50,8 +50,11 @@ impl SessionPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // A fold reveals rows already loaded in this transcript, even when its owner is unavailable.
-        let needs_source = !matches!(action, SessionAction::ToggleFold { .. });
+        // Folds and the plan/changed-files summary inspect rows already loaded in this transcript, even offline.
+        let needs_source = !matches!(
+            action,
+            SessionAction::ToggleFold { .. } | SessionAction::TogglePlan
+        );
         if needs_source
             && self
                 .active_source_cut

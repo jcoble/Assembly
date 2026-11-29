@@ -118,7 +118,10 @@ impl SessionPane {
                                 sender_label: None,
                                 images: attached
                                     .into_iter()
-                                    .map(|(path, name, _)| (path, name))
+                                    .map(|(path, name, _)| {
+                                        let thumb = self.thumbnail(&path);
+                                        (path, name, thumb)
+                                    })
                                     .collect(),
                                 open: self.kept.get(&item.key).is_some_and(|kept| kept.open),
                                 on_action: self.on_action.clone(),
@@ -171,20 +174,75 @@ impl SessionPane {
                     return div().into_any_element();
                 }
                 let mut shown = item.clone();
+                let mut clipped = false;
                 if let ItemKind::Message { blocks, .. } = &mut shown.kind
                     && let Some(cut) = self.shown_blocks(&item.key, blocks)
                 {
                     *blocks = cut;
+                    clipped = true;
                 }
+                let session_str = self.session.clone().unwrap_or_default();
+                let rendered_markdown =
+                    if !clipped && let ItemKind::Message { blocks, .. } = &shown.kind {
+                        let key = item.key.clone();
+                        Some(
+                            self.rendered_markdown
+                                .entry(key)
+                                .or_insert_with(|| {
+                                    crate::core::ui::markdown::view::MarkdownView::render_blocks(
+                                        blocks,
+                                        Some(session_str.as_str()),
+                                    )
+                                })
+                                .clone(),
+                        )
+                    } else {
+                        None
+                    };
+                let session_str = self.session.clone().unwrap_or_default();
+                let rendered_markdown = if !clipped
+                    && let ItemKind::Message { blocks, .. } = &shown.kind
+                {
+                    let key = item.key.clone();
+                    Some(
+                        self.rendered_markdown
+                            .entry(key)
+                            .or_insert_with(|| {
+                                crate::core::ui::markdown::view::MarkdownView::render_blocks(
+                                    blocks,
+                                    Some(session_str.as_str()),
+                                )
+                            })
+                            .clone(),
+                    )
+                } else {
+                    None
+                };
+                let thumbnails = match &shown.kind {
+                    ItemKind::User { text, .. } => {
+                        let (_, attached) =
+                            crate::features::session::composer::attachment::Attachment::split_lines(
+                                text,
+                            );
+                        attached
+                            .into_iter()
+                            .filter_map(|(path, _, _)| self.thumbnail(&path).map(|img| (path, img)))
+                            .collect()
+                    }
+                    _ => std::collections::HashMap::new(),
+                };
+                let item = &self.view.items[*at];
                 ItemRow {
                     item: shown,
                     kept: self.kept.get(&item.key).cloned().unwrap_or_default(),
-                    session: self.session.clone().unwrap_or_default().into(),
+                    session: session_str.into(),
                     expected_source: self.row_source.clone(),
+                    rendered_markdown,
                     copy: self.copy_text(item),
                     turn: self.turn_of(item, now),
                     checkout: self.checkout(item),
                     expand,
+                    thumbnails,
                     now,
                     on_action: on_action.clone(),
                 }

@@ -265,6 +265,9 @@ impl SessionPane {
         self.reading.clear();
         self.expands.clear();
         self.open_asks.clear();
+        self.open_thinking.clear();
+        self.rendered_markdown.clear();
+        self.clear_thumbnails(Some(window), cx);
         self.growing.clear();
         self.reveal = None;
         self.plan_open = false;

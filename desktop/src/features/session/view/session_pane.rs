@@ -11,6 +11,7 @@ use gpui_kit::*;
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::grow::{grow, turn};
@@ -109,6 +110,10 @@ pub struct SessionPane {
     expands: HashMap<String, (Entity<ExpandRow>, Subscription)>,
     /// The questions last drawn open, by item key: one answered since shuts the next time it's drawn.
     open_asks: HashSet<String>,
+    /// Live thinking rows auto-opened while streaming; they collapse cleanly once done unless the user toggled them.
+    open_thinking: HashSet<String>,
+    /// Cached serialized markdown strings for settled message rows, keyed by item key; cleared on session switch.
+    rendered_markdown: HashMap<String, SharedString>,
     /// The folds growing open or shut (`fold:<run>`), and whether their next frame is asked for.
     growing: HashSet<String>,
     grow_asked: bool,
@@ -132,6 +137,16 @@ pub struct SessionPane {
     /// The reads a row's buttons started (a tool's detail, an image), by what they're for, so a newer one of the same
     /// kind replaces the older; they drop with the session.
     _loads: HashMap<String, Task<()>>,
+    /// Decoded thumbnails for attached images shown inside sent user messages, released on session switch or pane close.
+    thumb_images: HashMap<String, Arc<RenderImage>>,
+    /// Attachment paths whose thumbnail read failed, so the queue does not retry them.
+    thumb_skipped: HashSet<String>,
+    /// Ordered `(attachment_path, fetch_path)` pairs wanted by the current session's visible messages.
+    thumb_wanted: Vec<(String, String)>,
+    /// True while the sequential Chat thumbnail worker is running.
+    thumb_reading: bool,
+    /// Owns the sequential Chat thumbnail fetch/scale task; dropped on session switch or pane drop.
+    _thumb_queue: Option<Task<()>>,
     /// The writes they started (an answer, a Stop), kept the same way; these go on when the reader switches away.
     _writes: HashMap<String, Task<()>>,
     /// The newest seq told to the backend as read, for the open session.
@@ -160,6 +175,7 @@ impl SessionPane {
         self._rows = None;
         self._page = None;
         self._loads.clear();
+        self.clear_thumbnails(Some(window), cx);
         self.view = SessionView::default();
         self.row_source = None;
         self.read_to = 0;
@@ -171,6 +187,8 @@ impl SessionPane {
         self.reading.clear();
         self.expands.clear();
         self.open_asks.clear();
+        self.open_thinking.clear();
+        self.rendered_markdown.clear();
         self.growing.clear();
         self.reveal = None;
         self.plan_open = false;
@@ -278,7 +296,12 @@ impl SessionPane {
         let change = self.view.apply(row);
         let changed_at = match change {
             Change::Appended => self.view.items.len().checked_sub(1),
-            Change::Updated(at) => Some(at),
+            Change::Updated(at) => {
+                if let Some(item) = self.view.items.get(at) {
+                    self.rendered_markdown.remove(&item.key);
+                }
+                Some(at)
+            }
             _ => None,
         };
         if let Some(ItemKind::Tool { tool, .. }) = changed_at
@@ -405,6 +428,7 @@ impl SessionPane {
             composer.set_locked(lock, cx);
         });
         self.tell_read(running, cx);
+        self.sync_thumbnails(cx);
         self.publish_live(cx);
         cx.notify();
     }
@@ -451,6 +475,8 @@ mod render;
 mod reveal;
 #[path = "pane_rows.rs"]
 mod rows;
+#[path = "navigation/pane_thumbs.rs"]
+mod thumbs;
 
 /// How long after it arrives a live row still fades in when it's drawn; drawn later, after scrolling back, it doesn't.
 const FADE_FOR: Duration = Duration::from_millis(400);

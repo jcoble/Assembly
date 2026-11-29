@@ -22,6 +22,8 @@ const TURN: Duration = Duration::from_millis(800);
 pub struct Spinner {
     size: Size,
     color: Option<Hsla>,
+    /// When set, runs inside an isolated element-state `Entity` so `gpui-fast`'s splice replays the enclosing view.
+    isolated: Option<SharedString>,
 }
 
 impl Spinner {
@@ -29,11 +31,18 @@ impl Spinner {
         Spinner {
             size: Size::Medium,
             color: None,
+            isolated: None,
         }
     }
 
     pub fn color(mut self, color: Hsla) -> Self {
         self.color = Some(color);
+        self
+    }
+
+    /// Isolates this spinner in its own child `Entity` keyed by `id` so its 10 fps ticks never dirty an outer timeline.
+    pub fn isolated(mut self, id: impl Into<SharedString>) -> Self {
+        self.isolated = Some(id.into());
         self
     }
 }
@@ -50,18 +59,63 @@ fn stepped(turned: f32) -> f32 {
     (turned * SPOKES).floor() / SPOKES
 }
 
+fn animated_icon(size: Size, color: Option<Hsla>) -> AnyElement {
+    Icon::new(IconName::Loader)
+        .with_size(size)
+        .when_some(color, |icon, color| icon.text_color(color))
+        .with_animation(
+            "spinner",
+            Animation::new(TURN)
+                .repeat_synced()
+                .with_max_fps(TICKS_PER_SECOND),
+            |icon, turned| icon.transform(Transformation::rotate(percentage(stepped(turned)))),
+        )
+        .into_any_element()
+}
+
+struct SpinnerView {
+    size: Size,
+    color: Option<Hsla>,
+}
+
+impl Render for SpinnerView {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        animated_icon(self.size, self.color)
+    }
+}
+
 impl RenderOnce for Spinner {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        Icon::new(IconName::Loader)
-            .with_size(self.size)
-            .when_some(self.color, |icon, color| icon.text_color(color))
-            .with_animation(
-                "spinner",
-                Animation::new(TURN)
-                    .repeat_synced()
-                    .with_max_fps(TICKS_PER_SECOND),
-                |icon, turned| icon.transform(Transformation::rotate(percentage(stepped(turned)))),
-            )
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Some(id) = self.isolated else {
+            return animated_icon(self.size, self.color);
+        };
+        let size = self.size;
+        let color = self.color;
+        let key: ElementId = SharedString::from(format!("spinner:{id}")).into();
+        // Stored in element state without subscribing the parent view so `gpui-fast`'s retained splice only repaints
+        // this 12x12 spinner entity on each tick.
+        let view = window.with_global_id(key, |global_id, window| {
+            window.with_element_state(global_id, |state: Option<Entity<SpinnerView>>, _window| {
+                let entity = match state {
+                    Some(entity) => {
+                        let needs_update = {
+                            let current = entity.read(cx);
+                            current.size != size || current.color != color
+                        };
+                        if needs_update {
+                            entity.update(cx, |view, _| {
+                                view.size = size;
+                                view.color = color;
+                            });
+                        }
+                        entity
+                    }
+                    None => cx.new(|_| SpinnerView { size, color }),
+                };
+                (entity.clone(), entity)
+            })
+        });
+        view.into_any_element()
     }
 }
 

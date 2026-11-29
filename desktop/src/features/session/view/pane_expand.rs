@@ -54,11 +54,17 @@ impl SessionPane {
                 )
             }
             ItemKind::Thinking { text, done } => {
-                let (text, done) = (SharedString::from(text.clone()), *done);
+                let (key, text, done) = (
+                    SharedString::from(item.key.clone()),
+                    SharedString::from(text.clone()),
+                    *done,
+                );
+                let body_key = key.clone();
+                // Auto-expand actively streaming thoughts so live thought traces stay readable without clicking.
                 (
-                    false,
-                    Box::new(move |grown, _, cx| thinking_title(done, grown, cx)),
-                    Box::new(move |_, cx| thinking_body(text.clone(), cx)),
+                    !done,
+                    Box::new(move |grown, _, cx| thinking_title(key.clone(), done, grown, cx)),
+                    Box::new(move |_, cx| thinking_body(body_key.clone(), text.clone(), done, cx)),
                 )
             }
             ItemKind::Ask { ask_id, ask } => {
@@ -114,6 +120,14 @@ impl SessionPane {
                 self.open_asks.insert(item.key.clone());
             } else if self.open_asks.remove(&item.key) {
                 row.update(cx, |row, cx| row.set_open(false, false, cx));
+            }
+        }
+        // A thought that auto-opened while streaming collapses smoothly when it finishes, unless the user toggled it.
+        if let ItemKind::Thinking { done, .. } = &item.kind {
+            if !done {
+                self.open_thinking.insert(item.key.clone());
+            } else if self.open_thinking.remove(&item.key) && !self.kept.contains_key(&item.key) {
+                row.update(cx, |row, cx| row.set_open(false, true, cx));
             }
         }
         Some(row.into_any_element())
