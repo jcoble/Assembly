@@ -1,5 +1,6 @@
 using Assembly.Application.Common.Database;
 using Assembly.Application.Features.Chat.Rows;
+using Assembly.Application.Features.Chat.Rows.History;
 using Assembly.Application.Features.Chat.Sessions;
 using Assembly.Application.Features.Projects;
 using Assembly.Application.Features.Workflows;
@@ -13,6 +14,7 @@ namespace Assembly.DevSeed;
 public static class SeedDatabase
 {
     public const string OfflineMachine = "test-box";
+    public const string OfflineMachineId = "seed-machine-test-box";
     public const string OfflineHost = "test-box.invalid";
 
     public static (int Sessions, int Runs) Write(SeedWorld world, IReadOnlyList<SeedChat> chats, CancellationToken cancel)
@@ -81,7 +83,12 @@ public static class SeedDatabase
         foreach (var detail in details)
             scope.Execute("INSERT INTO tool_details(session_id,item_id,input,output,diff,path) VALUES($id,$item,$input,$output,$diff,$path)",
                 new SqlArg("$id", chat.Id), new("$item", detail.ItemId), new("$input", detail.Input), new("$output", detail.Output), new("$diff", detail.Diff), new("$path", detail.Path));
-        if (remote) return;
+        if (remote)
+        {
+            var storedRows = rows.Select(r => new StoredRow(chat.Id, r.Seq, r.RunId, r.ItemId, r.Kind, r.Payload, r.CreatedAt)).ToArray();
+            RemoteHistoryStore.SeedComplete(scope, OfflineMachineId, chat.Machine!, chat.Id, storedRows, details, updated);
+            return;
+        }
         // The engine's own record, so the Board and the rail read this session as they read any other. Idle or ended only:
         // nothing here asks a provider to resume, and no provider identity is recorded for one to find.
         scope.Execute("""

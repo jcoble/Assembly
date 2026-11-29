@@ -20,6 +20,12 @@ public sealed partial class RowStore
     /// <summary>The row format. Two machines copy rows between them only when theirs match. 5: positive user delivery acknowledgments.</summary>
     public const int FormatVersion = 5;
 
+    /// <summary>Default UTF-8 byte budget for one conversation page (512 KB, matching old app byte-budget paging).</summary>
+    public const int DefaultPageBytes = 512 * 1024;
+
+    /// <summary>Hard ceiling on a single page's wire JSON so rows/page stays safely inside the 4 MB socket frame limit.</summary>
+    public const int MaxPageBytes = 3 * 1024 * 1024;
+
     private const string Columns = "session_id, seq, run_id, item_id, kind, payload, created_at";
 
     private readonly IAppDatabase _db;
@@ -252,10 +258,14 @@ public sealed partial class RowStore
     }
 
     /// <summary>
-    /// The newest <paramref name="limit"/> items that start below <paramref name="before"/>, each in its newest form.
-    /// An item's rows never split across pages.
+    /// The newest items that start below <paramref name="before"/> within <paramref name="limit"/> items and
+    /// <paramref name="maxBytes"/> wire bytes, each in its newest form. An item's rows never split across pages,
+    /// and at least one item is returned even when it alone exceeds the byte budget.
     /// </summary>
-    public RowPage PageBefore(string sessionId, long before, int limit, CancellationToken cancel = default)
+    public RowPage PageBefore(string sessionId, long before, int limit, CancellationToken cancel = default) =>
+        PageBefore(sessionId, before, limit, null, cancel);
+
+    public RowPage PageBefore(string sessionId, long before, int limit, int? maxBytes, CancellationToken cancel = default)
     {
         var picked = 0L;
         var rows = _db.Query(Schema.PageBefore, reader =>
@@ -266,11 +276,54 @@ public sealed partial class RowStore
             return reader.IsNull(8) ? row : row with { Payload = WholeDelta(reader.Text(8)) };
         }, cancel, new SqlArg("$session", sessionId), new SqlArg("$before", before), new SqlArg("$limit", limit));
 
-        // One item more than asked for says there is more. It's the oldest, and all its rows go.
-        var hasBefore = picked > limit;
-        if (hasBefore)
-            rows = rows.Where(row => row.FirstSeq != rows[0].FirstSeq).ToList();
-        return new RowPage(rows, hasBefore, rows.Count > 0 ? rows[0].FirstSeq : null);
+        return ApplyByteBudget(rows, picked, limit, maxBytes);
+    }
+
+    internal static RowPage ApplyByteBudget(IReadOnlyList<StoredRow> candidateRows, long pickedItems, int limit, int? maxBytes)
+    {
+        var hasBefore = pickedItems > limit;
+        IReadOnlyList<StoredRow> trimmed = candidateRows;
+        if (hasBefore && candidateRows.Count > 0)
+        {
+            var oldestSentinel = candidateRows[0].FirstSeq;
+            trimmed = candidateRows.Where(row => row.FirstSeq != oldestSentinel).ToList();
+        }
+        if (trimmed.Count == 0)
+            return new RowPage([], hasBefore, null, 0);
+
+        var budget = maxBytes is > 0 ? Math.Clamp(maxBytes.Value, 1, MaxPageBytes) : MaxPageBytes;
+        var totalBytes = 0;
+        var includedItems = 0;
+        var startIndex = trimmed.Count;
+
+        // Walk newest item to oldest item so the page stays anchored at the requested `before` edge
+        // and never splits a multi-row item across pages.
+        var index = trimmed.Count - 1;
+        while (index >= 0)
+        {
+            var itemFirstSeq = trimmed[index].FirstSeq;
+            var groupStart = index;
+            var groupBytes = 0;
+            while (groupStart >= 0 && trimmed[groupStart].FirstSeq == itemFirstSeq)
+            {
+                groupBytes += Encoding.UTF8.GetByteCount(RowWire.ToJson(trimmed[groupStart])) + 1;
+                groupStart--;
+            }
+            var itemBegin = groupStart + 1;
+
+            if (includedItems > 0 && totalBytes + groupBytes > budget)
+            {
+                hasBefore = true;
+                break;
+            }
+            totalBytes += groupBytes;
+            includedItems++;
+            startIndex = itemBegin;
+            index = groupStart;
+        }
+
+        var kept = startIndex == 0 ? trimmed : trimmed.Skip(startIndex).ToList();
+        return new RowPage(kept, hasBefore, kept.Count > 0 ? kept[0].FirstSeq : null, totalBytes);
     }
 
     /// <summary>Runs whose newest turn row is still <c>started</c>: the backend stopped while they ran.</summary>

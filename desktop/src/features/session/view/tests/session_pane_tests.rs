@@ -130,7 +130,7 @@ async fn opening_subscribes_then_the_jump_loads_the_page_below_it_and_live_rows_
     assert_eq!(pages.len(), 1);
     assert_eq!(
         pages[0]["args"],
-        json!({"session":"s1","before":6,"limit":100,"expectedSource":{"machine":"owner","generation":0,"routeMachine":null}})
+        json!({"session":"s1","before":6,"limit":500,"maxBytes":524288,"expectedSource":{"machine":"owner","generation":0,"routeMachine":null}})
     );
     let mut row = user(6, "three");
     row["prevSeq"] = json!(5);

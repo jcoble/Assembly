@@ -2,7 +2,7 @@
 use gpui_kit::*;
 use serde_json::Value;
 
-use super::{PAGE_ROWS, SessionPane};
+use super::{PAGE_BYTES, PAGE_ROWS, SessionPane};
 use crate::features::session::client::session_client::CallError;
 use crate::features::session::model::change::Change;
 use crate::features::session::rows::row_page::RowPage;
@@ -28,10 +28,11 @@ impl SessionPane {
         let Some(session) = self.session.clone() else {
             return;
         };
-        let args = crate::core::socket::row_source::page_args(
+        let args = crate::core::socket::row_source::page_args_with_bytes(
             &session,
             before,
             PAGE_ROWS,
+            PAGE_BYTES,
             self.row_source.as_ref(),
         );
         let key = crate::core::socket::row_source::page_key(&session, self.row_source.as_ref());

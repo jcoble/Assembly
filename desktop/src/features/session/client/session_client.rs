@@ -4,9 +4,36 @@
 //! socket client's.
 
 use gpui_kit::*;
+use serde::Deserialize;
 use serde_json::Value;
 
 pub use crate::core::socket::row_update::RowUpdate;
+
+/// Live progress of a remote session's background SQLite history cache download, pushed on `historyDownload`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryDownloadUpdate {
+    pub machine: String,
+    pub route_machine: String,
+    pub session_id: String,
+    pub total_bytes: i64,
+    pub covered_bytes: i64,
+    pub phase: String,
+    pub ready: bool,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+impl HistoryDownloadUpdate {
+    /// Whole-percent completion clamped to `0..=100` for display in the progress bar.
+    pub fn percent(&self) -> u8 {
+        if self.total_bytes <= 0 {
+            return if self.ready { 100 } else { 0 };
+        }
+        let clamped = self.covered_bytes.clamp(0, self.total_bytes) as u128;
+        ((clamped * 100) / (self.total_bytes as u128)).min(100) as u8
+    }
+}
 
 pub trait SessionClient: 'static {
     /// Subscribes to a session's rows: `after` is the last seq held, `None` on a first open. Events arrive on the
@@ -29,6 +56,17 @@ pub trait SessionClient: 'static {
         sink: MessageSink,
         cx: &App,
     ) -> Subscription;
+
+    /// Subscribes to background remote-history download progress for `session` (`historyDownload` topic).
+    /// Dropping the returned subscription unsubscribes.
+    fn subscribe_history_download(
+        &self,
+        _session: &str,
+        _sink: HistoryDownloadSink,
+        _cx: &App,
+    ) -> Subscription {
+        Subscription::new(|| {})
+    }
 
     /// One call, by feature and method (rows/page, rows/tool, send/send, attachments/begin, …). With `key`, a newer
     /// call with the same key answers this one `Aborted` and cancels it, so a fast switch never waits on a stale load.
@@ -53,6 +91,9 @@ pub type ClockSink = Box<dyn FnMut(i64, &mut App)>;
 pub type MessageSink = Box<dyn FnMut(Result<Value, CallError>, &mut App)>;
 
 pub type RowsSink = Box<dyn FnMut(RowUpdate, &mut App)>;
+
+/// Where background remote-history download updates go, on the main thread.
+pub type HistoryDownloadSink = Box<dyn FnMut(HistoryDownloadUpdate, &mut App)>;
 
 /// Why a call has no result: the backend's error codes (SocketFrames.cs), with its message, or `Aborted` (a newer
 /// call took its key, or it was cancelled), which shows nothing.

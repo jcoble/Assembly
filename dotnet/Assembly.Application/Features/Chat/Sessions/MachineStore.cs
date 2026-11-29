@@ -55,6 +55,8 @@ public sealed class MachineStore
     {
         if (string.IsNullOrWhiteSpace(name) || name == "local") throw new CallFailed("expected a remote name");
         scope.Execute("DELETE FROM saved_machines WHERE name=$name;", new SqlArg("$name", name));
+        if (scope.QueryFirst("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='remote_history';", row => row.Long(0)) > 0)
+            Assembly.Application.Features.Chat.Rows.History.RemoteHistoryStore.PurgeRouteMachine(scope, name);
         Status?.Retire(name);
         scope.Publish(MachinesFeature.Topic, name, (MachineItem)null!, SessionsJson.Default.MachineItem);
         scope.Publish(Changes, name, (SavedMachine)null!, SessionsJson.Default.SavedMachine);

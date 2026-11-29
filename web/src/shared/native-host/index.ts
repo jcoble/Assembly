@@ -10,7 +10,9 @@ export {
   openNativeNewSession,
   postHybridIpc,
   requestBackendPush,
-  selectNativeSession
+  selectNativeSession,
+  subscribeHybridHostEvents,
+  type HybridHostEvent
 } from './nativeHostIpc';
 export {
   createNativeChatSlotBridge,

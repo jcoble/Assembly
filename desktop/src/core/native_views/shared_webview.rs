@@ -59,6 +59,26 @@ impl SharedWebView {
         }
     }
 
+    /// Pushes a typed JSON event from GPUIKit into the hosted SvelteKit workbench (`window.__assemblyHybridSync`).
+    pub fn push_hybrid_event(payload: &serde_json::Value, cx: &App) {
+        let Some(webview) = cx
+            .try_global::<Self>()
+            .and_then(|state| state.webview.as_ref())
+        else {
+            return;
+        };
+        let Ok(serialized) = serde_json::to_string(payload) else {
+            return;
+        };
+        // Escape Unicode line separators that are valid JSON but break JS script evaluation.
+        let safe = serialized
+            .replace('\u{2028}', "\\u2028")
+            .replace('\u{2029}', "\\u2029");
+        let script = format!("window.__assemblyHybridSync?.({safe});");
+        let _ = webview.evaluate_script(&script);
+        Self::pump_events();
+    }
+
     /// Opens the single shared WebView in full-window transparent pass-through mode (`ASSEMBLY_HYBRID_SHELL=1`),
     /// forwarding SvelteKit's `window.ipc.postMessage(...)` slot/session messages through `ipc_tx`.
     pub fn open_hybrid(

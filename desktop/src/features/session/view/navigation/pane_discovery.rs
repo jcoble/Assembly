@@ -7,8 +7,9 @@ use crate::core::{
     engine::SessionKey,
     intents::session_open::{SessionOpenRequest, SessionOpenTarget},
 };
-use crate::features::session::client::source_resolution;
+use crate::features::session::client::{open_target, source_resolution};
 use gpui_kit::*;
+use serde_json::json;
 impl SessionPane {
     pub fn request_current_route(
         &mut self,
@@ -68,43 +69,140 @@ impl SessionPane {
             .call("sessions", "resolve_source", args, None, cx);
         let read = cx.spawn(async move |pane, cx| {
             let answer = call.await.map_err(call_refusal);
-            let _ = pane.update(cx, |pane, cx| {
-                if !pane.preparation_current(serial, cx) {
-                    pane.refuse_replaced_preparation(serial, cx);
-                    return;
-                }
-                let pending = pane.pending_open.as_ref().expect("current discovery");
-                let local = pending.cut.local_engine(cx);
-                let source = answer.and_then(|value| {
-                    source_resolution::parse_reply(value, route.as_deref(), local.as_deref())
-                });
-                let source = match source {
-                    Ok(source) => source,
-                    Err(error) => {
-                        pane.cancel_preparation(error, cx);
+            let mut resolved_source = None;
+            let mut try_cached = false;
+            let proceed = pane
+                .update(cx, |pane, cx| {
+                    if !pane.preparation_current(serial, cx) {
+                        pane.refuse_replaced_preparation(serial, cx);
+                        return false;
+                    }
+                    let pending = pane.pending_open.as_ref().expect("current discovery");
+                    let local = pending.cut.local_engine(cx);
+                    let source = answer.and_then(|value| {
+                        source_resolution::parse_reply(value, route.as_deref(), local.as_deref())
+                    });
+                    match source {
+                        Ok(source) => {
+                            resolved_source = Some(source);
+                            true
+                        }
+                        Err(error)
+                            if error.code == "source_changed"
+                                && route.is_some()
+                                && matches!(
+                                    &target,
+                                    SessionOpenTarget::Engine | SessionOpenTarget::Historical
+                                ) =>
+                        {
+                            // Remote route is currently offline: try opening the local SQLite cached copy read-only.
+                            try_cached = true;
+                            true
+                        }
+                        Err(error) => {
+                            pane.cancel_preparation(error, cx);
+                            false
+                        }
+                    }
+                })
+                .unwrap_or(false);
+            if !proceed {
+                return;
+            }
+            if let Some(source) = resolved_source {
+                let _ = pane.update(cx, |pane, cx| {
+                    if !pane.preparation_current(serial, cx) {
+                        pane.refuse_replaced_preparation(serial, cx);
                         return;
                     }
+                    let request_id = pane
+                        .pending_open
+                        .as_ref()
+                        .expect("current discovery")
+                        .request_id
+                        .clone();
+                    let request = SessionOpenRequest {
+                        key: SessionKey {
+                            machine: source.machine.clone(),
+                            id: session,
+                        },
+                        request_id,
+                        target,
+                    };
+                    pane.composer
+                        .update(cx, |composer, _| composer.parked_owner(request.key.clone()));
+                    let pending = pane
+                        .pending_open
+                        .as_mut()
+                        .expect("same discovery generation");
+                    pending.classify_online = matches!(&request.target, SessionOpenTarget::Engine);
+                    pending.request = Some(request);
+                    pending.discovered_source = Some(source);
+                    // No new request serial: cancellation/replacement still owns the entire preparation.
+                    pane.start_target_read(serial, cx);
+                });
+                return;
+            }
+            if try_cached {
+                let route_machine = route.expect("remote route present");
+                let cached_call = pane
+                    .update(cx, |pane, cx| {
+                        if !pane.preparation_current(serial, cx) {
+                            return None;
+                        }
+                        Some(pane.client.call(
+                            "sessions",
+                            "open_cached",
+                            json!({
+                                "routeMachine": route_machine,
+                                "session": session,
+                                "requestId": serial,
+                            }),
+                            None,
+                            cx,
+                        ))
+                    })
+                    .ok()
+                    .flatten();
+                let Some(cached_call) = cached_call else {
+                    return;
                 };
-                let request = SessionOpenRequest {
-                    key: SessionKey {
-                        machine: source.machine.clone(),
-                        id: session,
-                    },
-                    request_id: pending.request_id.clone(),
-                    target,
-                };
-                pane.composer
-                    .update(cx, |composer, _| composer.parked_owner(request.key.clone()));
-                let pending = pane
-                    .pending_open
-                    .as_mut()
-                    .expect("same discovery generation");
-                pending.classify_online = matches!(&request.target, SessionOpenTarget::Engine);
-                pending.request = Some(request);
-                pending.discovered_source = Some(source);
-                // No new request serial: cancellation/replacement still owns the entire preparation.
-                pane.start_target_read(serial, cx);
-            });
+                let cached_answer = cached_call.await.map_err(call_refusal);
+                let _ = pane.update(cx, |pane, cx| {
+                    if !pane.preparation_current(serial, cx) {
+                        pane.refuse_replaced_preparation(serial, cx);
+                        return;
+                    }
+                    let request_id = pane
+                        .pending_open
+                        .as_ref()
+                        .expect("current cached discovery")
+                        .request_id
+                        .clone();
+                    let parsed = cached_answer.and_then(|value| {
+                        open_target::parse_cached_response(
+                            value,
+                            &route_machine,
+                            &session,
+                            request_id,
+                            serial,
+                        )
+                    });
+                    match parsed {
+                        Ok((request, open_target)) => {
+                            let pending =
+                                pane.pending_open.as_mut().expect("same cached generation");
+                            pending.classify_online = false;
+                            pending.request = Some(request);
+                            pending.discovered_source = Some(open_target.source.clone());
+                            pane.install_target_and_subscribe(serial, open_target, cx);
+                        }
+                        Err(error) => {
+                            pane.cancel_preparation(error, cx);
+                        }
+                    }
+                });
+            }
         });
         self.pending_open
             .as_mut()

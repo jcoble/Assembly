@@ -56,6 +56,25 @@ internal static class Schema
         CREATE INDEX IF NOT EXISTS rows_summary ON rows(session_id, kind, item_id, seq) WHERE {SummaryKinds};
         CREATE TABLE IF NOT EXISTS tool_details(session_id TEXT NOT NULL, item_id TEXT NOT NULL, input TEXT, output TEXT,
           diff TEXT, path TEXT, output_source TEXT, acp_session_id TEXT, PRIMARY KEY (session_id, item_id));
+        CREATE TABLE IF NOT EXISTS remote_history(
+          machine TEXT NOT NULL, session_id TEXT NOT NULL, route_machine TEXT NOT NULL,
+          low_seq INTEGER, high_seq INTEGER, remote_high_seq INTEGER NOT NULL DEFAULT 0,
+          row_count INTEGER NOT NULL DEFAULT 0, total_bytes INTEGER NOT NULL DEFAULT 0,
+          covered_bytes INTEGER NOT NULL DEFAULT 0, start_complete INTEGER NOT NULL DEFAULT 0,
+          download_complete INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0,
+          PRIMARY KEY (machine, session_id));
+        CREATE INDEX IF NOT EXISTS remote_history_route ON remote_history(route_machine, session_id);
+        CREATE TABLE IF NOT EXISTS remote_rows(
+          machine TEXT NOT NULL, session_id TEXT NOT NULL, seq INTEGER NOT NULL, run_id TEXT,
+          item_id TEXT, kind TEXT NOT NULL, payload TEXT NOT NULL, created_at INTEGER NOT NULL,
+          PRIMARY KEY (machine, session_id, seq));
+        CREATE INDEX IF NOT EXISTS remote_rows_item ON remote_rows(machine, session_id, item_id, kind, seq);
+        CREATE TABLE IF NOT EXISTS remote_tool_details(
+          machine TEXT NOT NULL, session_id TEXT NOT NULL, item_id TEXT NOT NULL,
+          summary TEXT, input TEXT, output TEXT, diff TEXT, path TEXT,
+          output_bytes INTEGER NOT NULL DEFAULT 0, diff_bytes INTEGER NOT NULL DEFAULT 0,
+          output_truncated INTEGER NOT NULL DEFAULT 0, terminals_json TEXT,
+          PRIMARY KEY (machine, session_id, item_id));
         """;
 
     /// <summary>
@@ -449,6 +468,33 @@ internal static class Schema
         SELECT p.session_id, p.seq, p.run_id, p.item_id, p.kind, p.payload, p.created_at, p.first_seq,
           CASE WHEN p.kind = 'delta' THEN (SELECT group_concat(json_extract(d.payload, '$.text'), '' ORDER BY d.seq)
                                            FROM rows d WHERE d.session_id = p.session_id AND d.item_id = p.item_id AND d.kind = 'delta') END,
+          (SELECT COUNT(*) FROM picked)
+        FROM shown p
+        ORDER BY p.first_seq, p.seq;
+        """;
+
+    /// <summary>Exact owner-scoped mirror of <see cref="PageBefore"/> over <c>remote_rows</c> for cached remote sessions.</summary>
+    public const string RemotePageBefore = """
+        WITH picked AS (
+          SELECT r.seq AS first_seq, r.item_id FROM remote_rows r
+          WHERE r.machine = $machine AND r.session_id = $session AND r.seq < $before
+            AND (r.item_id IS NULL OR NOT EXISTS (SELECT 1 FROM remote_rows f INDEXED BY remote_rows_item
+                 WHERE f.machine = r.machine AND f.session_id = r.session_id AND f.item_id = r.item_id AND f.seq < r.seq))
+          ORDER BY r.seq DESC LIMIT $limit + 1),
+        shown AS (
+          SELECT r.session_id, r.seq, r.run_id, r.item_id, r.kind, r.payload, r.created_at, p.first_seq
+          FROM picked p CROSS JOIN remote_rows r ON r.machine = $machine AND r.session_id = $session AND r.item_id = p.item_id
+          WHERE NOT (r.kind = 'delta' AND EXISTS (SELECT 1 FROM remote_rows m WHERE m.machine = r.machine AND m.session_id = r.session_id
+                     AND m.item_id = r.item_id AND m.kind = 'message'))
+            AND NOT EXISTS (SELECT 1 FROM remote_rows l WHERE l.machine = r.machine AND l.session_id = r.session_id AND l.item_id = r.item_id
+                            AND l.kind = r.kind AND l.seq > r.seq)
+          UNION ALL
+          SELECT r.session_id, r.seq, r.run_id, r.item_id, r.kind, r.payload, r.created_at, p.first_seq
+          FROM picked p CROSS JOIN remote_rows r ON r.machine = $machine AND r.session_id = $session AND r.seq = p.first_seq
+          WHERE p.item_id IS NULL)
+        SELECT p.session_id, p.seq, p.run_id, p.item_id, p.kind, p.payload, p.created_at, p.first_seq,
+          CASE WHEN p.kind = 'delta' THEN (SELECT group_concat(json_extract(d.payload, '$.text'), '' ORDER BY d.seq)
+                                           FROM remote_rows d WHERE d.machine = $machine AND d.session_id = p.session_id AND d.item_id = p.item_id AND d.kind = 'delta') END,
           (SELECT COUNT(*) FROM picked)
         FROM shown p
         ORDER BY p.first_seq, p.seq;

@@ -99,6 +99,38 @@ impl SessionClient for SocketSessionClient {
         Subscription::new(move || drop(task))
     }
 
+    fn subscribe_history_download(
+        &self,
+        session: &str,
+        mut sink: super::session_client::HistoryDownloadSink,
+        cx: &App,
+    ) -> Subscription {
+        let Some(socket) = SocketClient::try_global(cx) else {
+            return Subscription::new(|| {});
+        };
+        let mut topic = socket.read(cx).subscribe("historyDownload", Some(session));
+        // The task owns the topic subscription, so dropping it unsubscribes.
+        let task = cx.spawn(async move |cx| {
+            while let Ok(update) = topic.updates.recv().await {
+                match update {
+                    crate::core::socket::update::Update::State(items) => {
+                        for (_, item) in items {
+                            if let Ok(progress) = serde_json::from_value(item) {
+                                cx.update(|cx| sink(progress, cx));
+                            }
+                        }
+                    }
+                    crate::core::socket::update::Update::Change { item, .. } => {
+                        if let Ok(progress) = serde_json::from_value(item) {
+                            cx.update(|cx| sink(progress, cx));
+                        }
+                    }
+                }
+            }
+        });
+        Subscription::new(move || drop(task))
+    }
+
     fn call(
         &self,
         feature: &str,

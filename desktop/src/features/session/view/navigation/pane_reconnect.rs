@@ -98,12 +98,28 @@ impl SessionPane {
                         cx.notify();
                         return;
                     }
-                    request.request_id = format!(
+                    let reconnect_id = format!(
                         "{}{}",
                         crate::core::intents::session_open::RECONNECT_REQUEST,
                         uuid::Uuid::new_v4()
                     );
-                    pane.request_open(request, window, cx);
+                    if let crate::core::intents::session_open::SessionOpenTarget::Cached {
+                        route_machine,
+                    } = request.target
+                    {
+                        // Upgrading an offline cached transcript back to its live writable remote session.
+                        pane.request_current_route(
+                            Some(route_machine),
+                            request.key.id,
+                            reconnect_id,
+                            crate::core::intents::session_open::SessionOpenTarget::Engine,
+                            window,
+                            cx,
+                        );
+                    } else {
+                        request.request_id = reconnect_id;
+                        pane.request_open(request, window, cx);
+                    }
                 });
             });
         });

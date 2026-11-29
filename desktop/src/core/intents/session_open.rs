@@ -13,6 +13,10 @@ pub enum SessionOpenTarget {
         payload_session_id: String,
     },
     Historical,
+    /// Read-only remote transcript served from local SQLite cache while its owning remote machine is offline.
+    Cached {
+        route_machine: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Action)]
@@ -58,6 +62,7 @@ impl SessionOpenRequest {
                     ..
                 } => parent == &self.key && !item_id.is_empty() && *seq > 0,
                 SessionOpenTarget::Engine | SessionOpenTarget::Historical => true,
+                SessionOpenTarget::Cached { route_machine } => !route_machine.trim().is_empty(),
             };
         if valid {
             Ok(())

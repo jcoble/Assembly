@@ -122,7 +122,7 @@ impl OpenStage {
         if !self.valid {
             return Err("Session preparation is no longer valid".into());
         }
-        if page.rows.len() > 100
+        if page.rows.len() > 500
             || page.rows.iter().any(|row| row.session_id != self.session)
             || page.rows.iter().map(row_bytes).sum::<usize>() > 8 * 1024 * 1024
         {

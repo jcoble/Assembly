@@ -4,6 +4,7 @@ using System.Text.Json.Serialization;
 using Assembly.Application.Common.Calls;
 using Assembly.Application.Common.Machines;
 using Assembly.Application.Features.Chat.Rows.Context;
+using Assembly.Application.Features.Chat.Rows.History;
 using Assembly.Application.Features.Chat.Sessions;
 
 namespace Assembly.Application.Features.Chat.Rows;
@@ -16,6 +17,7 @@ namespace Assembly.Application.Features.Chat.Rows;
 internal sealed class RowsFeature : IFeature
 {
     public const string Topic = "rows";
+    public const string HistoryDownloadTopic = "historyDownload";
 
     /// <summary>The most rows a page call reads, and the most a resume catches up.</summary>
     public const int PageLimit = 500;
@@ -43,11 +45,13 @@ internal sealed class RowsFeature : IFeature
     private readonly IPathProbe _paths;
     private readonly string? _home;
     private readonly IRowSourceBindings? _sources;
+    private readonly RemoteHistoryStore? _remoteHistory;
+    private readonly IHistoryDownloadController? _historyDownloads;
 
     /// <param name="home">This machine's home folder, which a <c>~/</c> path in a local session's rows names; the host
     /// passes the owning home it gives <c>SessionsFeature</c>. Null leaves <c>~/</c> paths as written.</param>
     public RowsFeature(LiveHub hub, RowStore store, SessionStore sessions, MachineSet machines, IPathProbe paths, string? home,
-        IRowSourceBindings? sources = null)
+        IRowSourceBindings? sources = null, RemoteHistoryStore? remoteHistory = null, IHistoryDownloadController? historyDownloads = null)
     {
         _hub = hub;
         _store = store;
@@ -56,6 +60,8 @@ internal sealed class RowsFeature : IFeature
         _paths = paths;
         _home = home;
         _sources = sources;
+        _remoteHistory = remoteHistory;
+        _historyDownloads = historyDownloads;
     }
 
     public void Register(ICallRegistry calls)
@@ -84,14 +90,16 @@ internal sealed class RowsFeature : IFeature
         // Opening a session's rows has its machine watch it, as GET /sessions/{id}/rows does.
         calls.Read(Topic, "page", RowJsonContext.Rows.PageArgs, RowJsonContext.Rows.JsonElement, async (args, call) =>
         {
+            var limit = Math.Clamp(args.Limit, 1, PageLimit);
+            var maxBytes = args.MaxBytes is { } bytes ? Math.Clamp(bytes, 1, RowStore.MaxPageBytes) : (int?)null;
             var bound = await CaptureAsync(args.ExpectedSource, args.Session, call);
             if (bound?.Remote == true)
             {
-                var remote = await bound.PageAsync(args.Before, Math.Clamp(args.Limit, 1, PageLimit), call.Cancellation);
+                var remote = await bound.PageAsync(args.Before, limit, maxBytes, call.Cancellation);
                 bound.EnsureCurrent(); return remote;
             }
             var session = _sessions.Get(args.Session) ?? throw new CallFailed("unknown session");
-            var page = _hub.Page(args.Session, args.Before, Math.Clamp(args.Limit, 1, PageLimit), call.Cancellation);
+            var page = _hub.Page(args.Session, args.Before, limit, maxBytes, call.Cancellation);
             if (bound is not null)
             {
                 bound.Watch(); bound.EnsureCurrent(); return PageJson(page, bound.ActiveRun);
@@ -144,9 +152,28 @@ internal sealed class RowsFeature : IFeature
         }, bulk: true);
         calls.Read(Topic, "tool", RowJsonContext.Rows.ToolArgs, RowJsonContext.Rows.ToolDetail, async (args, call) =>
         {
-            var tool = _sessions.Get(args.Session) is { } session
-                ? await _machines.For(session).ToolCallAsync(session, args.Item, call.Cancellation)
-                : null;
+            StoredToolCall? tool = null;
+            var expected = args.ExpectedSource ?? call.ExpectedSource;
+            if (_remoteHistory is not null && expected is { RouteMachine.Length: > 0 })
+                tool = _remoteHistory.ReadToolCall(expected.Machine, args.Session, args.Item, call.Cancellation);
+            var session = _sessions.Get(args.Session);
+            if (tool is null && _remoteHistory is not null && session?.Machine is { Length: > 0 } route)
+                tool = _remoteHistory.ReadToolCallByRoute(route, args.Session, args.Item, call.Cancellation);
+            if (tool is null && session is not null)
+            {
+                try
+                {
+                    tool = await _machines.For(session).ToolCallAsync(session, args.Item, call.Cancellation);
+                }
+                catch (MachineUnreachable) when (session.Machine is { Length: > 0 })
+                {
+                    // Offline fallback: check legacy local tool_details (e.g. seeded sessions) before failing.
+                    tool = _store.ToolCallPrefix(args.Session, args.Item, ToolCap, ToolCap, call.Cancellation);
+                    if (tool is null) throw;
+                }
+                if (tool is not null && _remoteHistory is not null && expected is { RouteMachine.Length: > 0 })
+                    _remoteHistory.SaveToolDetail(expected.Machine, args.Session, args.Item, tool);
+            }
             if (tool is null)
                 throw new CallFailed("unknown tool call");
             var (output, outputBytes) = Cut(tool.Output, tool.OutputBytes);
@@ -154,6 +181,53 @@ internal sealed class RowsFeature : IFeature
             return new ToolDetail(tool.Summary, tool.Input, output, diff, tool.Path, tool.OutputTruncated || outputBytes != Encoding.UTF8.GetByteCount(output ?? "") || diffBytes != Encoding.UTF8.GetByteCount(diff ?? ""),
                 outputBytes, diffBytes, tool.Terminals);
         }, bulk: true);
+        calls.Read(Topic, "history_facts", RowJsonContext.Rows.SessionArgs, RowJsonContext.Rows.HistoryFacts, async (args, call) =>
+        {
+            call.Cancellation.ThrowIfCancellationRequested();
+            var bound = await CaptureAsync(args.ExpectedSource, args.Session, call);
+            if (bound?.Remote == true)
+                throw new CallFailed("history_facts runs on the owning host.", "source_changed");
+            if (_sessions.Get(args.Session) is null) throw new CallFailed("unknown session");
+            var facts = _store.ReadHistoryFacts(args.Session, call.Cancellation);
+            bound?.EnsureCurrent();
+            return facts;
+        }, bulk: true);
+        calls.Read(Topic, "history_chunk", RowJsonContext.Rows.HistoryChunkArgs, RowJsonContext.Rows.HistoryChunkReply, async (args, call) =>
+        {
+            call.Cancellation.ThrowIfCancellationRequested();
+            var bound = await CaptureAsync(args.ExpectedSource, args.Session, call);
+            if (bound?.Remote == true)
+                throw new CallFailed("history_chunk runs on the owning host.", "source_changed");
+            if (_sessions.Get(args.Session) is null) throw new CallFailed("unknown session");
+            var chunk = _store.ReadHistoryChunkBefore(args.Session, args.BeforeSeq, args.MaxBytes, call.Cancellation);
+            bound?.EnsureCurrent();
+            return chunk;
+        }, bulk: true);
+        calls.Read(Topic, "history_after", RowJsonContext.Rows.HistoryAfterArgs, RowJsonContext.Rows.HistoryChunkReply, async (args, call) =>
+        {
+            call.Cancellation.ThrowIfCancellationRequested();
+            var bound = await CaptureAsync(args.ExpectedSource, args.Session, call);
+            if (bound?.Remote == true)
+                throw new CallFailed("history_after runs on the owning host.", "source_changed");
+            if (_sessions.Get(args.Session) is null) throw new CallFailed("unknown session");
+            var chunk = _store.ReadHistoryChunkAfter(args.Session, args.AfterSeq, args.MaxBytes, call.Cancellation);
+            bound?.EnsureCurrent();
+            return chunk;
+        }, bulk: true);
+        if (_historyDownloads is not null)
+        {
+            calls.Topic(HistoryDownloadTopic, RowJsonContext.Rows.HistoryDownloadProgress, item => item.SessionId, (key, _) =>
+            {
+                if (key is null) return _historyDownloads.AllProgress();
+                return _historyDownloads.GetProgress(key) is { } progress ? [progress] : [];
+            });
+            calls.Read(Topic, "history_download", RowJsonContext.Rows.HistoryDownloadReadArgs, RowJsonContext.Rows.HistoryDownloadProgress, (args, call) =>
+            {
+                call.Cancellation.ThrowIfCancellationRequested();
+                return Task.FromResult(_historyDownloads.GetProgress(args.Session, args.Machine)
+                    ?? new HistoryDownloadProgress(args.Machine ?? "", "", args.Session, 0, 0, "complete", Ready: true));
+            });
+        }
         // Explicit remote context comes from the captured owner, never an unqualified copied-row cache.
         calls.Read(Topic, "files", RowJsonContext.Rows.SessionArgs, RowJsonContext.Rows.IReadOnlyListFileTouched, async (args, call) =>
         {
@@ -209,8 +283,8 @@ internal sealed class RowsFeature : IFeature
         return (Encoding.UTF8.GetString(bytes, 0, used), originalBytes);
     }
 
-    // {rows, hasBefore, before, activeRunId}, as GET /sessions/{id}/rows answers it.
-    private static JsonElement PageJson(RowPage page, string? activeRun)
+    // {rows, hasBefore, before, activeRunId, transferBytes}, as GET /sessions/{id}/rows answers it.
+    internal static JsonElement PageJson(RowPage page, string? activeRun)
     {
         using var buffer = new MemoryStream();
         using (var json = new Utf8JsonWriter(buffer, RowWire.Options))
@@ -226,6 +300,7 @@ internal sealed class RowsFeature : IFeature
             else
                 json.WriteNull("before");
             json.WriteString("activeRunId", activeRun);
+            json.WriteNumber("transferBytes", page.TransferBytes);
             json.WriteEndObject();
         }
         using var document = JsonDocument.Parse(buffer.ToArray());
@@ -246,14 +321,16 @@ internal sealed class RowsFeature : IFeature
         return binding;
     }
 
-    /// <summary><c>rows/page</c>'s args: the newest items that start below <c>before</c>.</summary>
+    /// <summary><c>rows/page</c>'s args: the newest items that start below <c>before</c> within <c>limit</c> and <c>maxBytes</c>.</summary>
     internal sealed record PageArgs([property: JsonRequired] string Session, long Before = long.MaxValue, int Limit = 50,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ExpectedSource? ExpectedSource = null);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ExpectedSource? ExpectedSource = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? MaxBytes = null);
 
     internal sealed record SubagentArgs([property: JsonRequired] string Session, string? After = null, int Limit = SubagentPage.DefaultLimit,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ExpectedSource? ExpectedSource = null);
 
-    internal sealed record ToolArgs([property: JsonRequired] string Session, [property: JsonRequired] string Item);
+    internal sealed record ToolArgs([property: JsonRequired] string Session, [property: JsonRequired] string Item,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ExpectedSource? ExpectedSource = null);
 
     internal sealed record RawToolArgs
     {

@@ -8,6 +8,7 @@ fn page(rows: Vec<crate::features::session::rows::row::Row>) -> RowPage {
         rows,
         has_before: false,
         active_run_id: Some("run".into()),
+        transfer_bytes: 0,
     }
 }
 

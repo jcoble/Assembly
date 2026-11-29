@@ -7,8 +7,8 @@ use crate::core::{
 };
 use crate::features::session::{
     client::{
-        open_target,
-        session_client::{CallError, RowUpdate},
+        open_target::{self, OpenTarget},
+        session_client::{CallError, HistoryDownloadUpdate, RowUpdate},
     },
     model::open_stage::OpenStage,
     rows::row_page::RowPage,
@@ -164,10 +164,31 @@ impl SessionPane {
             );
             return;
         }
-        let request = pending.request.as_ref().expect("resolved request").clone();
+        self.install_target_and_subscribe(serial, target, cx);
+    }
+
+    /// Installs a validated `OpenTarget` (from `sessions/open_target` or `sessions/open_cached`) on the current
+    /// `PendingOpen`, subscribes to remote history download progress when applicable, and either waits for the
+    /// initial 20% local SQLite cache threshold or subscribes to `rows` immediately.
+    pub(super) fn install_target_and_subscribe(
+        &mut self,
+        serial: u64,
+        target: OpenTarget,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.preparation_current(serial, cx) {
+            self.refuse_replaced_preparation(serial, cx);
+            return;
+        }
+        let request = self
+            .pending_open
+            .as_ref()
+            .and_then(|pending| pending.request.clone())
+            .expect("resolved request");
         if self.ready_open(&request, Some(&target.source), cx)
             && target.key == request.key
             && target.read_only == self.read_only
+            && target.offline_cached == self.offline_cached
         {
             self.pending_open = None;
             self.open_result(request, Ok(()), cx);
@@ -175,9 +196,58 @@ impl SessionPane {
         }
         let session = target.key.id.clone();
         let source = target.source.clone();
+        let is_online_remote = source.route_machine.is_some() && !target.offline_cached;
+        let needs_wait = is_online_remote && !target.history_ready;
+        let initial_progress = needs_wait.then(|| HistoryDownloadUpdate {
+            machine: source.machine.clone(),
+            route_machine: source.route_machine.clone().unwrap_or_default(),
+            session_id: session.clone(),
+            total_bytes: 0,
+            covered_bytes: 0,
+            phase: "downloading".into(),
+            ready: false,
+            error: None,
+        });
         let pending = self.pending_open.as_mut().expect("current request");
         pending.stage = Some(OpenStage::new(session.clone()));
+        pending.waiting_for_history_ready = needs_wait;
+        pending.history_progress = initial_progress;
         pending.target = Some(target);
+        if is_online_remote {
+            let pane = cx.weak_entity();
+            let sub = self.client.subscribe_history_download(
+                &session,
+                Box::new(move |update, cx| {
+                    let _ =
+                        pane.update(cx, |pane, cx| pane.on_history_download(serial, update, cx));
+                }),
+                cx,
+            );
+            if let Some(pending) = self
+                .pending_open
+                .as_mut()
+                .filter(|pending| pending.serial == serial)
+            {
+                pending.history_download = Some(sub);
+            }
+        }
+        if needs_wait {
+            cx.notify();
+        } else {
+            self.subscribe_pending_rows(serial, cx);
+        }
+    }
+
+    fn subscribe_pending_rows(&mut self, serial: u64, cx: &mut Context<Self>) {
+        if !self.preparation_current(serial, cx) {
+            return;
+        }
+        let Some((session, source)) = self.pending_open.as_ref().and_then(|pending| {
+            let target = pending.target.as_ref()?;
+            Some((target.key.id.clone(), target.source.clone()))
+        }) else {
+            return;
+        };
         let pane = cx.weak_entity();
         let rows = self.client.subscribe_rows(
             &session,
@@ -195,6 +265,61 @@ impl SessionPane {
         {
             pending.rows = Some(rows);
         }
+    }
+
+    /// Handles a `historyDownload` topic update for either an active remote session (top progress strip)
+    /// or a pending open waiting to cross the 20% readiness threshold before opening the timeline.
+    fn on_history_download(
+        &mut self,
+        serial: u64,
+        update: HistoryDownloadUpdate,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active_open_serial == Some(serial) {
+            let matches_active = self.session.as_deref() == Some(update.session_id.as_str())
+                && self
+                    .row_source
+                    .as_ref()
+                    .is_some_and(|source| source.machine == update.machine);
+            if !matches_active {
+                return;
+            }
+            if update.phase == "complete" {
+                self.history_download = None;
+                self._history_download = None;
+            } else {
+                self.history_download = Some(update);
+            }
+            cx.notify();
+            return;
+        }
+        if !self.preparation_current(serial, cx) {
+            return;
+        }
+        let Some(pending) = self.pending_open.as_mut() else {
+            return;
+        };
+        let matches_pending = pending.target.as_ref().is_some_and(|target| {
+            target.key.id == update.session_id && target.source.machine == update.machine
+        });
+        if !matches_pending {
+            return;
+        }
+        if update.phase == "failed" && pending.waiting_for_history_ready {
+            let reason = update
+                .error
+                .unwrap_or_else(|| "Failed to download session history.".into());
+            self.cancel_preparation(refused("history_download_failed", &reason), cx);
+            return;
+        }
+        pending.history_progress = (update.phase != "complete").then_some(update.clone());
+        let become_ready =
+            pending.waiting_for_history_ready && (update.ready || update.phase == "complete");
+        if become_ready {
+            pending.waiting_for_history_ready = false;
+            self.subscribe_pending_rows(serial, cx);
+        }
+        cx.notify();
     }
     fn preparing_rows(&mut self, serial: u64, event: RowUpdate, cx: &mut Context<Self>) {
         if self.active_open_serial == Some(serial) {
@@ -234,10 +359,11 @@ impl SessionPane {
                     }
                 };
                 let target = pending.target.as_ref().expect("target installed");
-                let args = crate::core::socket::row_source::page_args(
+                let args = crate::core::socket::row_source::page_args_with_bytes(
                     &target.key.id,
                     ticket.before,
-                    100,
+                    super::PAGE_ROWS,
+                    super::PAGE_BYTES,
                     Some(&target.source),
                 );
                 let key = format!("session-open:{serial}");

@@ -107,10 +107,13 @@ public sealed class LiveHub : IDisposable
         }
     }
 
-    public RowPage Page(string sessionId, long before, int limit, CancellationToken cancel = default)
+    public RowPage Page(string sessionId, long before, int limit, CancellationToken cancel = default) =>
+        Page(sessionId, before, limit, null, cancel);
+
+    public RowPage Page(string sessionId, long before, int limit, int? maxBytes, CancellationToken cancel = default)
     {
         lock (_gate)
-            return _store.PageBefore(sessionId, before, limit, cancel);
+            return _store.PageBefore(sessionId, before, limit, maxBytes, cancel);
     }
 
     public StoredToolCall? ToolCall(string sessionId, string itemId)

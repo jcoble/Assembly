@@ -5,6 +5,7 @@ using Assembly.Domain.Rows;
 using Assembly.Domain.Events;
 using Assembly.Application.Common.Calls;
 using Assembly.Application.Features.Chat.Rows.Context;
+using Assembly.Application.Features.Chat.Rows.History;
 
 namespace Assembly.Application.Features.Chat.Rows;
 
@@ -46,6 +47,15 @@ namespace Assembly.Application.Features.Chat.Rows;
 [JsonSerializable(typeof(JsonElement))]
 [JsonSerializable(typeof(TerminalExit))]
 [JsonSerializable(typeof(IReadOnlyList<ToolTerminalState>))]
+[JsonSerializable(typeof(HistoryFacts))]
+[JsonSerializable(typeof(HistoryChunkArgs))]
+[JsonSerializable(typeof(HistoryAfterArgs))]
+[JsonSerializable(typeof(HistoryDownloadReadArgs))]
+[JsonSerializable(typeof(HistoryChunkRow))]
+[JsonSerializable(typeof(HistoryChunkToolDetail))]
+[JsonSerializable(typeof(HistoryChunkPayload))]
+[JsonSerializable(typeof(HistoryChunkReply))]
+[JsonSerializable(typeof(HistoryDownloadProgress))]
 internal sealed partial class RowJsonContext : JsonSerializerContext
 {
     /// <summary>

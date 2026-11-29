@@ -16,6 +16,7 @@ internal sealed partial class RemoteConnections : IAsyncDisposable
     private readonly MachineStore _store;
     private readonly IAtomicWriter _writer;
     private readonly EngineRuntime? _acceptanceEngine;
+    private readonly RemoteHistorySync? _historySync;
     private readonly MachineSet _machines;
     private readonly MachineStatus _status;
     private readonly LiveHub _hub;
@@ -45,12 +46,14 @@ internal sealed partial class RemoteConnections : IAsyncDisposable
         global::Assembly.Infrastructure.Topics.Topics topics, TextWriter log, MachinesFeature feature,
         Action<string>? turnEnded = null,
         Func<SavedMachine, CancellationToken, Task<(RemoteConfig Config, IAsyncDisposable? Tunnel)>>? open = null,
-        Action<IWriteScope, string>? mirrored = null, EngineRuntime? acceptanceEngine = null)
+        Action<IWriteScope, string>? mirrored = null, EngineRuntime? acceptanceEngine = null,
+        RemoteHistorySync? historySync = null)
     {
         (_store, _machines, _status, _hub, _sessions, _topics, _log, _feature, _turnEnded) =
             (store, machines, status, hub, sessions, topics, log, feature, turnEnded);
         _writer = writer;
         _acceptanceEngine = acceptanceEngine;
+        _historySync = historySync;
         _mirrored = mirrored;
         _store.Status = status;
         _open = open ?? OpenAsync;
@@ -94,6 +97,8 @@ internal sealed partial class RemoteConnections : IAsyncDisposable
     }
 
     internal RemoteMachine? ByName(string name) => _active.TryGetValue(name, out var active) ? active.Machine : null;
+
+    internal RemoteHistorySync? HistorySync => _historySync;
 
     internal RemoteMachine? ByEngineMachine(IAppDatabase db, string machine)
     {
@@ -302,6 +307,7 @@ internal sealed partial class RemoteConnections : IAsyncDisposable
 
     private async Task CleanupAsync(string name)
     {
+        _historySync?.PauseMachine(name);
         try { await _feature.StopProbesAsync(name); }
         finally
         {
@@ -343,6 +349,9 @@ internal sealed partial class RemoteConnections : IAsyncDisposable
         catch (Exception error) { errors.Add(error); }
         foreach (var name in _active.Keys)
             try { await CleanupAsync(name); }
+            catch (Exception error) { errors.Add(error); }
+        if (_historySync is not null)
+            try { await _historySync.DisposeAsync(); }
             catch (Exception error) { errors.Add(error); }
         if (errors.Count > 0) throw new AggregateException(errors);
     }
