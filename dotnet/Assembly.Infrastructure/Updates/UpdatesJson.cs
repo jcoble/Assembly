@@ -10,10 +10,20 @@ internal sealed record CliCheckResult(string MachineId, string ProviderId, strin
     string? InstalledVersion, string Manager, string Source, CliCandidate? Candidate, string Comparison, string? Reason);
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+internal sealed record CliUpdateArgs([property: JsonRequired] string MachineId, [property: JsonRequired] string ProviderId,
+    [property: JsonRequired] string AccountContext, [property: JsonRequired] string ConfigurationTargetId);
+
+internal sealed record CliUpdateResult(string MachineId, string ProviderId, string AccountContext, string ConfigurationTargetId,
+    string? PreviousVersion, string? InstalledVersion, bool Updated, string Message);
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 internal sealed record InstalledArgs;
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 internal sealed record InstallArgs([property: JsonRequired] string Machine);
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+internal sealed record CheckArgs(string? Machine = null);
 
 /// <summary>False when one was already running, so this click joined it.</summary>
 internal sealed record UpdateStarted(bool Started);
@@ -24,8 +34,11 @@ internal sealed record UpdateChecked(bool Checked);
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 [JsonSerializable(typeof(CliCheckArgs))]
 [JsonSerializable(typeof(CliCheckResult))]
+[JsonSerializable(typeof(CliUpdateArgs))]
+[JsonSerializable(typeof(CliUpdateResult))]
 [JsonSerializable(typeof(InstalledArgs))]
 [JsonSerializable(typeof(InstallArgs))]
+[JsonSerializable(typeof(CheckArgs))]
 [JsonSerializable(typeof(InstalledTools))]
 [JsonSerializable(typeof(UpdateStarted))]
 [JsonSerializable(typeof(UpdateChecked))]
