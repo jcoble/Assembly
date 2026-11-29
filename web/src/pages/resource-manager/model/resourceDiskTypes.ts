@@ -1,0 +1,50 @@
+/** The shapes disk usage and reclaim commands return. */
+
+export type DiskUsageCategory =
+  | 'cargo-target'
+  | 'node-modules'
+  | 'git-directory'
+  | 'worktree'
+  | 'transcript-store'
+  | 'usage-store';
+
+export type DiskUsageEntry = {
+  id: string;
+  label: string;
+  path: string;
+  category: DiskUsageCategory;
+  categoryLabel: string;
+  bytes: number;
+  reclaimable: boolean;
+  truncated: boolean;
+};
+
+export type DiskUsageSection = {
+  id: string;
+  label: string;
+  root: string;
+  bytes: number;
+  measuredAtMs: number;
+  entries: DiskUsageEntry[];
+};
+
+export type DiskUsageReport = {
+  generatedAtMs: number;
+  totalBytes: number;
+  sections: DiskUsageSection[];
+};
+
+export type DiskReclaimRequest = {
+  path: string;
+  category: DiskUsageCategory;
+  expectedBytes: number;
+};
+
+export type DiskReclaimReceipt = {
+  action: string;
+  path: string;
+  category: DiskUsageCategory;
+  listedBytes: number;
+  reclaimedBytes: number;
+  message: string;
+};
