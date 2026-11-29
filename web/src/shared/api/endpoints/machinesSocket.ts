@@ -1,0 +1,64 @@
+import { socketClient } from '../socket/socketClient';
+import type { TopicEvent } from '../socket/socketFrames';
+
+export interface MachineDto {
+  name: string;
+  kind?: string | null;
+  engine?: string | null;
+  status?: string | null;
+  connected?: boolean;
+  reachable?: boolean;
+  local?: boolean;
+  reason?: string | null;
+  checked?: boolean;
+  ssh?: string | null;
+  port?: number | null;
+  tokenFile?: string | null;
+  version?: string | null;
+  updates?: unknown[];
+  updating?: boolean;
+  updateNote?: string | null;
+  quit?: boolean;
+}
+
+export interface MachineAgentDto {
+  id: string;
+  name: string;
+  targetId?: string | null;
+  accountContext?: string | null;
+  providerTargetId?: string | null;
+}
+
+/** Subscribes to the .NET `machines` topic. */
+export function subscribeMachines(
+  listener: (event: TopicEvent<MachineDto | null>) => void
+): () => void {
+  return socketClient.subscribe<MachineDto | null>('machines', listener);
+}
+
+export async function connectMachine(machine: string, options: { signal?: AbortSignal } = {}): Promise<MachineDto> {
+  return await socketClient.call<MachineDto>('machines', 'connect', { machine }, options);
+}
+
+export async function disconnectMachine(name: string, options: { signal?: AbortSignal } = {}): Promise<MachineDto> {
+  return await socketClient.call<MachineDto>('machines', 'disconnect', { name }, options);
+}
+
+export async function saveMachine(
+  args: { name: string; ssh: string; port?: number; tokenFile: string },
+  options: { signal?: AbortSignal } = {}
+): Promise<MachineDto> {
+  return await socketClient.call<MachineDto>('machines', 'set', args, options);
+}
+
+export async function removeMachine(name: string, options: { signal?: AbortSignal } = {}): Promise<{ ok?: boolean }> {
+  return await socketClient.call<{ ok?: boolean }>('machines', 'remove', { name }, options);
+}
+
+/** Lists available ACP agents on a machine via .NET `machines/agents`. */
+export async function fetchMachineAgents(
+  machine = '',
+  options: { signal?: AbortSignal; key?: string } = {}
+): Promise<{ agents: MachineAgentDto[] }> {
+  return await socketClient.call<{ agents: MachineAgentDto[] }>('machines', 'agents', { machine }, options);
+}

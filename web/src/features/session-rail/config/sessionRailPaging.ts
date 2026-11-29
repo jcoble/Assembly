@@ -1,0 +1,3 @@
+export const SESSION_RAIL_PAGE_SIZE = 50;
+export const SESSION_RAIL_MAX_HELD = 200;
+export const SESSION_RAIL_FILTER_DEBOUNCE_MS = 140;
