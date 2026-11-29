@@ -63,6 +63,21 @@
     }
   });
 
+  // Re-query rail whenever remote machine connectivity changes (connect / disconnect / remove).
+  const machinePresenceKey = $derived(
+    machineDirectoryStore.list
+      .map((m) => `${m.name ?? 'local'}:${m.reachable ?? m.connected ?? false}`)
+      .join('|')
+  );
+  let lastMachinePresenceKey = '';
+  $effect(() => {
+    const key = machinePresenceKey;
+    if (key && key !== lastMachinePresenceKey) {
+      lastMachinePresenceKey = key;
+      untrack(() => rail.notifyExternalChange());
+    }
+  });
+
   const offlineMachines = $derived.by(() => {
     const set = new Set<string>();
     for (const m of machineDirectoryStore.list) {
