@@ -58,7 +58,7 @@ export function sourceControlFileActions(
   const write = noRoot ?? cannotWrite;
   const cannotOpenInEditor = context.canOpenInEditor === false ? context.readOnlyReason : null;
   const remoteRevealReason = context.isRemote
-    ? 'Files on a remote machine cannot be revealed in local Finder.'
+    ? 'This file is on a remote machine, so Finder cannot show it.'
     : null;
 
   return [

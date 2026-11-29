@@ -1,6 +1,8 @@
 export type PullRequestState = 'open' | 'merged' | 'closed' | 'all';
 export type PullRequestScope = 'everyone' | 'mine' | 'needs-review';
-export type DotnetPullRequestState = 'open' | 'mine' | 'review';
+export type DotnetPullRequestState = 'open' | 'mine' | 'review' | 'merged' | 'closed' | 'all';
+
+export const ACTIVE_REMOTE_TARGET_FILTER = '__active_remote_target__';
 
 const STATE_TERMS: Record<PullRequestState, string> = {
   open: 'is:open',
@@ -17,6 +19,18 @@ const SCOPE_TERMS: Record<PullRequestScope, string> = {
 
 const PLAIN_WORD = /^[\w./-]+$/;
 
+function expandSearchWords(trimmed: string): string[] {
+  let quoted = false;
+  return trimmed
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((word) => {
+      const plain = !quoted && PLAIN_WORD.test(word);
+      if ((word.match(/"/g) ?? []).length % 2 === 1) quoted = !quoted;
+      return plain ? `(${word} OR head:${word} OR author:${word})` : word;
+    });
+}
+
 export function pullRequestSearchQuery(
   state: PullRequestState,
   scope: PullRequestScope,
@@ -25,32 +39,46 @@ export function pullRequestSearchQuery(
   const trimmed = text.trim();
   const number = /^#?(\d+)$/.exec(trimmed);
   if (number) return `${number[1]} sort:updated-desc`;
-  let quoted = false;
-  const words = trimmed
-    .split(/\s+/)
-    .filter(Boolean)
-    .map((word) => {
-      const plain = !quoted && PLAIN_WORD.test(word);
-      if ((word.match(/"/g) ?? []).length % 2 === 1) quoted = !quoted;
-      return plain ? `(${word} OR head:${word} OR author:${word})` : word;
-    });
+  const words = expandSearchWords(trimmed);
   return [STATE_TERMS[state], SCOPE_TERMS[scope], ...words, 'sort:updated-desc']
     .filter(Boolean)
     .join(' ');
 }
 
-/**
- * `.NET` `git/prs` currently supports `state: 'open' | 'mine' | 'review'` (always open PRs).
- * Returns `null` when the user chose `'merged' | 'closed' | 'all'` so the caller can invoke `backendGap`.
- */
 export function dotnetPullRequestState(
   state: PullRequestState,
   scope: PullRequestScope
-): DotnetPullRequestState | null {
-  if (state !== 'open') return null;
-  if (scope === 'mine') return 'mine';
-  if (scope === 'needs-review') return 'review';
-  return 'open';
+): DotnetPullRequestState {
+  if (state === 'open') {
+    if (scope === 'mine') return 'mine';
+    if (scope === 'needs-review') return 'review';
+    return 'open';
+  }
+  return state;
+}
+
+/**
+ * Builds the `.NET` `git/prs` `(state, search)` pair matching `mac-command-bar`'s GitHub query
+ * semantics: PR numbers search across all states, plain words expand to title/branch/author,
+ * scope qualifiers work across every state, and results sort newest-updated first.
+ */
+export function dotnetPullRequestQuery(
+  state: PullRequestState,
+  scope: PullRequestScope,
+  text: string
+): { state: DotnetPullRequestState; search: string } {
+  const trimmed = text.trim();
+  const number = /^#?(\d+)$/.exec(trimmed);
+  if (number) {
+    return { state: 'all', search: `${number[1]} sort:updated-desc` };
+  }
+  const wireState = dotnetPullRequestState(state, scope);
+  const extraScope = wireState === 'mine' || wireState === 'review' ? '' : SCOPE_TERMS[scope];
+  const words = expandSearchWords(trimmed);
+  return {
+    state: wireState,
+    search: [extraScope, ...words, 'sort:updated-desc'].filter(Boolean).join(' ')
+  };
 }
 
 export function githubRepositorySlug(repoKey: string | null | undefined): string | null {

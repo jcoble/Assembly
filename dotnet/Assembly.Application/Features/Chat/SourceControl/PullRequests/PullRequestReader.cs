@@ -14,15 +14,34 @@ public sealed partial class PullRequestReader(IGit git, IGh gh, string applicati
     private const int DetailBytes = 3_000_000;
     private const string ViewFields = "number,title,body,url,author,headRefName,baseRefName,headRefOid,baseRefOid,state,isDraft,mergeable,reviewDecision,createdAt,mergedAt,mergedBy,closedAt,commits,comments,reviews,reviewRequests,statusCheckRollup";
     private const string SearchQuery = "query($query:String!,$first:Int!,$after:String){search(query:$query,type:ISSUE_ADVANCED,first:$first,after:$after){issueCount pageInfo{hasNextPage endCursor} nodes{... on PullRequest{number title url isDraft updatedAt state headRefName baseRefName repository{nameWithOwner} author{login}}}}}";
-    public async Task<PullRequestPage> ListForRootAsync(string root, string state, string? search, string? cursor, CancellationToken ct) =>
-        await ListAsync([await Repository(root, ct)], state, search, cursor, ct);
+    public async Task<PullRequestPage> ListForRootAsync(string root, string state, string? search, string? cursor, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        return await ListAsync([await Repository(root, ct)], state, search, cursor, ct);
+    }
     public async Task<PullRequestPage> ListAsync(IReadOnlyList<string> repositories, string state, string? search, string? cursor, CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
         if (repositories.Count > 32) throw new CallBadArguments("Choose at most 32 repositories.");
+        var terms = state switch
+        {
+            "open" => "is:open",
+            "mine" => "is:open author:@me",
+            "review" => "is:open review-requested:@me",
+            "merged" => "is:merged",
+            "closed" => "is:closed is:unmerged",
+            "all" => "",
+            _ => throw new CallBadArguments("Choose Open, Merged, Closed, All, Mine or Needs review.")
+        };
+        if (search is not null && search.IndexOfAny(['\0', '\r', '\n']) >= 0)
+            throw new CallBadArguments("Pull request search must be one line.");
         var scopes = repositories.Select(GitHubRepository.Parse).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         if (scopes.Length == 0) return new([], null, 0);
-        var terms = state switch { "open" => "is:open", "mine" => "is:open author:@me", "review" => "is:open review-requested:@me", _ => throw new CallBadArguments("Choose Open, Mine or Needs review.") };
-        var query = "is:pr " + (scopes.Length > 1 ? "(" + string.Join(" OR ", scopes.Select(repo => "repo:" + repo)) + ")" : "repo:" + scopes[0]) + " " + terms;
+        var repoFilter = scopes.Length > 1
+            ? "(" + string.Join(" OR ", scopes.Select(repo => "repo:" + repo)) + ")"
+            : "repo:" + scopes[0];
+        var query = "is:pr " + repoFilter;
+        if (terms.Length > 0) query += " " + terms;
         if (!string.IsNullOrWhiteSpace(search)) query += " " + search.Trim();
         var request = new JsonObject { ["query"] = SearchQuery, ["variables"] = new JsonObject { ["query"] = query, ["first"] = 30, ["after"] = cursor } };
         var result = await Json(applicationFolder, ["api", "graphql", "--input", "-"], request.ToJsonString(), ct);

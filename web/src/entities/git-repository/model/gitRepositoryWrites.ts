@@ -130,12 +130,18 @@ export function createGitRepositoryWrites(ctx: GitRepositoryWriteContext) {
             if (status.state === 'succeeded') {
               onSucceeded?.(status.result);
               if (action !== 'draftCommitMessage') {
-                finishAction(
+                const resultObj =
+                  status.result && typeof status.result === 'object'
+                    ? (status.result as { message?: unknown; status?: GitStatusDto })
+                    : null;
+                if (resultObj?.status) ctx.applyStatusDto(resultObj.status, state.target);
+                const messageText =
                   typeof status.result === 'string' && status.result.trim() !== ''
                     ? status.result.trim()
-                    : `${action[0].toUpperCase()}${action.slice(1)} complete.`,
-                  ''
-                );
+                    : typeof resultObj?.message === 'string' && resultObj.message.trim() !== ''
+                      ? resultObj.message.trim()
+                      : `${action[0].toUpperCase()}${action.slice(1)} complete.`;
+                finishAction(messageText, '');
                 workbenchSignalsStore.bumpGitWorkingCopy();
                 void ctx.refresh();
               }

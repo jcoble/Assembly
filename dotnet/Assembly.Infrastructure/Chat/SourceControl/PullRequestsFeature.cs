@@ -17,6 +17,8 @@ internal sealed class PullRequestsFeature(SessionStore sessions, PullRequestRead
         calls.Read("git", "prs", PullRequestCallsJson.Default.ListArgs, PullRequestCallsJson.Default.PullRequestPage, async (args, call) =>
         {
             Owner(call);
+            if (args.Session is not null && args.Repositories is not null)
+                throw new CallBadArguments("Choose a session or project repositories, not both.");
             if (args.Session is not null)
                 return await reader.ListForRootAsync(SessionPaths.RootOf(sessions, args.Session), args.State, args.Search, args.Cursor, call.Cancellation);
             return await reader.ListAsync(args.Repositories ?? throw new CallBadArguments("Choose project repositories."), args.State, args.Search, args.Cursor, call.Cancellation);
