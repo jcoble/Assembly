@@ -130,5 +130,5 @@ export function sessionDetailsLine(entry: RailEntry, offline: boolean): string {
 
 export function sessionDeepLink(sessionId: string, machine?: string | null): string {
   const base = `assembly://session/${encodeURIComponent(sessionId)}`;
-  return machine ? `${base}?machine=${encodeURIComponent(machine)}` : base;
+  return machine ? `${base}?profile=${encodeURIComponent(machine)}` : base;
 }
