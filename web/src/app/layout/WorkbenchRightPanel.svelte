@@ -13,7 +13,9 @@
     X
   } from '@lucide/svelte';
   import { ProjectActionShortcuts, ProjectActionsPage } from '@/pages/project-actions';
+  import { SourceControlPage } from '@/pages/source-control';
   import { TerminalPage } from '@/pages/terminal';
+  import { WorktreesPage } from '@/pages/worktrees';
   import {
     RIGHT_CORE_TABS,
     RIGHT_OVERFLOW_TABS,
@@ -132,7 +134,11 @@
   </div>
 
   <div class="right-body">
-    {#if workbenchNavigationStore.activeRightTab === 'terminal'}
+    {#if workbenchNavigationStore.activeRightTab === 'source-control'}
+      <SourceControlPage visible={workbenchNavigationStore.rightPanelOpen} />
+    {:else if workbenchNavigationStore.activeRightTab === 'worktrees'}
+      <WorktreesPage />
+    {:else if workbenchNavigationStore.activeRightTab === 'terminal'}
       <TerminalPage />
     {:else if workbenchNavigationStore.activeRightTab === 'project-actions'}
       <ProjectActionsPage />

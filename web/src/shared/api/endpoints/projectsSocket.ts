@@ -20,7 +20,7 @@ export interface WorktreeDto {
   isMain?: boolean;
   isBare?: boolean;
   isDirty?: boolean;
-  unpushed?: boolean;
+  unpushed?: number | boolean;
   locked?: boolean;
   prunable?: boolean;
   headSubject?: string | null;

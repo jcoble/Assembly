@@ -2,6 +2,11 @@
   import { untrack } from 'svelte';
   import { workflowRunStore } from '@/entities/workflow-run';
   import { SessionRail } from '@/features/session-rail';
+  import { GitChangesPage } from '@/pages/git-changes';
+  import { GitHistoryPage } from '@/pages/git-history';
+  import { ProjectsPage } from '@/pages/projects';
+  import { PullRequestsPage } from '@/pages/pull-requests';
+  import { SettingsPage } from '@/pages/settings';
   import { engineStreamStore, socketConnectionStore } from '@/shared/api';
   import { getNativeChatSlotBridge } from '@/shared/native-host';
   import { workbenchNavigationStore } from '@/shared/routing';
@@ -62,7 +67,16 @@
     {/if}
 
     <main class="center-area" bind:this={centerAreaEl}>
-      {#if workbenchNavigationStore.fullFrameScreen !== null}
+      {#if workbenchNavigationStore.fullFrameScreen === 'projects'}
+        <section class="full-frame-card">
+          <ProjectsPage />
+        </section>
+      {:else if workbenchNavigationStore.fullFrameScreen === 'settings'}
+        <SettingsPage
+          initialSection={workbenchNavigationStore.settingsSection}
+          onClose={() => workbenchNavigationStore.openFullFrame(null)}
+        />
+      {:else if workbenchNavigationStore.fullFrameScreen !== null}
         <section class="overlay-card">
           <h2>{workbenchNavigationStore.fullFrameScreen}</h2>
           <p class="muted">Wave 1/2 page mounts here (1:1 port of mac-command-bar).</p>
@@ -101,14 +115,29 @@
         {/if}
 
         {#if workbenchNavigationStore.hasSecondaryPane && workbenchNavigationStore.activeSecondaryTab}
+          {@const secondary = workbenchNavigationStore.activeSecondaryTab}
           <section class="secondary-card">
-            <div class="secondary-placeholder">
-              <h3>{workbenchNavigationStore.activeSecondaryTab.title}</h3>
-              <p class="muted">
-                Side-by-side split pane ({workbenchNavigationStore.activeSecondaryTab.kind}) —
-                Wave 1/2 page mounts here while native GPUIKit Chat stays live on the left.
-              </p>
-            </div>
+            {#if secondary.kind === 'git-changes'}
+              <GitChangesPage target={secondary.payload?.target ?? null} />
+            {:else if secondary.kind === 'git-history'}
+              <GitHistoryPage
+                target={secondary.payload?.target ?? null}
+                historyPath={secondary.payload?.path ?? ''}
+              />
+            {:else if secondary.kind === 'pull-requests'}
+              <PullRequestsPage
+                target={secondary.payload?.target ?? null}
+                prNumber={secondary.payload?.number ?? null}
+              />
+            {:else}
+              <div class="secondary-placeholder">
+                <h3>{secondary.title}</h3>
+                <p class="muted">
+                  Side-by-side split pane ({secondary.kind}) —
+                  Wave 1/2 page mounts here while native GPUIKit Chat stays live on the left.
+                </p>
+              </div>
+            {/if}
           </section>
         {/if}
       {/if}
@@ -136,8 +165,10 @@
   .rail-card { display: flex; flex-direction: column; background: var(--color-rail); border-radius: var(--radius-md); overflow: hidden; flex-shrink: 0; min-height: 0; }
   .center-area { display: flex; flex: 1; min-width: 0; min-height: 0; background: transparent; }
   .native-chat-slot { min-width: 280px; min-height: 0; background: transparent; border-radius: var(--radius-md); pointer-events: none; }
-  .secondary-card, .overlay-card { flex: 1; min-width: 0; min-height: 0; background: var(--color-surface-solid); border-radius: var(--radius-md); overflow: hidden; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 20px; text-align: center; }
-  .secondary-placeholder { max-width: 420px; display: flex; flex-direction: column; gap: 6px; }
+  .full-frame-card { flex: 1; min-width: 0; min-height: 0; position: relative; display: flex; flex-direction: column; border-radius: var(--radius-md); overflow: hidden; background: var(--color-bg); }
+  .secondary-card { flex: 1; min-width: 0; min-height: 0; background: var(--color-surface-solid); border-radius: var(--radius-md); overflow: hidden; display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; }
+  .overlay-card { flex: 1; min-width: 0; min-height: 0; background: var(--color-surface-solid); border-radius: var(--radius-md); overflow: hidden; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 20px; text-align: center; }
+  .secondary-placeholder { max-width: 420px; margin: auto; padding: 20px; text-align: center; display: flex; flex-direction: column; gap: 6px; }
   .right-column { flex-shrink: 0; min-height: 0; height: 100%; }
   .return-btn { height: 30px; padding: 0 12px; border-radius: var(--radius-sm); border: 1px solid var(--color-field-border); background: var(--color-selected); color: var(--color-text); font-size: 12px; cursor: pointer; }
   .muted { color: var(--color-text-3); font-size: 11.5px; }
