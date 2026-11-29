@@ -2,6 +2,7 @@ using Assembly.Application.Common.Agents;
 using Assembly.Application.Common.Calls;
 using Assembly.Application.Common.Database;
 using Assembly.Application.Common.Projects;
+using Assembly.Application.Features.Chat.Sessions;
 using Assembly.Engine;
 using Assembly.Engine.Contracts;
 using Assembly.Engine.Messages;
@@ -22,7 +23,8 @@ internal sealed class WorktreeAgentStarter(
     Func<string?>? readDefaultAgent = null,
     Func<string, string?>? projectOfSession = null,
     Func<string, string?>? agentOfSession = null,
-    SessionCutover? cutover = null)
+    SessionCutover? cutover = null,
+    IAppDatabase? db = null)
 {
     public Func<IWriteScope, WorktreesFeature.StartAgentSessionResult> PrepareStart(
         WorktreesFeature.StartAgentSessionArgs args, CallContext call)
@@ -105,6 +107,8 @@ internal sealed class WorktreeAgentStarter(
             if (!sent.Applied)
                 throw new CallFailed($"Could not queue worktree prompt: {sent.Error}.");
 
+            scope.Publish(SessionsFeature.RailTopic, sessionId,
+                new SessionsFeature.RailChange(sessionId), SessionsJson.Default.RailChange);
             return new WorktreesFeature.StartAgentSessionResult(sessionId, messageId, provider);
         };
     }
@@ -128,6 +132,18 @@ internal sealed class WorktreeAgentStarter(
         if (!string.IsNullOrWhiteSpace(preferred) &&
             configured.FirstOrDefault(agent => string.Equals(agent.Id, preferred.Trim(), StringComparison.Ordinal)) is { } chosen)
             return chosen.Id;
+        if (db is not null &&
+            db.QueryFirst("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='engine_provider'", row => row.Long(0), CancellationToken.None) > 0)
+        {
+            var signedIn = db.Query("""
+                SELECT provider FROM engine_provider
+                WHERE machine=$machine AND auth_state='signed_in' AND installation<>'missing'
+                ORDER BY updated_ms DESC, provider
+                """, row => row.Text(0), CancellationToken.None, new SqlArg("$machine", engine.Machine));
+            foreach (var id in signedIn)
+                if (configured.FirstOrDefault(agent => string.Equals(agent.Id, id, StringComparison.Ordinal)) is { } ready)
+                    return ready.Id;
+        }
         return configured[0].Id;
     }
 }

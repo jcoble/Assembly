@@ -240,7 +240,7 @@ public static class ServeRun
                 () => ReadPreferenceString(preferences, "defaultAgent"),
                 sessionId => sessionStore.Get(sessionId)?.ProjectId,
                 sessionId => sessionStore.Get(sessionId)?.Agent,
-                cutover);
+                cutover, db);
             app = ApiServer.Build(new ApiServices(hub, sessionStore, machines, attachments, token, mcp, db.Writer, topics,
                 [new Assembly.Infrastructure.Engine.Messages.MessagesCalls(engine, db), new EngineCalls(engine, TimeProvider.System, answers, door, new WorkflowCommandRecovery(db, Path.Combine(options.Home, "workflow-proof"))), new Assembly.Infrastructure.Engine.Workflows.WorkflowCalls(engine, resolveProject: project => Assembly.Infrastructure.Engine.Workflows.WorkflowCalls.DefinitionRoot(new ProjectRoots(projectStore), project), projects: projectStore), new SessionTitleCalls(engine, sessionStore), new Assembly.Infrastructure.Engine.Sessions.SessionOpenCalls(db, engine, sessionStore, machines), ownerMachineCalls,
                     new ProvidersFeature(challenges, localEngineMachine: engine.Machine), new ProviderRuntimeCalls(engine.Machine, agents), new Assembly.Infrastructure.Updates.InstalledCalls(launcher, TimeProvider.System), new TerminalFeature(terminals), workflowCalls,

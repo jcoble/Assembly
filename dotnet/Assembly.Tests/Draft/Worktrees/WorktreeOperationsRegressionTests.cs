@@ -215,6 +215,118 @@ public sealed class WorktreeOperationsRegressionTests : IDisposable
         Assert.False(Directory.Exists(remoteWt));
     }
 
+    [Fact]
+    public async Task Remote_startAgentSession_publishes_sessionRail_change_and_prefers_signed_in_provider()
+    {
+        var remoteRepo = Path.Combine(_temp, "rail-live-repo");
+        await InitRepoAsync(remoteRepo);
+        var remoteWt = Path.Combine(_temp, "rail-live-wt");
+        await GitAsync(remoteRepo, "worktree", "add", "-b", "feature/live-rail", remoteWt);
+
+        var checkouts = Directory.CreateDirectory(Path.Combine(_temp, "rail-live-checkouts")).FullName;
+        var remoteLauncher = new MultiAgentLauncher([
+            new("provider-first", "First", "/usr/bin/first", [], null),
+            new("provider-second", "Second", "/usr/bin/second", [], null)
+        ]);
+
+        await using var hosts = new TwoHosts(windowCalls: true, forwardCommands: true, machineLauncher: remoteLauncher, checkouts: checkouts);
+        hosts.Mirrored = (scope, machine) =>
+            scope.Publish(SessionsFeature.RailTopic, $"machine:{machine}",
+                new SessionsFeature.RailChange($"machine:{machine}"), SessionsJson.Default.RailChange);
+        var projects = new ProjectStore(hosts.Mac.Fixture.Db, hosts.Mac.Fixture.Time);
+        var projectRoots = new ProjectRoots(projects);
+        await using var localWork = new BackgroundWork(hosts.Mac.Fixture.Time, TextWriter.Null);
+        await using var remoteWork = new BackgroundWork(hosts.Remote.Fixture.Time, TextWriter.Null);
+        var localOps = new GitOperations(localWork, hosts.Mac.Topics, hosts.Mac.Fixture.Time, hosts.Mac.Fixture.Machine);
+        var remoteOps = new GitOperations(remoteWork, hosts.Remote.Topics, hosts.Remote.Fixture.Time, hosts.Remote.Fixture.Machine);
+
+        ICallRegistry? macCalls = null;
+        hosts.Mac.SessionFeature = _ => new EmptyFeature();
+        hosts.Mac.AdditionalFeatures = calls => macCalls = calls;
+        hosts.Remote.AdditionalFeatures = calls =>
+        {
+            var remoteRoutes = new SourceControlFeature(hosts.Remote.Sessions, hosts.Remote.Fixture.Db, remoteOps, null, null, _git);
+            var remoteStarter = new WorktreeAgentStarter(hosts.Remote.Runtime, remoteLauncher, projects: null, hosts.Remote.Fixture.Time,
+                readDefaultAgent: null,
+                projectOfSession: id => hosts.Remote.Sessions.Get(id)?.ProjectId,
+                agentOfSession: id => hosts.Remote.Sessions.Get(id)?.Agent,
+                cutover: hosts.Remote.Cutover,
+                db: hosts.Remote.Fixture.Db);
+            new WorktreesFeature(hosts.Remote.Sessions, _git, new CheckoutWrites(), remoteRoutes, agentStarter: remoteStarter,
+                time: hosts.Remote.Fixture.Time).Register(calls);
+        };
+        await hosts.Start();
+        await hosts.StartMirror();
+
+        // Seed engine_provider on Remote: provider-first needs sign-in, provider-second is signed_in.
+        hosts.Remote.Fixture.Db.Writer.Write("test.seed-providers", scope =>
+        {
+            var now = hosts.Remote.Fixture.Time.GetUtcNow().ToUnixTimeMilliseconds();
+            scope.Execute("""
+                INSERT INTO engine_provider(id,version,machine,created_ms,updated_ms,provider,account_context,installation,auth_state)
+                VALUES('p1',1,$m,$now,$now,'provider-first','','installed','needs_sign_in'),
+                      ('p2',1,$m,$now,$now,'provider-second','','installed','signed_in');
+                """, new SqlArg("$m", hosts.Remote.Runtime.Machine), new("$now", now));
+            return 0;
+        });
+
+        var localRoutes = new SourceControlFeature(hosts.Mac.Sessions, hosts.Mac.Fixture.Db, localOps, hosts.Mac.Forwarder, hosts.Connections, _git, projectRoots);
+        new WorktreesFeature(hosts.Mac.Sessions, _git, new CheckoutWrites(), localRoutes, time: hosts.Mac.Fixture.Time).Register(macCalls!);
+        var macMachines = new MachineSet(new FakeMachine(null, hosts.Mac.Sessions));
+        new SessionsFeature(hosts.Mac.Sessions, macMachines,
+            new SessionRowSources(hosts.Mac.Fixture.Db, hosts.Mac.Sessions, macMachines, hosts.Connections),
+            projects: projectRoots, owningMachine: hosts.Mac.Runtime.Machine, owningHome: checkouts)
+            .Register(macCalls!);
+
+        var project = hosts.Mac.Fixture.Db.Writer.Write("test.live-proj", s => projects.AddOrRestore(s, "workbox-test", remoteRepo, "Live Rail Harbor", null).Project);
+        var origin = hosts.Mac.Fixture.Db.QueryFirst(
+            "SELECT machine,generation,name FROM engine_mirror WHERE state='live' AND name='workbox-test'",
+            row => new ExpectedSource(row.Text(0), row.Long(1), row.Text(2)), default)!;
+
+        // Subscribe a second socket on Host A to the live `sessionRail` topic (exact flow SessionRailStore uses).
+        using var railSocket = await Open(hosts.Mac.Address);
+        await Send(railSocket, """{"t":"sub","id":77,"topic":"sessionRail"}""");
+        var initialState = await Read(railSocket);
+        Assert.Equal("state", initialState.GetProperty("t").GetString());
+
+        using var client = await Open(hosts.Mac.Address);
+        var started = Result(await Call(client, "startAgentSession", JsonSerializer.Serialize(new
+        {
+            projectId = project.Id,
+            cwd = remoteWt,
+            title = "Live rail remote worktree",
+            prompt = "Check this worktree live.",
+            expectedSource = origin
+        }, Camel)));
+        var startedId = started.GetProperty("sessionId").GetString()!;
+        Assert.Equal("provider-second", started.GetProperty("agent").GetString());
+
+        // Expect live `change` frames on `sessionRail` — both immediate and mirror-driven — without manual refresh.
+        var sawMirrorChange = false;
+        var sawSessionChange = false;
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while ((!sawMirrorChange || !sawSessionChange) && DateTime.UtcNow < deadline)
+        {
+            var frame = await Read(railSocket);
+            if (frame.GetProperty("t").GetString() != "change") continue;
+            var key = frame.GetProperty("key").GetString();
+            if (key == startedId) sawSessionChange = true;
+            if (key == $"machine:{origin.Machine}") sawMirrorChange = true;
+        }
+        Assert.True(sawSessionChange, "Expected immediate sessionRail change for started remote session.");
+        Assert.True(sawMirrorChange, "Expected mirror-driven sessionRail change when EngineMirror committed remote session.");
+
+        // After the mirror-driven change arrives, sessions/rail immediately includes the new remote session under the remote project.
+        await Send(client, $$"""{"t":"call","id":2,"feature":"sessions","method":"rail","args":{{JsonSerializer.Serialize(
+            new SessionsFeature.RailArgs(Locations: ["remote"], GroupBy: new(false, true)),
+            SessionsJson.Default.RailArgs)}}}""");
+        var rail = Result(await Read(client));
+        var row = Assert.Single(rail.GetProperty("sessions").EnumerateArray(),
+            entry => entry.GetProperty("kind").GetString() == "session" && entry.GetProperty("sessionId").GetString() == startedId);
+        Assert.Equal(remoteRepo, row.GetProperty("repoUrl").GetString());
+        Assert.Equal("Live rail remote worktree", row.GetProperty("title").GetString());
+    }
+
     private async Task InitRepoAsync(string root)
     {
         Directory.CreateDirectory(root);

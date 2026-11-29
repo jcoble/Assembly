@@ -106,7 +106,12 @@ internal sealed class WorktreesFeature(
                         prepared, prepared.Session, prepared.ProjectId, prepared.ProjectPath ?? prepared.Cwd, prepared.ExpectedSource, call, isWrite: true,
                         _ => throw new InvalidOperationException("Remote startAgentSession must forward."),
                         preserveProjectId: true);
-                    return _ => forwarded;
+                    return scope =>
+                    {
+                        scope.Publish(SessionsFeature.RailTopic, forwarded.SessionId,
+                            new SessionsFeature.RailChange(forwarded.SessionId), SessionsJson.Default.RailChange);
+                        return forwarded;
+                    };
                 }
                 if (agentStarter is null)
                     throw new CallFailed("Starting a worktree agent session is unavailable.", "configuration_unavailable");
