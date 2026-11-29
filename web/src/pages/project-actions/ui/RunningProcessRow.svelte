@@ -54,27 +54,29 @@
 </script>
 
 <article class="flex flex-col gap-2 rounded-xl border bg-card px-3 py-2">
-  <header class="flex min-w-0 items-center gap-2">
+  <header class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
     <Button
       variant="ghost"
       size="sm"
-      class="min-w-0 flex-1 justify-start truncate px-1 text-[13px] font-normal"
+      class="min-w-0 flex-1 basis-28 justify-start truncate px-1 text-[13px] font-normal"
       onclick={onOpenSession}
     >
       {row.definition.name}
     </Button>
-    <Chip {tone}>{row.statusLabel}</Chip>
-    <IconButton
-      label={`Restart ${row.definition.name}`}
-      size="xs"
-      disabled={busy || !canRestart}
-      onclick={onRestart}
-    >
-      <RotateCcw />
-    </IconButton>
-    <IconButton label={`Stop ${row.definition.name}`} size="xs" disabled={busy} onclick={onStop}>
-      <Square />
-    </IconButton>
+    <div class="ml-auto flex shrink-0 items-center gap-1">
+      <Chip {tone}>{row.statusLabel}</Chip>
+      <IconButton
+        label={`Restart ${row.definition.name}`}
+        size="xs"
+        disabled={busy || !canRestart}
+        onclick={onRestart}
+      >
+        <RotateCcw />
+      </IconButton>
+      <IconButton label={`Stop ${row.definition.name}`} size="xs" disabled={busy} onclick={onStop}>
+        <Square />
+      </IconButton>
+    </div>
   </header>
 
   {#if row.processes.length > 0}

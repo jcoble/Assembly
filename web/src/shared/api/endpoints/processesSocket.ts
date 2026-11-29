@@ -1,4 +1,5 @@
 import { socketClient } from '../socket/socketClient';
+import type { ExpectedSourceDto } from './gitDto';
 
 export interface RuntimeContextProjectDto {
   id: string;
@@ -29,6 +30,7 @@ export interface CreateRunSessionArgsDto {
   machine?: string | null;
   session?: string | null;
   projectId?: string | null;
+  expectedSource?: ExpectedSourceDto | null;
 }
 
 export interface CreateRunSessionResultDto {
@@ -45,6 +47,7 @@ export async function listRuntimeContexts(
     projects: readonly RuntimeContextProjectDto[];
     machine?: string | null;
     session?: string | null;
+    expectedSource?: ExpectedSourceDto | null;
   },
   options: { signal?: AbortSignal; key?: string } = {}
 ): Promise<RuntimeContextDto[]> {
@@ -54,7 +57,8 @@ export async function listRuntimeContexts(
     {
       projects: args.projects,
       ...(args.machine ? { machine: args.machine } : {}),
-      ...(args.session ? { session: args.session } : {})
+      ...(args.session ? { session: args.session } : {}),
+      ...(args.expectedSource ? { expectedSource: args.expectedSource } : {})
     },
     options
   );
@@ -67,6 +71,7 @@ export async function killProcess(
     expectedCommand?: string | null;
     machine?: string | null;
     session?: string | null;
+    expectedSource?: ExpectedSourceDto | null;
   },
   options: { signal?: AbortSignal } = {}
 ): Promise<ProcessKillResultDto> {
@@ -77,7 +82,8 @@ export async function killProcess(
       pid: args.pid,
       ...(args.expectedCommand ? { expectedCommand: args.expectedCommand } : {}),
       ...(args.machine ? { machine: args.machine } : {}),
-      ...(args.session ? { session: args.session } : {})
+      ...(args.session ? { session: args.session } : {}),
+      ...(args.expectedSource ? { expectedSource: args.expectedSource } : {})
     },
     options
   );
@@ -98,7 +104,8 @@ export async function createRunSessionRpc(
       ...(args.title ? { title: args.title } : {}),
       ...(args.machine ? { machine: args.machine } : {}),
       ...(args.session ? { session: args.session } : {}),
-      ...(args.projectId ? { projectId: args.projectId } : {})
+      ...(args.projectId ? { projectId: args.projectId } : {}),
+      ...(args.expectedSource ? { expectedSource: args.expectedSource } : {})
     },
     options
   );

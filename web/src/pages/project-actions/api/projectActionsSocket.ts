@@ -1,4 +1,8 @@
 import {
+  invalidateExpectedSourceIfStale,
+  resolveExpectedSourceForProject
+} from '@/entities/git-repository';
+import {
   closeTerminal,
   createRunSessionRpc,
   decodeTerminalBytes,
@@ -11,6 +15,7 @@ import {
   startTerminal,
   subscribeTerminalOutput,
   type CreateRunSessionResultDto,
+  type ExpectedSourceDto,
   type FileListingDto,
   type TerminalInfoDto,
   type TerminalOutputDto,
@@ -107,23 +112,38 @@ export async function listProjectActionFolder(
   return await listFiles({ session, dir: '' }, options);
 }
 
+async function resolveRemoteExpectedSource(
+  machine: string | null | undefined,
+  signal?: AbortSignal
+): Promise<ExpectedSourceDto | null> {
+  const trimmed = machine?.trim();
+  if (!trimmed || trimmed === 'local') return null;
+  return await resolveExpectedSourceForProject(trimmed, signal);
+}
+
 /** Listening-port / runtime-context scan per project folder over `.NET` `processes/listRuntimeContexts`. */
 export async function fetchListeningProcesses(
   projects: readonly ProjectScanTarget[],
   options: { machine?: string | null; session?: string | null; signal?: AbortSignal; key?: string } = {}
 ): Promise<ProjectActionProcess[]> {
-  const contexts = await listRuntimeContexts(
-    { projects, machine: options.machine ?? null, session: options.session ?? null },
-    { signal: options.signal, key: options.key }
-  );
   const machine = options.machine ?? null;
-  return contexts.map((context) => ({
-    pid: context.pid,
-    port: context.port,
-    command: context.command,
-    cwd: context.cwd,
-    machine
-  }));
+  const expectedSource = await resolveRemoteExpectedSource(machine, options.signal);
+  try {
+    const contexts = await listRuntimeContexts(
+      { projects, machine, session: options.session ?? null, expectedSource },
+      { signal: options.signal, key: options.key }
+    );
+    return contexts.map((context) => ({
+      pid: context.pid,
+      port: context.port,
+      command: context.command,
+      cwd: context.cwd,
+      machine
+    }));
+  } catch (err) {
+    invalidateExpectedSourceIfStale(err, machine);
+    throw err;
+  }
 }
 
 /** Stops one verified listening/workspace process by exact PID over `.NET` `processes/kill`. */
@@ -132,15 +152,23 @@ export async function killListeningProcess(
   expectedCommand?: string,
   options: { machine?: string | null; session?: string | null; signal?: AbortSignal } = {}
 ): Promise<ProcessKillOutcome> {
-  return await killProcess(
-    {
-      pid,
-      expectedCommand: expectedCommand ?? null,
-      machine: options.machine ?? null,
-      session: options.session ?? null
-    },
-    { signal: options.signal }
-  );
+  const machine = options.machine ?? null;
+  const expectedSource = await resolveRemoteExpectedSource(machine, options.signal);
+  try {
+    return await killProcess(
+      {
+        pid,
+        expectedCommand: expectedCommand ?? null,
+        machine,
+        session: options.session ?? null,
+        expectedSource
+      },
+      { signal: options.signal }
+    );
+  } catch (err) {
+    invalidateExpectedSourceIfStale(err, machine);
+    throw err;
+  }
 }
 
 /** Creates a standalone non-agent Run session in the Engine and session rail via `.NET` `sessions/createRunSession`. */
@@ -148,5 +176,11 @@ export async function createRunSession(
   request: RunSessionStartRequest,
   options: { signal?: AbortSignal } = {}
 ): Promise<RunSessionCreated> {
-  return await createRunSessionRpc(request, options);
+  const expectedSource = await resolveRemoteExpectedSource(request.machine, options.signal);
+  try {
+    return await createRunSessionRpc({ ...request, expectedSource }, options);
+  } catch (err) {
+    invalidateExpectedSourceIfStale(err, request.machine);
+    throw err;
+  }
 }
