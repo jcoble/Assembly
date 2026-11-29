@@ -42,11 +42,11 @@ class UtilityModelStore {
     }
   }
 
-  async chooseVendor(value: string): Promise<void> {
+  async chooseVendor(value: string, preferredModel?: string): Promise<void> {
     const before = this.helper;
     const vendor = value as HelperVendor;
     const models = this.helper.modelsByVendor[vendor] ?? [];
-    const model = models[0] ?? this.helper.model;
+    const model = preferredModel ?? models[0] ?? this.helper.model;
     this.helper = { ...this.helper, vendor, model };
     this.note = null;
     this.helperKey = '';
@@ -77,14 +77,15 @@ class UtilityModelStore {
     }
   }
 
-  async chooseRoute(value: string): Promise<void> {
+  async chooseRoute(value: string, preferredModel?: string): Promise<void> {
     const before = this.helper;
     const route = value as HelperRoute;
-    this.helper = { ...this.helper, route };
+    const model = preferredModel ?? this.helper.model;
+    this.helper = { ...this.helper, route, model };
     this.note = null;
     try {
       const next = await writeHelperSettings(
-        { vendor: this.helper.vendor, model: this.helper.model, route },
+        { vendor: this.helper.vendor, model, route },
         this.#scope.signal
       );
       this.helper = next;

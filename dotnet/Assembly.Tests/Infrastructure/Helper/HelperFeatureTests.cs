@@ -2,10 +2,13 @@ using System.Net;
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
+using Assembly.Application.Common.Acp;
 using Assembly.Application.Common.Agents;
 using Assembly.Application.Common.Calls;
+using Assembly.Infrastructure.Agents;
 using Assembly.Infrastructure.Helper;
 using Assembly.Infrastructure.Socket;
+using Assembly.Tests.Core.Acp;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
@@ -39,7 +42,7 @@ public sealed class HelperFeatureTests
                 new("codex", "Codex", "/bin/true", [], null, Cli: "codex", VendorFamily: "codex")
             ];
             var feature = new HelperFeature(db, () => configured, secrets, http, time, default,
-                (_, _, ct) =>
+                (_, _, _, ct) =>
                 {
                     ct.ThrowIfCancellationRequested();
                     return Task.FromResult(new UtilityResult(UtilityStatus.Succeeded, "Short Title", null));
@@ -135,7 +138,7 @@ public sealed class HelperFeatureTests
             var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             IReadOnlyList<AgentDescriptor> configured = [new("claude", "Claude", "/bin/true", [], null, Cli: "claude", VendorFamily: "claude")];
             var feature = new HelperFeature(db, () => configured, secrets, http, time, default,
-                async (_, _, ct) =>
+                async (_, _, _, ct) =>
                 {
                     entered.TrySetResult();
                     await Task.Delay(Timeout.Infinite, ct);
@@ -176,7 +179,7 @@ public sealed class HelperFeatureTests
                 new("claude", "Claude Code", "/bin/true", [], null, Cli: "claude", VendorFamily: "claude")
             ];
             var feature = new HelperFeature(db, () => configured, secrets, http, time, default,
-                (_, _, _) =>
+                (_, _, _, _) =>
                 {
                     cliCalls++;
                     return Task.FromResult(new UtilityResult(UtilityStatus.Succeeded, "CLI Title", null));
@@ -231,6 +234,136 @@ public sealed class HelperFeatureTests
         Assert.False(HelperSecretStore.ShouldUseOsKeyring("/home/owner/assembly-dotnet/mac", userHome, temp, k => k == "ASSEMBLY_DEV_CHECKOUT" ? "/repo" : null, supportedOs: true));
         Assert.False(HelperSecretStore.ShouldUseOsKeyring("/home/owner/assembly-dotnet/mac", userHome, temp, k => k == "ASSEMBLY_LANE" ? "7" : null, supportedOs: true));
         Assert.False(HelperSecretStore.ShouldUseOsKeyring("/home/owner/assembly-dotnet/mac", userHome, temp, k => k == "ASSEMBLY_DISABLE_OS_KEYRING" ? "1" : null, supportedOs: true));
+    }
+
+    [Fact]
+    public async Task Cli_route_applies_configured_model_via_set_config_option_before_prompting()
+    {
+        var home = Directory.CreateTempSubdirectory("assembly-helper-cli-model-").FullName;
+        try
+        {
+            using var dbFile = new TempDatabase();
+            using var db = TestDatabase.Open(dbFile.Path);
+            var time = TimeProvider.System;
+            using var secrets = new HelperSecretStore(Path.Combine(home, "secrets", "helper-keys.json"), time, useOsKeyring: false);
+            using var http = new HttpClient(new FakeApiHandler());
+            IReadOnlyList<AgentDescriptor> configured = [new("claude", "Claude Code", "adapter-cmd", ["--acp"], null, Cli: "claude", VendorFamily: "claude")];
+            var wire = new FakeAgent();
+            FakeLink? owned = null;
+            var runner = new HelperCliRunner(configured, time, TextWriter.Null, (_, permissions) => owned = new(wire, permissions));
+            var feature = new HelperFeature(db, () => configured, secrets, http, time, default, runner.RunAsync);
+
+            var writeCli = await feature.WriteSettingsAsync(new("claude", "haiku", "cli"), new(default, "t", Peer: new OwnerPeer()));
+            var savedView = db.Writer.Write("test.write-cli-model", writeCli);
+            Assert.Equal("haiku", savedView.Model);
+
+            var completing = feature.CompleteAsync("Name this chat", default);
+            await wire.ReplyAsync(await wire.ReadAsync(), """{"protocolVersion":2,"capabilities":{},"authMethods":[]}""");
+            var create = await wire.ReadAsync();
+            Assert.Equal("session/new", create.GetProperty("method").GetString());
+            await wire.ReplyAsync(create,
+                """{"sessionId":"utility","configOptions":[{"configId":"model","name":"Model","category":"model","type":"select","currentValue":"sonnet","options":[{"value":"sonnet","name":"Sonnet"},{"value":"haiku","name":"Haiku"}]}]}""");
+
+            var setConfig = await wire.ReadAsync();
+            Assert.Equal("session/set_config_option", setConfig.GetProperty("method").GetString());
+            Assert.Equal("utility", setConfig.GetProperty("params").GetProperty("sessionId").GetString());
+            Assert.Equal("model", setConfig.GetProperty("params").GetProperty("configId").GetString());
+            Assert.Equal("haiku", setConfig.GetProperty("params").GetProperty("value").GetString());
+            await wire.ReplyAsync(setConfig, """{"configOptions":[]}""");
+
+            var prompt = await wire.ReadAsync();
+            Assert.Equal("session/prompt", prompt.GetProperty("method").GetString());
+            await wire.ReplyAsync(prompt, """{"messageId":"input"}""");
+            await wire.SendAsync("""{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"utility","update":{"sessionUpdate":"user_message_chunk","messageId":"input","content":{"type":"text","text":"Name this chat"}}}}""");
+            await wire.SendAsync("""{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"utility","update":{"sessionUpdate":"state_update","state":"running"}}}""");
+            await wire.SendAsync("""{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"utility","update":{"sessionUpdate":"agent_message","messageId":"answer","content":[{"type":"text","text":"Applied Haiku"}]}}}""");
+            await wire.SendAsync("""{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"utility","update":{"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn"}}}""");
+            var close = await wire.ReadAsync();
+            Assert.Equal("session/close", close.GetProperty("method").GetString());
+            await wire.ReplyAsync(close, "{}");
+
+            var result = await completing;
+            Assert.Equal(new UtilityResult(UtilityStatus.Succeeded, "Applied Haiku", null), result);
+            Assert.True(owned!.Disposed);
+        }
+        finally
+        {
+            Directory.Delete(home, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task DeleteAsync_throws_when_os_keyring_delete_fails_or_times_out_and_succeeds_when_tool_missing()
+    {
+        var home = Directory.CreateTempSubdirectory("assembly-helper-delete-").FullName;
+        var secretsPath = Path.Combine(home, "secrets", "helper-keys.json");
+        try
+        {
+            var time = new FakeTimeProvider();
+            using (var seed = new HelperSecretStore(secretsPath, time, useOsKeyring: false))
+                await seed.PutAsync(HelperFeature.SecretService, "anthropic", Encoding.UTF8.GetBytes("sk-fallback-1"), default);
+            Assert.True(File.Exists(secretsPath));
+
+            // 1. OS keyring timeout clears fallback copy and throws secret_delete_failed.
+            using (var timedOut = new HelperSecretStore(secretsPath, time, useOsKeyring: true,
+                (_, _, _, _) => Task.FromResult(new HelperSecretStore.ToolResult(HelperSecretStore.ToolRunKind.TimedOut, -1, [], [])),
+                isMacOs: true, isLinux: false))
+            {
+                var error = await Assert.ThrowsAsync<CallFailed>(() =>
+                    timedOut.DeleteAsync(HelperFeature.SecretService, "anthropic", default));
+                Assert.Equal("secret_delete_failed", error.Reason);
+                Assert.False(File.Exists(secretsPath));
+            }
+
+            // 2. Non-zero OS keyring error (e.g. locked keyring with stderr) throws secret_delete_failed.
+            using (var errored = new HelperSecretStore(secretsPath, time, useOsKeyring: true,
+                (_, _, _, _) => Task.FromResult(new HelperSecretStore.ToolResult(HelperSecretStore.ToolRunKind.Completed, 1, [], Encoding.UTF8.GetBytes("keyring locked"))),
+                isMacOs: false, isLinux: true))
+            {
+                var error = await Assert.ThrowsAsync<CallFailed>(() =>
+                    errored.DeleteAsync(HelperFeature.SecretService, "anthropic", default));
+                Assert.Equal("secret_delete_failed", error.Reason);
+            }
+
+            // 3. Missing OS keyring binary falls back cleanly and deletes the fallback file without error.
+            using (var seed = new HelperSecretStore(secretsPath, time, useOsKeyring: false))
+                await seed.PutAsync(HelperFeature.SecretService, "anthropic", Encoding.UTF8.GetBytes("sk-fallback-2"), default);
+            using (var missing = new HelperSecretStore(secretsPath, time, useOsKeyring: true,
+                (_, _, _, _) => Task.FromResult(new HelperSecretStore.ToolResult(HelperSecretStore.ToolRunKind.Missing, -1, [], [])),
+                isMacOs: false, isLinux: true))
+            {
+                await missing.DeleteAsync(HelperFeature.SecretService, "anthropic", default);
+                Assert.False(File.Exists(secretsPath));
+            }
+
+            // 4. Already-absent keyring entry (macOS 44 / Linux exit 1 empty stderr) succeeds cleanly.
+            using (var alreadyAbsent = new HelperSecretStore(secretsPath, time, useOsKeyring: true,
+                (_, _, _, _) => Task.FromResult(new HelperSecretStore.ToolResult(HelperSecretStore.ToolRunKind.Completed, 44, [], [])),
+                isMacOs: true, isLinux: false))
+            {
+                await alreadyAbsent.DeleteAsync(HelperFeature.SecretService, "anthropic", default);
+            }
+        }
+        finally
+        {
+            Directory.Delete(home, recursive: true);
+        }
+    }
+
+    private sealed class FakeLink : IAgentLink
+    {
+        private readonly TaskCompletionSource _exit = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public AcpClient Client { get; }
+        public Task Exited => _exit.Task;
+        public bool Disposed { get; private set; }
+        public FakeLink(FakeAgent wire, IPermissionPolicy permissions) =>
+            Client = new(wire.ClientReads, wire.ClientWrites, permissions, TranscriptLog.Discard());
+        public async ValueTask DisposeAsync()
+        {
+            await Client.DisposeAsync();
+            Disposed = true;
+            _exit.TrySetResult();
+        }
     }
 
     private static async Task<ClientWebSocket> Open(Uri address, string token)

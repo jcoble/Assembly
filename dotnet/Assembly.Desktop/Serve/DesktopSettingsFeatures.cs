@@ -1,4 +1,3 @@
-using System.Text.Json;
 using Assembly.Application.Common.Agents;
 using Assembly.Application.Common.Calls;
 using Assembly.Application.Common.Database;
@@ -38,11 +37,8 @@ internal sealed class DesktopSettingsFeatures : IDisposable
             http,
             TimeProvider.System,
             hostStop,
-            (agentId, prompt, ct) =>
-            {
-                var prefJson = JsonSerializer.Serialize(agentId, HelperJson.Default.String);
-                return new AcpUtilityModel(readAgents(), () => prefJson, TimeProvider.System, log).CompleteAsync(prompt, ct);
-            });
+            (agentId, model, prompt, ct) =>
+                new HelperCliRunner(readAgents(), TimeProvider.System, log).RunAsync(agentId, model, prompt, ct));
         UtilityModel = helper;
         var sourceIntelligence = new SourceIntelligenceFeature(db);
         All = [_fonts, helper, sourceIntelligence];
