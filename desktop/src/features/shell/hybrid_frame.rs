@@ -144,10 +144,7 @@ impl HybridFrame {
                         SharedWebView::focus_webview(cx);
                     }
                     HybridIpcMessage::OpenExternalUrl { url } => {
-                        // Only allow plain http/https URLs from the web layer before invoking GPUI's OpenUrl action.
-                        if is_allowed_external_url(&url) {
-                            cx.dispatch_action(&OpenUrl { url });
-                        }
+                        dispatch_open_external_url(url, window, cx);
                     }
                 });
                 if updated.is_err() {
@@ -287,6 +284,15 @@ fn push_selected_session(selected: &SelectedSession, cx: &App) {
     );
 }
 
+/// Dispatches an `OpenUrl` action for validated `http://`/`https://` URLs received over hybrid IPC.
+/// Uses `window.dispatch_action` rather than `cx.dispatch_action`: inside `this.update_in`, GPUI temporarily
+/// removes the active window from `cx`, so `cx.dispatch_action` would fail to re-borrow it and silently drop `OpenUrl`.
+fn dispatch_open_external_url(url: String, window: &mut Window, cx: &mut App) {
+    if is_allowed_external_url(&url) {
+        window.dispatch_action(Box::new(OpenUrl { url }), cx);
+    }
+}
+
 impl Render for HybridFrame {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = Look::of(cx);
@@ -324,3 +330,7 @@ impl Render for HybridFrame {
             })
     }
 }
+
+#[cfg(test)]
+#[path = "hybrid_frame_tests.rs"]
+mod tests;

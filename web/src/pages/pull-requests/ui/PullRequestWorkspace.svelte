@@ -22,6 +22,7 @@
     type WorkbenchTarget
   } from '@/shared/routing';
   import type { PullRequestOwnerProject } from '../model/pullRequestActions';
+  import { reconcilePullRequestWorkspaceAuth } from '../model/pullRequestAuthState';
   import {
     ACTIVE_REMOTE_TARGET_FILTER,
     dotnetPullRequestQuery,
@@ -195,6 +196,8 @@
       if (isGitHubNotSignedInError(reason)) {
         needsGitHubSignIn = true;
         error = null;
+        pullRequestSelection.selected = null;
+        pullRequestSelection.link = null;
       } else {
         error = reason instanceof Error ? reason.message : String(reason);
       }
@@ -226,16 +229,27 @@
     const isConnected = githubAuthStore.connected;
     const authState = githubAuthStore.settings?.state ?? null;
     untrack(() => {
-      if (isConnected && needsGitHubSignIn) {
-        needsGitHubSignIn = false;
-        void load(true);
-      } else if (!isConnected && loaded && (authState === 'unconfigured' || authState === 'unauthorized')) {
-        needsGitHubSignIn = true;
-        items = [];
-        cursor = null;
-        totalCount = 0;
-        error = null;
-      }
+      const { next, reload } = reconcilePullRequestWorkspaceAuth(
+        {
+          items,
+          cursor,
+          totalCount,
+          error,
+          needsGitHubSignIn,
+          loaded,
+          selected: pullRequestSelection.selected,
+          link: pullRequestSelection.link
+        },
+        { connected: isConnected, state: authState }
+      );
+      items = next.items;
+      cursor = next.cursor;
+      totalCount = next.totalCount;
+      error = next.error;
+      needsGitHubSignIn = next.needsGitHubSignIn;
+      pullRequestSelection.selected = next.selected;
+      pullRequestSelection.link = next.link;
+      if (reload) void load(true);
     });
   });
 
