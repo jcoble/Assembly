@@ -51,6 +51,7 @@ using Assembly.Infrastructure.Chat.Worktrees;
 using Assembly.Application.Common.GitHub;
 using Assembly.Application.Features.Chat.SourceControl.PullRequests;
 using Assembly.Infrastructure.Updates;
+using Assembly.Infrastructure.Phone;
 using Assembly.Remote.Cli;
 
 namespace Assembly.Remote.Serve;
@@ -117,6 +118,7 @@ public static class ServeRun
         MachinesFeature? machinesFeature = null;
         MachineCalls? ownerMachineCalls = null;
         SessionBranches? branches = null;
+        PhoneHost? phone = null;
         WebApplication? app = null;
         var stopGate = new object();
         Task? stopped = null;
@@ -203,7 +205,8 @@ public static class ServeRun
             helperCards.Start(registry.Helpers.Row);
             var gate = new McpGate(engine, sessionLimits, TimeProvider.System);
             answers = new NeedAnswers(gate, engine, registry, TimeProvider.System);
-            var machines = new MachineSet(new LocalMachine(hub, sessionStore, registry, attachments));
+            var localMachine = new LocalMachine(hub, sessionStore, registry, attachments);
+            var machines = new MachineSet(localMachine);
             board = new BoardTools(sessionStore, registry, boardTransitions, boardQueries, hostStop.Token);
             var workflowCalls = new Assembly.Infrastructure.Workflows.WorkflowCalls(boardQueries, board.AnswerAsync);
             machinesFeature = new MachinesFeature(machines, new MachineStatus(topics, []), () => { }, TimeProvider.System);
@@ -254,9 +257,13 @@ public static class ServeRun
                     Console.Error.WriteLine($"CLI locator publication unavailable: {error.Reason ?? error.Message}");
                 }
             }
+            var workflowRecovery = new WorkflowCommandRecovery(db, Path.Combine(options.Home, "workflow-proof"));
+            phone = await PhoneHost.StartAsync(PhoneConfig.Load(), db, engine, door, answers, hub, store, sessionStore, summaries,
+                attachments, localMachine, terminals, git, checkoutWrites, prReader, topics, TimeProvider.System, Console.Out,
+                branches, workflowRecovery, ct: cancellationToken);
             app = ApiServer.Build(new ApiServices(hub, sessionStore, machines, attachments, token, mcp, db.Writer, topics,
-                [new Assembly.Infrastructure.Engine.Messages.MessagesCalls(engine, db), new EngineCalls(engine, TimeProvider.System, answers, door, new WorkflowCommandRecovery(db, Path.Combine(options.Home, "workflow-proof"))), new Assembly.Infrastructure.Engine.Workflows.WorkflowCalls(engine, resolveProject: project => Assembly.Infrastructure.Engine.Workflows.WorkflowCalls.DefinitionRoot(new ProjectRoots(projectStore), project), projects: projectStore), new SessionTitleCalls(engine, sessionStore), new Assembly.Infrastructure.Engine.Sessions.SessionOpenCalls(db, engine, sessionStore, machines), ownerMachineCalls,
-                    new ProvidersFeature(challenges, localEngineMachine: engine.Machine), new ProviderRuntimeCalls(engine.Machine, agents), new InstalledCalls(launcher, TimeProvider.System), new RemoteCliLocatorCalls(() => cliLocator!), new TerminalFeature(terminals), new ProcessesFeature(db, engine, sessionStore, projectStore, terminals, TimeProvider.System, trustedRemoteHost: true), workflowCalls,
+                [new Assembly.Infrastructure.Engine.Messages.MessagesCalls(engine, db), new EngineCalls(engine, TimeProvider.System, answers, door, workflowRecovery), new Assembly.Infrastructure.Engine.Workflows.WorkflowCalls(engine, resolveProject: project => Assembly.Infrastructure.Engine.Workflows.WorkflowCalls.DefinitionRoot(new ProjectRoots(projectStore), project), projects: projectStore), new SessionTitleCalls(engine, sessionStore), new Assembly.Infrastructure.Engine.Sessions.SessionOpenCalls(db, engine, sessionStore, machines), ownerMachineCalls,
+                    phone.AdminCalls, new ProvidersFeature(challenges, localEngineMachine: engine.Machine), new ProviderRuntimeCalls(engine.Machine, agents), new InstalledCalls(launcher, TimeProvider.System), new RemoteCliLocatorCalls(() => cliLocator!), new TerminalFeature(terminals), new ProcessesFeature(db, engine, sessionStore, projectStore, terminals, TimeProvider.System, trustedRemoteHost: true), workflowCalls,
                     new RowsFeature(hub, store, sessionStore, machines, new DiskPathProbe(), owningHome, sessionSources), new SessionsFeature(sessionStore, machines, sessionSources, projectRoots, engine.Machine, owningHome, remoteFolders: localFolders, mutations: railMutations),
                     new SendFeature(sessionStore, machines, hub, door), new Assembly.Application.Features.Chat.Sessions.Drafts.DraftsFeature(door), new ConfigFeature(sessionStore, machines, door), machinesFeature,
                     new AttachmentsFeature(sessionStore, machines, Path.Combine(options.Home, "staging", "attachments"), sessionSources),
@@ -282,6 +289,7 @@ public static class ServeRun
         finally
         {
             var stopping = BeginStop();
+            if (phone is not null) await phone.DisposeAsync();
             if (app is not null)
             {
                 await app.StopAsync(CancellationToken.None);

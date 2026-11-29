@@ -32,6 +32,8 @@
     presentMachineStatus,
     type RemoteMachineDraft
   } from '../model/remoteMachineEdits';
+  import type { PhoneTarget } from '../model/phonePairing';
+  import PairPhonePanel from './PairPhonePanel.svelte';
 
   interface Props {
     /** Optional per-machine provider adapter update control composed from the app layer. */
@@ -56,6 +58,7 @@
   let busyKey = $state<string | null>(null);
   let statusNotice = $state<{ about: string | null; text: string } | null>(null);
   let errorNotice = $state<{ about: string | null; text: string } | null>(null);
+  let pairingTarget = $state<PhoneTarget | null>(null);
 
   const remoteMachines = $derived(
     machineDirectoryStore.list.filter(
@@ -233,6 +236,28 @@
 </script>
 
 <div class="flex flex-col divide-y divide-border/70" data-testid="remote-connections-panel">
+  <!-- This machine (local phone pairing) -->
+  <div class="flex flex-wrap items-center justify-between gap-2 p-4" data-testid="local-machine-phone">
+    <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+      <div class="flex items-center gap-2">
+        <h4 class="text-[13px] font-semibold">This machine</h4>
+        <Chip tone="good">Local</Chip>
+      </div>
+      <p class="text-muted-foreground text-[12px]">
+        Pair a phone with the Assembly backend running on this machine when its phone listener is enabled.
+      </p>
+    </div>
+    <Button
+      variant="secondary"
+      size="xs"
+      disabled={isBusy}
+      data-testid="pair-phone-local"
+      onclick={() => (pairingTarget = { name: 'This machine' })}
+    >
+      Pair phone
+    </Button>
+  </div>
+
   <!-- Saved remote machines -->
   <div class="flex flex-col gap-3 p-4">
     <div class="flex flex-col gap-0.5">
@@ -274,6 +299,15 @@
 
               <div class="flex flex-wrap items-center justify-end gap-1.5">
                 {#if connected}
+                  <Button
+                    variant="secondary"
+                    size="xs"
+                    disabled={isBusy}
+                    data-testid={`pair-phone-${machine.name}`}
+                    onclick={() => (pairingTarget = { name: machine.name, machine: machine.name })}
+                  >
+                    Pair phone
+                  </Button>
                   <Button
                     variant="secondary"
                     size="xs"
@@ -526,3 +560,5 @@
     </div>
   </form>
 </div>
+
+<PairPhonePanel target={pairingTarget} onClose={() => (pairingTarget = null)} />
