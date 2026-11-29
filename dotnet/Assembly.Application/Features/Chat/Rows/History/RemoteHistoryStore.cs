@@ -107,9 +107,16 @@ public sealed class RemoteHistoryStore(IAppDatabase db)
         long rowCount,
         long totalBytes,
         long coveredBytes,
-        long nowMs) =>
-        _writer.Write("remote_history.chunk", scope =>
+        long nowMs,
+        CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        return _writer.Write("remote_history.chunk", scope =>
         {
+            ct.ThrowIfCancellationRequested();
+            if (!IsRouteMachineAllowed(scope, routeMachine))
+                throw new OperationCanceledException(ct);
+
             long? chunkLow = null;
             long? chunkHigh = null;
             foreach (var row in payload.Rows)
@@ -137,11 +144,16 @@ public sealed class RemoteHistoryStore(IAppDatabase db)
             return new RemoteHistoryCoverage(machine, routeMachine, sessionId, nextLow, nextHigh, nextRemoteHigh,
                 nextRowCount, nextTotal, nextCovered, startComplete, downloadComplete);
         });
+    }
 
     /// <summary>Saves a single live-pushed remote row into the owner-scoped cache before/as the UI receives it.</summary>
-    public void SaveLiveRow(string machine, string routeMachine, StoredRow row, long nowMs) =>
+    public void SaveLiveRow(string machine, string routeMachine, StoredRow row, long nowMs, CancellationToken ct = default)
+    {
+        if (ct.IsCancellationRequested) return;
         _writer.Write("remote_history.live", scope =>
         {
+            if (ct.IsCancellationRequested || !IsRouteMachineAllowed(scope, routeMachine))
+                return 0;
             var prepared = EnsureMarkdownBlocks(row.Kind, row.Payload);
             UpsertRow(scope, machine, row.SessionId, row.Seq, row.RunId, row.ItemId, row.Kind, prepared, row.CreatedAt);
             if (row.Kind == RowKind.Tool && !string.IsNullOrEmpty(row.ItemId))
@@ -162,6 +174,7 @@ public sealed class RemoteHistoryStore(IAppDatabase db)
                 nextCount, nextTotal, nextCovered, existing?.StartComplete ?? false, existing?.DownloadComplete ?? false, nowMs);
             return 0;
         });
+    }
 
     /// <summary>Marks a remote session's history download complete after its one-time gap check succeeds.</summary>
     public RemoteHistoryCoverage MarkComplete(
@@ -172,9 +185,15 @@ public sealed class RemoteHistoryStore(IAppDatabase db)
         long? highSeq,
         long rowCount,
         long totalBytes,
-        long nowMs) =>
-        _writer.Write("remote_history.complete", scope =>
+        long nowMs,
+        CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        return _writer.Write("remote_history.complete", scope =>
         {
+            ct.ThrowIfCancellationRequested();
+            if (!IsRouteMachineAllowed(scope, routeMachine))
+                throw new OperationCanceledException(ct);
             var existing = ReadCoverage(scope, machine, sessionId);
             var nextLow = MinNullable(existing?.LowSeq, lowSeq);
             var nextHigh = MaxNullable(existing?.HighSeq, highSeq);
@@ -186,16 +205,34 @@ public sealed class RemoteHistoryStore(IAppDatabase db)
             return new RemoteHistoryCoverage(machine, routeMachine, sessionId, nextLow, nextHigh, nextRemoteHigh,
                 nextCount, nextTotal, nextTotal, StartComplete: true, DownloadComplete: true);
         });
+    }
 
     /// <summary>Caches an individual tool detail fetched on demand from a remote machine.</summary>
-    public void SaveToolDetail(string machine, string sessionId, string itemId, StoredToolCall detail) =>
+    public void SaveToolDetail(string machine, string sessionId, string itemId, StoredToolCall detail, string? routeMachine = null, CancellationToken ct = default)
+    {
+        if (ct.IsCancellationRequested) return;
         _writer.Write("remote_history.tool", scope =>
         {
+            if (ct.IsCancellationRequested || !IsRouteMachineAllowed(scope, routeMachine))
+                return 0;
             UpsertToolDetail(scope, machine, sessionId, new HistoryChunkToolDetail(
                 itemId, detail.Summary, detail.Input, detail.Output, detail.Diff, detail.Path,
                 detail.OutputBytes, detail.DiffBytes, detail.OutputTruncated, detail.Terminals));
             return 0;
         });
+    }
+
+    /// <summary>
+    /// Fences history cache writes against concurrent <see cref="Sessions.MachineStore.Remove"/> on the
+    /// same atomic SQLite writer so an in-flight download can never repopulate a removed machine's cache.
+    /// </summary>
+    private static bool IsRouteMachineAllowed(IWriteScope scope, string? routeMachine)
+    {
+        if (string.IsNullOrWhiteSpace(routeMachine)) return true;
+        if (scope.QueryFirst("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='saved_machines';", row => row.Long(0)) == 0)
+            return true;
+        return scope.QueryFirst("SELECT COUNT(*) FROM saved_machines WHERE name = $name;", row => row.Long(0), new SqlArg("$name", routeMachine)) > 0;
+    }
 
     public StoredToolCall? ReadToolCall(string machine, string sessionId, string itemId, CancellationToken ct = default) =>
         _db.QueryFirst("""

@@ -252,9 +252,10 @@ internal sealed class RemoteHistorySync(
                     var reply = replyJson.Deserialize(RowJsonContext.Rows.HistoryChunkReply)
                         ?? throw new IOException("Invalid history_after reply.");
                     var payload = HistoryGzip.Decompress(reply.GzipBase64);
+                    ct.ThrowIfCancellationRequested();
                     coveredBytes = Math.Min(totalBytes, coveredBytes + reply.ChunkBytes);
                     local = _store.SaveChunk(live.Machine, job.RouteMachine, job.SessionId, payload,
-                        facts.HighSeq.Value, facts.RowCount, totalBytes, coveredBytes, NowMs);
+                        facts.HighSeq.Value, facts.RowCount, totalBytes, coveredBytes, NowMs, ct);
                     UpdateJob(job, job.Current with
                     {
                         TotalBytes = totalBytes,
@@ -281,11 +282,12 @@ internal sealed class RemoteHistorySync(
                     var reply = replyJson.Deserialize(RowJsonContext.Rows.HistoryChunkReply)
                         ?? throw new IOException("Invalid history_chunk reply.");
                     var payload = HistoryGzip.Decompress(reply.GzipBase64);
+                    ct.ThrowIfCancellationRequested();
                     if (payload.Rows.Count > 0)
                     {
                         coveredBytes = Math.Min(totalBytes, coveredBytes + reply.ChunkBytes);
                         local = _store.SaveChunk(live.Machine, job.RouteMachine, job.SessionId, payload,
-                            facts.HighSeq.Value, facts.RowCount, totalBytes, coveredBytes, NowMs);
+                            facts.HighSeq.Value, facts.RowCount, totalBytes, coveredBytes, NowMs, ct);
                         UpdateJob(job, job.Current with
                         {
                             TotalBytes = totalBytes,
@@ -316,9 +318,10 @@ internal sealed class RemoteHistorySync(
                         var reply = replyJson.Deserialize(RowJsonContext.Rows.HistoryChunkReply);
                         if (reply is null || reply.HighSeq is null || reply.HighSeq.Value <= repairCursor) break;
                         var payload = HistoryGzip.Decompress(reply.GzipBase64);
+                        ct.ThrowIfCancellationRequested();
                         if (payload.Rows.Count > 0)
                             _store.SaveChunk(live.Machine, job.RouteMachine, job.SessionId, payload,
-                                highSeq, facts.RowCount, totalBytes, totalBytes, NowMs);
+                                highSeq, facts.RowCount, totalBytes, totalBytes, NowMs, ct);
                         repairCursor = reply.HighSeq.Value;
                         if (!reply.HasMore) break;
                     }
@@ -326,7 +329,7 @@ internal sealed class RemoteHistorySync(
             }
 
             _store.MarkComplete(live.Machine, job.RouteMachine, job.SessionId,
-                facts.LowSeq, facts.HighSeq, facts.RowCount, totalBytes, NowMs);
+                facts.LowSeq, facts.HighSeq, facts.RowCount, totalBytes, NowMs, ct);
             UpdateJob(job, job.Current with
             {
                 TotalBytes = totalBytes,
@@ -371,10 +374,10 @@ internal sealed class RemoteHistorySync(
             count += rows.Length;
             bytes += chunkBytes;
             _store.SaveChunk(live.Machine, job.RouteMachine, job.SessionId, new HistoryChunkPayload(chunkRows, []),
-                high.Value, count, bytes, bytes, NowMs);
+                high.Value, count, bytes, bytes, NowMs, ct);
             cursor = high.Value;
         }
-        _store.MarkComplete(live.Machine, job.RouteMachine, job.SessionId, low, high, count, bytes, NowMs);
+        _store.MarkComplete(live.Machine, job.RouteMachine, job.SessionId, low, high, count, bytes, NowMs, ct);
         UpdateJob(job, job.Current with { TotalBytes = bytes, CoveredBytes = bytes, Phase = "complete", Ready = true, Error = null }, low, active: false);
     }
 

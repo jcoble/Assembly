@@ -182,7 +182,7 @@ internal sealed class RowsFeature : IFeature
                     if (tool is null) throw;
                 }
                 if (tool is not null && _remoteHistory is not null && expected is { RouteMachine.Length: > 0 })
-                    _remoteHistory.SaveToolDetail(expected.Machine, args.Session, args.Item, tool);
+                    _remoteHistory.SaveToolDetail(expected.Machine, args.Session, args.Item, tool, expected.RouteMachine, call.Cancellation);
             }
             tool ??= cached;
             if (tool is null)

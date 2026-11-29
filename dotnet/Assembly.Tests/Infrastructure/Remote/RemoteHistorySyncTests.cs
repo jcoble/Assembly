@@ -122,6 +122,18 @@ public sealed class RemoteHistorySyncTests
         Assert.Null(cache.GetCoverage("remote-engine-id", "s-remote"));
         Assert.False(cache.HasRows("remote-engine-id", "s-remote"));
         Assert.Null(cache.ReadToolCall("remote-engine-id", "s-remote", "t1"));
+
+        // Kind 2 regression (Codex P2): a concurrent/late download commit after MachineStore.Remove
+        // must be fenced inside the atomic SQLite write transaction so it never repopulates the cache.
+        Assert.Throws<OperationCanceledException>(() =>
+            cache.SaveChunk("remote-engine-id", "workbox-test", "s-remote", payload, 2, 2, 1000, 1000, 2002));
+        Assert.Throws<OperationCanceledException>(() =>
+            cache.MarkComplete("remote-engine-id", "workbox-test", "s-remote", 1, 2, 2, 1000, 2003));
+        cache.SaveLiveRow("remote-engine-id", "workbox-test", new StoredRow("s-remote", 3, "r1", "m2", RowKind.Message, rawMessage, 1002), 2004);
+        cache.SaveToolDetail("remote-engine-id", "s-remote", "t1", new StoredToolCall("ls", "ls", "out", null, null, 3, 0), "workbox-test");
+        Assert.Null(cache.GetCoverage("remote-engine-id", "s-remote"));
+        Assert.False(cache.HasRows("remote-engine-id", "s-remote"));
+        Assert.Null(cache.ReadToolCall("remote-engine-id", "s-remote", "t1"));
         _ = rowStore;
     }
 
@@ -194,6 +206,24 @@ public sealed class RemoteHistorySyncTests
         Assert.Equal(expectedFacts.RowCount, cache.RowCountInRange(live.Machine, "s-hist", expectedFacts.LowSeq!.Value, expectedFacts.HighSeq!.Value));
         Assert.Equal("out 0", cache.ReadToolCall(live.Machine, "s-hist", "tool-0")?.Output);
         Assert.Equal("out 5", cache.ReadToolCall(live.Machine, "s-hist", "tool-5")?.Output);
+
+        // Kind 2 regression (Codex P1): if the remote session gains newer rows after the cache was
+        // complete, reopening with a higher jump cut (before > cached HighSeq + 1) must fetch the live
+        // owner page instead of returning stale cached rows.
+        remoteRows.Commit("s-hist", converter.Apply(new TurnStarted(2000, "r-new", "Prompt after close")));
+        remoteRows.Commit("s-hist", converter.Apply(new TextChunk(2001, "msg-new", "Fresh reply after close")));
+        remoteRows.Commit("s-hist", converter.Apply(new TurnEnded(2002, "end_turn", null)));
+        var newerFacts = remoteRows.ReadHistoryFacts("s-hist");
+        Assert.True(newerFacts.HighSeq!.Value > expectedFacts.HighSeq!.Value);
+        var liveSources = new SessionRowSources(hosts.Mac.Fixture.Db, hosts.Mac.Sessions,
+            new MachineSet(new FakeMachine(null, hosts.Mac.Sessions)), hosts.Connections, sync);
+        using (var liveBinding = SessionRowSources.CapturedRemote("s-hist", remoteMachine, live!, () => { },
+            source: new ExpectedSource(live.Machine, live.Generation, coverage.RouteMachine), historySync: sync, historyCache: cache))
+        {
+            var freshPage = await liveBinding.PageAsync(newerFacts.HighSeq.Value + 1, 500, RowStore.DefaultPageBytes, default);
+            Assert.Contains("Fresh reply after close", freshPage.GetRawText());
+        }
+        _ = liveSources;
 
         // Disconnect remote: cached transcript and tool details remain readable offline!
         await hosts.DisconnectMirror();

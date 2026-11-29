@@ -245,9 +245,17 @@ internal sealed class SessionRowSources(IAppDatabase db, SessionStore sessions, 
                 if (coverage is not null)
                 {
                     if (!coverage.StartComplete && coverage.LowSeq is { } low && before <= low)
+                    {
                         await _historySync.WaitForOlderAsync(_live.Machine, _session, before, stop.Token);
+                        coverage = _historyCache.GetCoverage(_live.Machine, _session, stop.Token);
+                    }
                     EnsureCurrent();
-                    if (coverage.StartComplete || _historyCache.HasRows(_live.Machine, _session, stop.Token))
+                    // Only serve the local cache if its tail already reaches the requested cut; otherwise
+                    // a reopened session that gained remote rows while closed fetches the live owner's page
+                    // while the background tail catch-up brings the cache up to date.
+                    var tailCoversCut = before <= 1
+                        || (coverage is { HighSeq: { } hi } && (before == long.MaxValue ? hi >= coverage.RemoteHighSeq : hi >= before - 1));
+                    if (coverage is not null && tailCoversCut && (coverage.StartComplete || _historyCache.HasRows(_live.Machine, _session, stop.Token)))
                     {
                         var cached = _historyCache.PageBefore(_live.Machine, _session, before, limit, maxBytes, stop.Token);
                         if (cached.Rows.Count > 0 || coverage.StartComplete)
