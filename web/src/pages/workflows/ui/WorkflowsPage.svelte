@@ -447,7 +447,7 @@
   .workflows-screen {
     position: absolute;
     inset: 0;
-    z-index: 100;
+    z-index: 20;
     display: flex;
     flex-direction: column;
     gap: var(--space-3);
