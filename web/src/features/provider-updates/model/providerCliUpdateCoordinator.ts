@@ -62,6 +62,11 @@ export interface CliCheckResultLike {
 export interface ProviderCliUpdateTransport {
   findMachine: (machineName?: string) => CliMachineLike | null;
   localEngineMachine: () => string | null;
+  resolveRemoteEngineMachine?: (
+    machineName: string,
+    options: { signal?: AbortSignal }
+  ) => Promise<string | null>;
+  refreshAgentsForCatalog?: (machineName?: string) => Promise<readonly CliAgentLike[]>;
   agentsForCatalog: (catalogKey: string) => readonly CliAgentLike[];
   resolveLabel: (providerId: string) => string;
   fetchInstalledTools: (options: { signal?: AbortSignal }) => Promise<CliInstalledSnapshot>;
@@ -117,9 +122,21 @@ export async function runProviderCliCheck(
 
     // Enrich with `updates/checkCli` when `.NET` `machines/agents` supplies a
     // 64-character hex `targetId` and a non-null `accountContext` ("" is valid for default sign-ins).
-    const machineId = machine?.engine ?? (!machineName ? transport.localEngineMachine() : null);
+    let machineId = machine?.engine ?? (!machineName ? transport.localEngineMachine() : null);
+    if (!machineId && machineName && transport.resolveRemoteEngineMachine) {
+      try {
+        machineId = await transport.resolveRemoteEngineMachine(machineName, { signal: owner });
+      } catch {
+        machineId = null;
+      }
+      if (owner.aborted) return;
+    }
     const catalogKey = machineName || 'local';
-    const agents = transport.agentsForCatalog(catalogKey);
+    let agents = transport.agentsForCatalog(catalogKey);
+    if (agents.length === 0 && transport.refreshAgentsForCatalog) {
+      agents = await transport.refreshAgentsForCatalog(machineName);
+      if (owner.aborted) return;
+    }
     if (machineId && agents.length > 0) {
       for (const agent of agents) {
         if (owner.aborted) return;

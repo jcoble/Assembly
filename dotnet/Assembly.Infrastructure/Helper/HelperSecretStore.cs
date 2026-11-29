@@ -1,0 +1,281 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Assembly.Application.Common.Agents;
+using Assembly.Application.Common.Calls;
+using Assembly.Application.Common.Security;
+using Assembly.Infrastructure.Common.Processes;
+
+namespace Assembly.Infrastructure.Helper;
+
+/// <summary>
+/// Stores optional Utility Model API keys via macOS Keychain (<c>/usr/bin/security</c>) or Linux
+/// <c>secret-tool</c>, falling back cleanly to a <c>0600</c> per-profile file when no OS keyring is available.
+/// Never logs or echoes secret values.
+/// </summary>
+internal sealed class HelperSecretStore(string fallbackFile, TimeProvider time, bool useOsKeyring = true) : ISecretStore, IDisposable
+{
+    private const int KeyringTimeoutSeconds = 5;
+    private const int OutputLimit = 16 * 1024;
+    private const int MacSecurityNotFound = 44;
+    private readonly SemaphoreSlim _fileGate = new(1, 1);
+
+    internal static bool ShouldUseOsKeyring(string home)
+    {
+        if (Environment.GetEnvironmentVariable("ASSEMBLY_DISABLE_OS_KEYRING") == "1") return false;
+        var fullHome = Path.GetFullPath(home);
+        var fullTemp = Path.GetFullPath(Path.GetTempPath());
+        if (fullHome.StartsWith(fullTemp, StringComparison.Ordinal)) return false;
+        return OperatingSystem.IsMacOS() || OperatingSystem.IsLinux();
+    }
+
+    public async Task<byte[]?> GetAsync(string service, string account, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        ValidateKey(service, account);
+        if (useOsKeyring)
+        {
+            var os = await TryGetOsAsync(service, account, ct);
+            if (os.Handled) return os.Value;
+        }
+        return await GetFallbackAsync(service, account, ct);
+    }
+
+    public async Task PutAsync(string service, string account, ReadOnlyMemory<byte> value, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        ValidateKey(service, account);
+        if (useOsKeyring && await TryPutOsAsync(service, account, value, ct))
+            return;
+        await PutFallbackAsync(service, account, value, ct);
+    }
+
+    public async Task DeleteAsync(string service, string account, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        ValidateKey(service, account);
+        if (useOsKeyring) await TryDeleteOsAsync(service, account, ct);
+        await DeleteFallbackAsync(service, account, ct);
+    }
+
+    private async Task<(bool Handled, byte[]? Value)> TryGetOsAsync(string service, string account, CancellationToken ct)
+    {
+        if (OperatingSystem.IsMacOS())
+        {
+            var res = await RunToolAsync("/usr/bin/security", ["find-generic-password", "-s", service, "-a", account, "-w"], null, ct);
+            if (res is null) return (false, null);
+            if (res.ExitCode == MacSecurityNotFound) return (true, null);
+            if (res.ExitCode != 0) return (false, null);
+            var trimmed = Encoding.UTF8.GetString(res.Stdout).Trim();
+            return (true, string.IsNullOrEmpty(trimmed) ? null : Encoding.UTF8.GetBytes(trimmed));
+        }
+        if (OperatingSystem.IsLinux())
+        {
+            var res = await RunToolAsync("secret-tool", ["lookup", "service", service, "account", account], null, ct);
+            if (res is null) return (false, null);
+            if (res.ExitCode == 0)
+            {
+                var trimmed = Encoding.UTF8.GetString(res.Stdout).Trim();
+                return (true, string.IsNullOrEmpty(trimmed) ? null : Encoding.UTF8.GetBytes(trimmed));
+            }
+            // secret-tool exits 1 with empty stderr when item is absent, non-empty stderr when daemon/keyring is unavailable.
+            if (res.ExitCode == 1 && res.Stderr.Length == 0) return (true, null);
+            return (false, null);
+        }
+        return (false, null);
+    }
+
+    private async Task<bool> TryPutOsAsync(string service, string account, ReadOnlyMemory<byte> value, CancellationToken ct)
+    {
+        if (OperatingSystem.IsMacOS())
+        {
+            var text = Encoding.UTF8.GetString(value.Span);
+            var res = await RunToolAsync("/usr/bin/security", ["add-generic-password", "-U", "-s", service, "-a", account, "-w", text], null, ct);
+            return res is { ExitCode: 0 };
+        }
+        if (OperatingSystem.IsLinux())
+        {
+            var res = await RunToolAsync("secret-tool", ["store", $"--label={service} ({account})", "service", service, "account", account], value, ct);
+            return res is { ExitCode: 0 };
+        }
+        return false;
+    }
+
+    private async Task<bool> TryDeleteOsAsync(string service, string account, CancellationToken ct)
+    {
+        if (OperatingSystem.IsMacOS())
+        {
+            var res = await RunToolAsync("/usr/bin/security", ["delete-generic-password", "-s", service, "-a", account], null, ct);
+            return res is { ExitCode: 0 or MacSecurityNotFound };
+        }
+        if (OperatingSystem.IsLinux())
+        {
+            var res = await RunToolAsync("secret-tool", ["clear", "service", service, "account", account], null, ct);
+            return res is { ExitCode: 0 };
+        }
+        return false;
+    }
+
+    private async Task<ToolResult?> RunToolAsync(string fileName, IReadOnlyList<string> args, ReadOnlyMemory<byte>? stdin, CancellationToken ct)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(KeyringTimeoutSeconds), time);
+        using var overflow = new CancellationTokenSource();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct, deadline.Token, overflow.Token);
+        var command = ProcessGroup.Leading(new AgentCommand(fileName, args, Environment.CurrentDirectory));
+        var start = new ProcessStartInfo(command.FileName)
+        {
+            UseShellExecute = false,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            WorkingDirectory = command.WorkingDirectory
+        };
+        foreach (var arg in command.Arguments) start.ArgumentList.Add(arg);
+        Process? child;
+        try { child = Process.Start(start); }
+        catch (Win32Exception) { return null; }
+        if (child is null) return null;
+        using var process = child;
+        var stdout = DrainAsync(process.StandardOutput.BaseStream, OutputLimit, overflow);
+        var stderr = DrainAsync(process.StandardError.BaseStream, OutputLimit, overflow);
+        try
+        {
+            if (stdin is { } input)
+            {
+                await process.StandardInput.BaseStream.WriteAsync(input, stop.Token);
+                await process.StandardInput.BaseStream.FlushAsync(stop.Token);
+            }
+            process.StandardInput.Close();
+            await process.WaitForExitAsync(stop.Token);
+            await Task.WhenAll(stdout, stderr).WaitAsync(stop.Token);
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        finally
+        {
+            if (!process.HasExited)
+            {
+                ProcessGroup.Kill(process.Id);
+                try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
+                catch (InvalidOperationException) { }
+                await process.WaitForExitAsync(CancellationToken.None);
+            }
+            await Task.WhenAll(stdout, stderr);
+        }
+        ct.ThrowIfCancellationRequested();
+        if (deadline.IsCancellationRequested || overflow.IsCancellationRequested) return null;
+        return new(process.ExitCode, await stdout, await stderr);
+    }
+
+    private async Task<byte[]?> GetFallbackAsync(string service, string account, CancellationToken ct)
+    {
+        await _fileGate.WaitAsync(ct);
+        try
+        {
+            var map = await ReadFallbackMapAsync(ct);
+            return map.TryGetValue(MapKey(service, account), out var secret) && !string.IsNullOrEmpty(secret)
+                ? Encoding.UTF8.GetBytes(secret)
+                : null;
+        }
+        finally { _fileGate.Release(); }
+    }
+
+    private async Task PutFallbackAsync(string service, string account, ReadOnlyMemory<byte> value, CancellationToken ct)
+    {
+        await _fileGate.WaitAsync(ct);
+        try
+        {
+            var map = await ReadFallbackMapAsync(ct);
+            map[MapKey(service, account)] = Encoding.UTF8.GetString(value.Span);
+            await WriteFallbackMapAsync(map, ct);
+        }
+        finally { _fileGate.Release(); }
+    }
+
+    private async Task DeleteFallbackAsync(string service, string account, CancellationToken ct)
+    {
+        await _fileGate.WaitAsync(ct);
+        try
+        {
+            if (!File.Exists(fallbackFile)) return;
+            var map = await ReadFallbackMapAsync(ct);
+            if (!map.Remove(MapKey(service, account))) return;
+            if (map.Count == 0) File.Delete(fallbackFile);
+            else await WriteFallbackMapAsync(map, ct);
+        }
+        finally { _fileGate.Release(); }
+    }
+
+    private async Task<Dictionary<string, string>> ReadFallbackMapAsync(CancellationToken ct)
+    {
+        if (!File.Exists(fallbackFile)) return new(StringComparer.Ordinal);
+        if (!OperatingSystem.IsWindows())
+        {
+            var mode = File.GetUnixFileMode(fallbackFile);
+            if ((mode & (UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute |
+                         UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute)) != 0)
+                throw new CallFailed("The local secret store permissions are unsafe.", "secret_store_unsafe");
+        }
+        var bytes = await File.ReadAllBytesAsync(fallbackFile, ct);
+        try
+        {
+            var parsed = JsonSerializer.Deserialize(bytes, HelperJson.Default.HelperSecretsFile);
+            return parsed?.Keys is { } keys ? new(keys, StringComparer.Ordinal) : new(StringComparer.Ordinal);
+        }
+        catch (JsonException) { throw new CallFailed("The local secret store could not be read.", "secret_store_corrupt"); }
+        finally { CryptographicOperations.ZeroMemory(bytes); }
+    }
+
+    private async Task WriteFallbackMapAsync(Dictionary<string, string> map, CancellationToken ct)
+    {
+        var folder = Path.GetDirectoryName(fallbackFile)
+            ?? throw new CallFailed("The local secret store path is invalid.", "secret_store_unavailable");
+        Directory.CreateDirectory(folder);
+        if (!OperatingSystem.IsWindows())
+            File.SetUnixFileMode(folder, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(new HelperSecretsFile(map), HelperJson.Default.HelperSecretsFile);
+        var temporary = fallbackFile + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None };
+            if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            await using (var stream = new FileStream(temporary, options))
+            {
+                await stream.WriteAsync(bytes, ct);
+                await stream.FlushAsync(ct);
+                stream.Flush(flushToDisk: true);
+            }
+            ct.ThrowIfCancellationRequested();
+            File.Move(temporary, fallbackFile, overwrite: true);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(bytes);
+            if (File.Exists(temporary)) File.Delete(temporary);
+        }
+    }
+
+    private static string MapKey(string service, string account) => $"{service}\0{account}";
+
+    private static void ValidateKey(string service, string account)
+    {
+        if (string.IsNullOrWhiteSpace(service) || string.IsNullOrWhiteSpace(account))
+            throw new CallBadArguments("A service and account are required.");
+    }
+
+    private static async Task<byte[]> DrainAsync(Stream stream, int limit, CancellationTokenSource overflow)
+    {
+        using var output = new MemoryStream();
+        var buffer = new byte[4096];
+        while (await stream.ReadAsync(buffer) is var count && count != 0)
+        {
+            if (output.Length + count > limit) { overflow.Cancel(); return []; }
+            output.Write(buffer, 0, count);
+        }
+        return output.ToArray();
+    }
+
+    public void Dispose() => _fileGate.Dispose();
+    private sealed record ToolResult(int ExitCode, byte[] Stdout, byte[] Stderr);
+}

@@ -1,0 +1,207 @@
+using System.Net;
+using System.Net.WebSockets;
+using System.Text;
+using System.Text.Json;
+using Assembly.Application.Common.Agents;
+using Assembly.Application.Common.Calls;
+using Assembly.Infrastructure.Helper;
+using Assembly.Infrastructure.Socket;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Time.Testing;
+using TopicSet = Assembly.Infrastructure.Topics.Topics;
+
+namespace Assembly.Tests.Infrastructure.Helper;
+
+public sealed class HelperFeatureTests
+{
+    [Fact]
+    public async Task Socket_round_trip_persists_0600_secret_clears_on_empty_and_never_echoes_secret()
+    {
+        const string CanarySecret = "sk-canary-never-echo-987654321";
+        var home = Directory.CreateTempSubdirectory("assembly-helper-test-").FullName;
+        var secretsPath = Path.Combine(home, "secrets", "helper-keys.json");
+        try
+        {
+            using var dbFile = new TempDatabase();
+            using var db = TestDatabase.Open(dbFile.Path);
+            var time = new FakeTimeProvider();
+            using var secrets = new HelperSecretStore(secretsPath, time, useOsKeyring: false);
+            var httpHandler = new FakeApiHandler();
+            using var http = new HttpClient(httpHandler);
+            IReadOnlyList<AgentDescriptor> configured =
+            [
+                new("claude", "Claude Code", "/bin/true", [], null, Cli: "claude", VendorFamily: "claude"),
+                new("codex", "Codex", "/bin/true", [], null, Cli: "codex", VendorFamily: "codex")
+            ];
+            var feature = new HelperFeature(db, () => configured, secrets, http, time, default,
+                (_, _, ct) =>
+                {
+                    ct.ThrowIfCancellationRequested();
+                    return Task.FromResult(new UtilityResult(UtilityStatus.Succeeded, "Short Title", null));
+                });
+
+            var calls = new SocketDispatcher(db.Writer, new TopicSet(), time, new Assembly.Tests.Infrastructure.Socket.SocketTests.FakeLog());
+            feature.Register(calls);
+            var builder = WebApplication.CreateSlimBuilder();
+            builder.Logging.ClearProviders();
+            builder.WebHost.ConfigureKestrel(k => k.Listen(IPAddress.Loopback, 0));
+            await using var app = builder.Build();
+            app.UseWebSockets();
+            var endpoint = new SocketEndpoint("helper-tok", calls, "local-machine", time);
+            app.Map("/socket", endpoint.HandleAsync);
+            app.Lifetime.ApplicationStopping.Register(endpoint.CloseAll);
+            await app.StartAsync();
+            var address = new Uri(app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single());
+
+            using var socket = await Open(address, "helper-tok");
+
+            // 1. Default readSettings picks first configured CLI agent and cli route.
+            await Send(socket, new { t = "call", id = 1, feature = "helper", method = "readSettings", args = new { } });
+            var initial = await Read(socket);
+            Assert.Equal("result", initial.GetProperty("t").GetString());
+            Assert.Equal("cli", initial.GetProperty("result").GetProperty("route").GetString());
+            Assert.Equal("claude", initial.GetProperty("result").GetProperty("vendor").GetString());
+            Assert.False(initial.GetProperty("result").GetProperty("hasKey").GetBoolean());
+
+            // 2. CLI test succeeds cleanly.
+            await Send(socket, new { t = "call", id = 2, feature = "helper", method = "test", args = new { } });
+            var cliTest = await Read(socket);
+            Assert.True(cliTest.GetProperty("result").GetProperty("ok").GetBoolean());
+
+            // 3. Switch to API route without key -> reports No key cleanly.
+            await Send(socket, new { t = "call", id = 3, feature = "helper", method = "writeSettings", args = new { vendor = "claude", model = "claude-haiku-4-5", route = "api" } });
+            var written = await Read(socket);
+            Assert.Equal("api", written.GetProperty("result").GetProperty("route").GetString());
+            Assert.False(written.GetProperty("result").GetProperty("hasKey").GetBoolean());
+
+            await Send(socket, new { t = "call", id = 4, feature = "helper", method = "test", args = new { } });
+            var noKeyTest = await Read(socket);
+            Assert.False(noKeyTest.GetProperty("result").GetProperty("ok").GetBoolean());
+            Assert.Contains("No key", noKeyTest.GetProperty("result").GetProperty("message").GetString(), StringComparison.Ordinal);
+
+            // 4. Save API key -> 0600 file created, never echoed in any frame, API test sends header and succeeds.
+            await Send(socket, new { t = "call", id = 5, feature = "helper", method = "setKey", args = new { vendor = "claude", key = CanarySecret } });
+            var saved = await Read(socket);
+            Assert.True(saved.GetProperty("result").GetProperty("hasKey").GetBoolean());
+            Assert.DoesNotContain(CanarySecret, saved.GetRawText(), StringComparison.Ordinal);
+            Assert.True(File.Exists(secretsPath));
+            if (!OperatingSystem.IsWindows())
+            {
+                var mode = File.GetUnixFileMode(secretsPath);
+                Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, mode);
+            }
+
+            await Send(socket, new { t = "call", id = 6, feature = "helper", method = "readSettings", args = new { } });
+            var reread = await Read(socket);
+            Assert.True(reread.GetProperty("result").GetProperty("hasKey").GetBoolean());
+            Assert.DoesNotContain(CanarySecret, reread.GetRawText(), StringComparison.Ordinal);
+
+            await Send(socket, new { t = "call", id = 7, feature = "helper", method = "test", args = new { } });
+            var apiTest = await Read(socket);
+            Assert.True(apiTest.GetProperty("result").GetProperty("ok").GetBoolean());
+            Assert.Equal(CanarySecret, httpHandler.LastApiKey);
+            Assert.DoesNotContain(CanarySecret, apiTest.GetRawText(), StringComparison.Ordinal);
+
+            // 5. Clear API key with whitespace -> removes secret file completely and sets hasKey=false.
+            await Send(socket, new { t = "call", id = 8, feature = "helper", method = "setKey", args = new { vendor = "claude", key = "   " } });
+            var cleared = await Read(socket);
+            Assert.False(cleared.GetProperty("result").GetProperty("hasKey").GetBoolean());
+            Assert.False(File.Exists(secretsPath));
+
+            socket.Abort();
+        }
+        finally
+        {
+            Directory.Delete(home, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Refuses_non_owner_and_cancels_in_flight_probe()
+    {
+        var home = Directory.CreateTempSubdirectory("assembly-helper-cancel-").FullName;
+        try
+        {
+            using var dbFile = new TempDatabase();
+            using var db = TestDatabase.Open(dbFile.Path);
+            var time = new FakeTimeProvider();
+            using var secrets = new HelperSecretStore(Path.Combine(home, "secrets", "helper-keys.json"), time, useOsKeyring: false);
+            using var http = new HttpClient(new FakeApiHandler());
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            IReadOnlyList<AgentDescriptor> configured = [new("claude", "Claude", "/bin/true", [], null, Cli: "claude", VendorFamily: "claude")];
+            var feature = new HelperFeature(db, () => configured, secrets, http, time, default,
+                async (_, _, ct) =>
+                {
+                    entered.TrySetResult();
+                    await Task.Delay(Timeout.Infinite, ct);
+                    return new UtilityResult(UtilityStatus.Succeeded, "done", null);
+                });
+
+            var forbidden = await Assert.ThrowsAsync<CallFailed>(() =>
+                feature.ReadSettingsAsync(new(), new(default, "t", Peer: new PhonePeer("p1"))));
+            Assert.Equal("forbidden", forbidden.Reason);
+
+            using var cancel = new CancellationTokenSource();
+            var pending = feature.TestAsync(new(), new(cancel.Token, "t", Peer: new OwnerPeer()));
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await cancel.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+        }
+        finally
+        {
+            Directory.Delete(home, recursive: true);
+        }
+    }
+
+    private static async Task<ClientWebSocket> Open(Uri address, string token)
+    {
+        var socket = new ClientWebSocket();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        await socket.ConnectAsync(new Uri($"ws://{address.Authority}/socket"), timeout.Token);
+        await Send(socket, new { t = "hello", protocol = 1, token });
+        Assert.Equal("welcome", (await Read(socket)).GetProperty("t").GetString());
+        return socket;
+    }
+
+    private static Task Send(ClientWebSocket socket, object value) =>
+        socket.SendAsync(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(value)), WebSocketMessageType.Text, true, CancellationToken.None);
+
+    private static async Task<JsonElement> Read(ClientWebSocket socket)
+    {
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        using var output = new MemoryStream();
+        var buffer = new byte[4096];
+        WebSocketReceiveResult part;
+        do
+        {
+            part = await socket.ReceiveAsync(new ArraySegment<byte>(buffer), stop.Token);
+            output.Write(buffer, 0, part.Count);
+        } while (!part.EndOfMessage);
+        using var json = JsonDocument.Parse(output.ToArray());
+        return json.RootElement.Clone();
+    }
+
+    private sealed class FakeApiHandler : HttpMessageHandler
+    {
+        public string? LastApiKey { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (request.Headers.TryGetValues("x-api-key", out var values))
+                LastApiKey = values.FirstOrDefault();
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    """{"content":[{"type":"text","text":"Quick Test"}],"usage":{"input_tokens":12,"output_tokens":4}}""",
+                    Encoding.UTF8,
+                    "application/json")
+            });
+        }
+    }
+}

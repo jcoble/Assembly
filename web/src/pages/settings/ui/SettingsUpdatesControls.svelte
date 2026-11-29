@@ -65,6 +65,16 @@
     if (desktopUpdate?.state === 'current' && desktopUpdate.current) {
       return `Desktop ${desktopUpdate.current} matches the latest published release.`;
     }
+    if (desktopUpdate?.state === 'newer' && desktopUpdate.current) {
+      return desktopUpdate.wanted
+        ? `Desktop ${desktopUpdate.current} is ahead of published release ${desktopUpdate.wanted}.`
+        : `Desktop ${desktopUpdate.current} is ahead of the published release.`;
+    }
+    if (desktopUpdate?.state === 'unknown') {
+      return desktopUpdate.current
+        ? `Desktop ${desktopUpdate.current} — release status unavailable.`
+        : 'Could not reach the release feed.';
+    }
     if (import.meta.env.DEV) {
       return 'Development build: frontend edits hot reload; check adapter updates below.';
     }
@@ -78,6 +88,9 @@
     appUpdateUiState.note = 'Checking for updates…';
     try {
       await checkLocalDesktopUpdate({ signal });
+      if (!signal.aborted) {
+        appUpdateUiState.note = null;
+      }
     } catch (error) {
       if (!signal.aborted && !isSocketAbort(error)) {
         appUpdateUiState.note = presentError(error).summary;
