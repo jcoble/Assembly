@@ -233,9 +233,19 @@ body {
   background: transparent;
   color: var(--color-text);
   font-family: var(--font-ui);
-  font-size: var(--app-font-size, 13px);
   line-height: 1.4;
   -webkit-font-smoothing: antialiased;
+}
+
+html {
+  /* 1rem stays 16px so Tailwind v4 rem spacing, 24/28/32px controls, and
+     macOS traffic-light clearance (pl-20 = 80px) render at their written sizes;
+     interface body text scales via --app-font-size on <body> below. */
+  font-size: 16px;
+}
+
+body {
+  font-size: var(--app-font-size, 13px);
 }
 
 code,
