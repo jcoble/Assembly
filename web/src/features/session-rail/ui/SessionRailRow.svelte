@@ -3,7 +3,7 @@
    * 1:1 session row matching the old SvelteKit app's rail rows + live Engine signals.
    * Uses shared `backendClockStore.nowMs` (zero per-row timers) and `ProviderIcon`.
    */
-  import { CircleAlert, CircleCheck, Crown, HelpCircle, Pin } from '@lucide/svelte';
+  import { CircleAlert, CircleCheck, Crown, HelpCircle, Pin, Plug } from '@lucide/svelte';
   import { backendClockStore, formatElapsed, formatRelativeAge } from '@/shared/lib';
   import { ProviderIcon } from '@/shared/ui/provider-icon';
   import { presenceOf, sessionDetailsLine, statusLineOf } from '../model/sessionRailListItems';
@@ -13,11 +13,21 @@
     entry: RailEntry;
     selected: boolean;
     offline: boolean;
+    connecting?: boolean;
     onSelect: (entry: RailEntry) => void;
+    onConnect?: (machine: string) => void;
     onContextMenu: (entry: RailEntry, event: MouseEvent) => void;
   }
 
-  let { entry, selected, offline, onSelect, onContextMenu }: Props = $props();
+  let {
+    entry,
+    selected,
+    offline,
+    connecting = false,
+    onSelect,
+    onConnect,
+    onContextMenu
+  }: Props = $props();
 
   const presence = $derived(presenceOf(entry));
   const title = $derived(entry.title?.trim() || entry.group || entry.sessionId);
@@ -48,14 +58,21 @@
     <span class="tree-guide" style:left={`${Math.max(6, indentPx - 8)}px`} aria-hidden="true"></span>
   {/if}
 
-  <button
-    type="button"
+  <div
+    role="button"
+    tabindex="0"
     class="session-row"
     class:selected
     class:needs-you={presence === 'needs_you'}
     class:offline
     class:done={presence === 'done'}
     onclick={() => onSelect(entry)}
+    onkeydown={(event) => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        onSelect(entry);
+      }
+    }}
   >
     <div class="lead">
       <ProviderIcon icon={entry.icon} remote={Boolean(entry.machine)} size={14} />
@@ -87,6 +104,21 @@
 
       <div class="line-2">
         <span class="details">{details}</span>
+        {#if offline && entry.machine && onConnect}
+          <button
+            type="button"
+            class="connect-icon-btn"
+            title={connecting ? `Connecting ${entry.machine}…` : `Connect ${entry.machine}`}
+            aria-label={`Connect ${entry.machine}`}
+            disabled={connecting}
+            onclick={(event) => {
+              event.stopPropagation();
+              if (entry.machine) onConnect(entry.machine);
+            }}
+          >
+            <Plug size={11} />
+          </button>
+        {/if}
       </div>
 
       {#if statusLine}
@@ -99,7 +131,7 @@
         </div>
       {/if}
     </div>
-  </button>
+  </div>
 </div>
 
 <style>
@@ -213,15 +245,45 @@
   .line-2 {
     display: flex;
     align-items: center;
+    gap: 6px;
     min-width: 0;
   }
 
   .details {
+    flex: 1;
+    min-width: 0;
     font-size: 11px;
     color: var(--color-text-3);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .connect-icon-btn {
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 18px;
+    padding: 0;
+    border-radius: 4px;
+    border: 1px solid var(--color-field-border);
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--color-text-2);
+    cursor: pointer;
+    transition: background 90ms ease, color 90ms ease, border-color 90ms ease;
+  }
+
+  .connect-icon-btn:hover:not(:disabled) {
+    background: var(--color-selected);
+    border-color: var(--color-accent);
+    color: var(--color-accent);
+  }
+
+  .connect-icon-btn:disabled {
+    opacity: 0.45;
+    cursor: default;
   }
 
   .line-3 {

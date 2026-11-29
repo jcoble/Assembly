@@ -1,15 +1,19 @@
 /**
- * Lightweight 6-rule architecture & hygiene guard for Assembly/web/ (FSD v2.1).
- * Run via: node web/scripts/guard-frontend.ts (or pnpm --dir web check).
+ * Lightweight 8-rule architecture & hygiene guard for Assembly/web/ (FSD v2.1).
+ * Run via: node web/scripts/guard-frontend.ts (or pnpm --dir web check / scripts/lint.sh).
+ *
+ * LOCKED GUARD — NO AGENT MAY EDIT THIS FILE OR ITS ALLOWLISTS WITHOUT JESSE'S EXPLICIT OK.
  *
  * Rules:
  *   1. Zero @tauri-apps/* imports in web/src/.
  *   2. Zero Chat rows/ calls or subscriptions in web/src/ (GPUIKit owns Chat).
  *   3. Zero raw new WebSocket(...) outside web/src/shared/api/socket/.
- *   4. Zero setInterval polling anywhere in web/src/.
- *   5. FSD layer direction (routes > app > pages > features > entities > shared),
- *      zero cross-feature imports, and zero $lib imports.
- *   6. Every source file <= 600 lines and TypeScript-only (no .js/.mjs/.cjs in web/src).
+ *   4. Zero timers: zero setInterval anywhere in web/src/, and zero setTimeout outside TIMER_ALLOWLIST.
+ *   5. Zero requestAnimationFrame outside RAF_ALLOWLIST.
+ *   6. Zero raw Promises (new Promise, .then, .catch, .finally) outside shared/api/socket/socketChannel.ts.
+ *   7. FSD layer direction (routes > app > pages > features > entities > shared),
+ *      zero cross-slice same-layer imports, and zero $lib imports.
+ *   8. Every source file <= 600 lines and TypeScript-only (no .js/.mjs/.cjs in web/src).
  */
 
 import { readdirSync, readFileSync, statSync } from 'node:fs';
@@ -20,6 +24,28 @@ const root = fileURLToPath(new URL('../src', import.meta.url));
 const MAX_LINES = 600;
 const SOURCE_EXTS = new Set(['.ts', '.svelte', '.css']);
 const FORBIDDEN_JS_EXTS = new Set(['.js', '.mjs', '.cjs']);
+
+/**
+ * LOCKED ALLOWLIST — DO NOT ADD OR EDIT ENTRIES WITHOUT JESSE'S EXPLICIT OK.
+ * Only one-shot setTimeout is permitted here; setInterval is forbidden everywhere.
+ * Periodic ticks must come from the backend `clock` topic (`backendClockStore`).
+ */
+const TIMER_ALLOWLIST = new Set<string>([
+  'shared/api/socket/socketChannel.ts', // WebSocket reconnect backoff (0.5s -> 5s, cancelled on connect/dispose)
+  'features/session-rail/model/sessionRailStore.svelte.ts', // Single rail search-box input debounce (150ms, never per-row)
+  'shared/ui/filter-pills/FilterPills.svelte' // 10s auto-close while a filter pill group is drilled open
+]);
+
+/**
+ * LOCKED ALLOWLIST — DO NOT ADD OR EDIT ENTRIES WITHOUT JESSE'S EXPLICIT OK.
+ * Prevents hidden 60fps animation/polling loops from sneaking into pages or stores.
+ */
+const RAF_ALLOWLIST = new Set<string>([
+  'shared/native-host/nativeChatSlotBridge.ts', // Single coalesced rAF for #native-chat-slot bounds/occluders
+  'shared/ui/working-spinner/WorkingSpinner.svelte' // Allowed by Jesse for working spinner (currently CSS-only)
+]);
+
+const PROMISE_OWNER = 'shared/api/socket/socketChannel.ts';
 
 const LAYER_RANK: Record<string, number> = {
   routes: 6,
@@ -78,7 +104,27 @@ for (const file of allFiles) {
   }
 
   if (!isTest && /\bsetInterval\s*\(/.test(code)) {
-    failures.push(`${rel}: forbidden setInterval polling (push state instead)`);
+    failures.push(`${rel}: forbidden setInterval (no timers; push state or use backendClockStore)`);
+  }
+
+  if (!isTest && !TIMER_ALLOWLIST.has(rel) && /\bsetTimeout\s*\(/.test(code)) {
+    failures.push(
+      `${rel}: forbidden setTimeout outside TIMER_ALLOWLIST in web/scripts/guard-frontend.ts (requires Jesse's explicit OK)`
+    );
+  }
+
+  if (!isTest && !RAF_ALLOWLIST.has(rel) && /\brequestAnimationFrame\s*\(/.test(code)) {
+    failures.push(
+      `${rel}: forbidden requestAnimationFrame outside RAF_ALLOWLIST in web/scripts/guard-frontend.ts (requires Jesse's explicit OK)`
+    );
+  }
+
+  if (!isTest && rel !== PROMISE_OWNER) {
+    if (/\bnew\s+Promise\b/.test(code) || /\.(?:then|catch|finally)\s*\(/.test(code)) {
+      failures.push(
+        `${rel}: forbidden raw Promise (.then/.catch/.finally/new Promise) outside ${PROMISE_OWNER} (use async/await)`
+      );
+    }
   }
 
   if (

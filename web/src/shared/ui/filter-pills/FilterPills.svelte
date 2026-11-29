@@ -25,7 +25,6 @@
 <script lang="ts">
   import { flushSync } from 'svelte';
   import { X } from '@lucide/svelte';
-  import { createOwnedTimeout } from '@/shared/lib';
 
   interface Props {
     groups: readonly FilterPillGroup[];
@@ -40,14 +39,17 @@
 
   const AUTO_CLOSE_MS = 10_000;
   let openId = $state<string | null>(null);
-  const autoCloseTimer = createOwnedTimeout();
+  let autoCloseTimer: ReturnType<typeof setTimeout> | null = null;
   let row = $state<HTMLDivElement | null>(null);
 
   const openGroup = $derived(groups.find((group) => group.id === openId) ?? null);
   const anySelected = $derived(groups.some((group) => selected(group.id).length > 0));
 
   function cancelAutoClose(): void {
-    autoCloseTimer.cancel();
+    if (autoCloseTimer !== null) {
+      clearTimeout(autoCloseTimer);
+      autoCloseTimer = null;
+    }
   }
 
   $effect(() => () => cancelAutoClose());
@@ -78,9 +80,11 @@
   }
 
   function restartTimer(): void {
-    autoCloseTimer.schedule(AUTO_CLOSE_MS, () => {
+    cancelAutoClose();
+    autoCloseTimer = setTimeout(() => {
+      autoCloseTimer = null;
       close();
-    });
+    }, AUTO_CLOSE_MS);
   }
 
   function focusInRow(): boolean {

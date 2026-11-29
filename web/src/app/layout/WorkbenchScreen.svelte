@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { workflowRunStore } from '@/entities/workflow-run';
   import { SessionRail } from '@/features/session-rail';
   import { engineStreamStore, socketConnectionStore } from '@/shared/api';
@@ -25,12 +26,14 @@
   $effect(() => {
     const machine = socketConnectionStore.localEngineMachine;
     if (!machine) return;
-    const stopRuns = workflowRunStore.watchMachine(machine);
-    const stopNeeds = engineStreamStore.watchScope({ machine, topic: 'needs_me', key: null });
-    return () => {
-      stopNeeds();
-      stopRuns();
-    };
+    return untrack(() => {
+      const stopRuns = workflowRunStore.watchMachine(machine);
+      const stopNeeds = engineStreamStore.watchScope({ machine, topic: 'needs_me', key: null });
+      return () => {
+        stopNeeds();
+        stopRuns();
+      };
+    });
   });
 
   $effect(() => {

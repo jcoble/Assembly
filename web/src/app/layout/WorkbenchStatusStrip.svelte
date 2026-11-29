@@ -22,6 +22,15 @@
   const isRemote = $derived(Boolean(sessionSelectionStore.selected?.machine));
 </script>
 
+<svelte:window
+  onkeydown={(event) => {
+    if (workbenchNavigationStore.openUtility !== null && event.key === 'Escape') {
+      event.stopPropagation();
+      workbenchNavigationStore.closeUtility();
+    }
+  }}
+/>
+
 <footer class="utility-strip" aria-label="Settings, resources and usage">
   <button
     type="button"
@@ -74,6 +83,18 @@
   >
     <span class="label">Usage</span>
   </button>
+
+  {#if workbenchNavigationStore.openUtility !== null}
+    <div
+      class="dismiss-backdrop"
+      data-occludes-chat
+      aria-hidden="true"
+      onpointerdown={(event) => {
+        event.stopPropagation();
+        workbenchNavigationStore.closeUtility();
+      }}
+    ></div>
+  {/if}
 
   {#if workbenchNavigationStore.openUtility === 'resource-manager'}
     <div class="utility-popover popover-left glass-popover" role="dialog" data-occludes-chat>
@@ -229,7 +250,7 @@
     width: 280px;
     border-radius: var(--radius-md);
     padding: 10px 12px;
-    z-index: 80;
+    z-index: 90;
     color: var(--color-text);
   }
 

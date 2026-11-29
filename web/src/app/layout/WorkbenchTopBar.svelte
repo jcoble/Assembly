@@ -51,6 +51,15 @@
   );
 </script>
 
+<svelte:window
+  onkeydown={(event) => {
+    if (addMenuOpen && event.key === 'Escape') {
+      event.stopPropagation();
+      addMenuOpen = false;
+    }
+  }}
+/>
+
 <header class="topbar">
   <!-- Left: macOS traffic-light clearance (88px) + green circular Home button with hover-expand pill -->
   <div class="topbar-left">
@@ -165,6 +174,15 @@
           <Plus size={14} />
         </button>
         {#if addMenuOpen}
+          <div
+            class="dismiss-backdrop"
+            data-occludes-chat
+            aria-hidden="true"
+            onpointerdown={(event) => {
+              event.stopPropagation();
+              addMenuOpen = false;
+            }}
+          ></div>
           <div class="dropdown glass-popover" role="menu" data-occludes-chat>
             {#each addMenuItems as item (item.kind)}
               {@const Icon = item.icon}
@@ -212,6 +230,15 @@
           <Plus size={14} />
         </button>
         {#if addMenuOpen}
+          <div
+            class="dismiss-backdrop"
+            data-occludes-chat
+            aria-hidden="true"
+            onpointerdown={(event) => {
+              event.stopPropagation();
+              addMenuOpen = false;
+            }}
+          ></div>
           <div class="dropdown dropdown-right glass-popover" role="menu" data-occludes-chat>
             {#each addMenuItems as item (item.kind)}
               {@const Icon = item.icon}
@@ -469,7 +496,7 @@
     min-width: 205px;
     padding: 5px;
     border-radius: var(--radius-md);
-    z-index: 60;
+    z-index: 90;
     display: flex;
     flex-direction: column;
     gap: 2px;

@@ -50,6 +50,19 @@ export async function markSessionRead(
   return await socketClient.call<{ ok?: boolean }>('sessions', 'read', args, options);
 }
 
+/** Resolves current online route identity via .NET `sessions/resolve_source`. */
+export async function resolveSessionSource(
+  routeMachine: string | null,
+  options: { signal?: AbortSignal; key?: string } = {}
+): Promise<{ machine: string; generation: number; routeMachine: string | null }> {
+  return await socketClient.call<{ machine: string; generation: number; routeMachine: string | null }>(
+    'sessions',
+    'resolve_source',
+    { routeMachine },
+    options
+  );
+}
+
 /** Resolves open target metadata via .NET `sessions/open_target`. */
 export async function fetchSessionOpenTarget(
   args: Record<string, unknown>,

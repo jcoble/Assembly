@@ -5,7 +5,6 @@ export type {
   WithoutChildren,
   WithoutChildrenOrChild
 } from './svelteElementProps';
-export { afterNextFrame, createOwnedTimeout, type OwnedTimeout } from './ownedTimeout';
 export { createAbortScope, type AbortScope } from './abortScope.ts';
 export { formatElapsed, formatRelativeAge, toEpochMs } from './relativeTime';
 export { presentError, type PresentedError } from './errorPresentation';

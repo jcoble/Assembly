@@ -1,6 +1,6 @@
 import { isSocketAbort } from '@/shared/api';
 import { PREFERENCE_KEYS, preferencesStore } from '@/shared/config';
-import { createAbortScope, createOwnedTimeout } from '@/shared/lib';
+import { createAbortScope } from '@/shared/lib';
 import {
   fetchSessionRailPage,
   markSessionState,
@@ -53,7 +53,7 @@ export class SessionRailStore {
   #anchorSessionId: string | null = null;
   #disposed = false;
   #reads = createAbortScope();
-  readonly #filterTimer = createOwnedTimeout();
+  #filterTimer: ReturnType<typeof setTimeout> | null = null;
   #prefsRestored = false;
   #prefsDirty = false;
   #unsubTopic: (() => void) | null = null;
@@ -80,7 +80,11 @@ export class SessionRailStore {
     this.#requestRefresh();
     return () => {
       this.#disposed = true;
-      this.#filterTimer.cancel();
+      this.#activeRead = null;
+      this.#again = false;
+      this.loading = false;
+      this.loadingMore = false;
+      this.#clearFilterTimer();
       this.#reads.dispose();
       this.#unsubTopic?.();
       this.#unsubTopic = null;
@@ -143,14 +147,22 @@ export class SessionRailStore {
 
   setFilterText(raw: string): void {
     this.filterText = raw;
-    this.#filterTimer.cancel();
+    this.#clearFilterTimer();
     if (raw.trim() === '') {
       this.#requery();
       return;
     }
-    this.#filterTimer.schedule(SESSION_RAIL_FILTER_DEBOUNCE_MS, () => {
+    this.#filterTimer = setTimeout(() => {
+      this.#filterTimer = null;
       this.#requery();
-    });
+    }, SESSION_RAIL_FILTER_DEBOUNCE_MS);
+  }
+
+  #clearFilterTimer(): void {
+    if (this.#filterTimer !== null) {
+      clearTimeout(this.#filterTimer);
+      this.#filterTimer = null;
+    }
   }
 
   clearFilterText(): void {
@@ -174,6 +186,10 @@ export class SessionRailStore {
       if (this.#disposed) return;
       this.rowError = `Couldn't move session: ${err instanceof Error ? err.message : String(err)}`;
     }
+  }
+
+  setRowError(message: string): void {
+    this.rowError = message;
   }
 
   clearRowError(): void {

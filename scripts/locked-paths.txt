@@ -6,6 +6,8 @@ app/test/pinned/**
 # The app's guard script (no timers, ticks or :has() outside its allowlist) and its allowlist
 app/scripts/guards.sh
 app/scripts/guards-allowed.txt
+# The SvelteKit web frontend guard (FSD boundaries, no timers outside TIMER_ALLOWLIST, no Chat rows/, no @tauri-apps)
+web/scripts/guard-frontend.ts
 # Lint and format, run before every commit and on every push to main
 scripts/lint.sh
 # This list

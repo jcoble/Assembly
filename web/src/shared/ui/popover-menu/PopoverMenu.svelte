@@ -34,6 +34,15 @@
 
 {#if open}
   <div
+    class="dismiss-backdrop"
+    data-occludes-chat
+    aria-hidden="true"
+    onpointerdown={(event) => {
+      event.stopPropagation();
+      onClose();
+    }}
+  ></div>
+  <div
     bind:this={panelEl}
     class="popover glass-popover"
     class:align-right={align === 'right'}

@@ -7,3 +7,6 @@
 deleted app/test/pinned/README.md by:jesse
 deleted app/scripts/guards.sh by:jesse
 deleted app/scripts/guards-allowed.txt by:jesse
+# TSK-1722: Jesse approved locking web/scripts/guard-frontend.ts (FSD v2.1 + locked TIMER_ALLOWLIST + RAF_ALLOWLIST + Promise guard).
+93c2f84c3060e6090f350327ce06b538d62416f5 scripts/locked-paths.txt by:jesse
+62311144b99363cd4c54d23786dd182fb757bb22 web/scripts/guard-frontend.ts by:jesse

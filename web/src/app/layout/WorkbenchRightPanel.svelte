@@ -42,6 +42,15 @@
   );
 </script>
 
+<svelte:window
+  onkeydown={(event) => {
+    if (overflowOpen && event.key === 'Escape') {
+      event.stopPropagation();
+      overflowOpen = false;
+    }
+  }}
+/>
+
 <aside class="right-panel card-panel">
   <!-- 4 hanging icon tabs (Files, Git, Agents, Tasks) + `...` overflow + `×` close (matches old app 1:1) -->
   <div class="right-header">
@@ -77,6 +86,15 @@
         </button>
 
         {#if overflowOpen}
+          <div
+            class="dismiss-backdrop"
+            data-occludes-chat
+            aria-hidden="true"
+            onpointerdown={(event) => {
+              event.stopPropagation();
+              overflowOpen = false;
+            }}
+          ></div>
           <div class="dropdown glass-popover" role="menu" data-occludes-chat>
             {#each RIGHT_OVERFLOW_TABS as tabId (tabId)}
               {@const meta = overflowMeta[tabId]}
@@ -190,7 +208,7 @@
     min-width: 170px;
     padding: 5px;
     border-radius: var(--radius-md);
-    z-index: 60;
+    z-index: 90;
     display: flex;
     flex-direction: column;
     gap: 2px;

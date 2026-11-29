@@ -1,6 +1,6 @@
 <script lang="ts">
   import '../styles/assemblyTheme.css';
-  import type { Snippet } from 'svelte';
+  import { untrack, type Snippet } from 'svelte';
   import { machineDirectoryStore } from '@/entities/machine';
   import { projectDirectoryStore } from '@/entities/project';
   import { providerDirectoryStore } from '@/entities/provider';
@@ -18,36 +18,40 @@
   const nativeBridge = createNativeChatSlotBridge();
   setNativeChatSlotBridge(nativeBridge);
 
-  $effect(() => {
-    const stopConn = socketConnectionStore.acquire();
-    const stopClock = backendClockStore.acquire();
-    const stopPrefs = preferencesStore.acquire();
-    const stopSessions = sessionDirectoryStore.acquire();
-    const stopAutoPick = sessionDirectoryStore.onStateLoaded((list) => {
-      sessionSelectionStore.autoSelectFirstLocal(list);
-    });
-    const stopMachines = machineDirectoryStore.acquire();
-    const stopProjects = projectDirectoryStore.acquire();
+  $effect(() =>
+    untrack(() => {
+      const stopConn = socketConnectionStore.acquire();
+      const stopClock = backendClockStore.acquire();
+      const stopPrefs = preferencesStore.acquire();
+      const stopSessions = sessionDirectoryStore.acquire();
+      const stopAutoPick = sessionDirectoryStore.onStateLoaded((list) => {
+        sessionSelectionStore.autoSelectFirstLocal(list);
+      });
+      const stopMachines = machineDirectoryStore.acquire();
+      const stopProjects = projectDirectoryStore.acquire();
 
-    return () => {
-      stopProjects();
-      stopMachines();
-      stopAutoPick();
-      stopSessions();
-      stopPrefs();
-      stopClock();
-      stopConn();
-      providerDirectoryStore.dispose();
-      nativeBridge.dispose();
-    };
-  });
+      return () => {
+        stopProjects();
+        stopMachines();
+        stopAutoPick();
+        stopSessions();
+        stopPrefs();
+        stopClock();
+        stopConn();
+        providerDirectoryStore.dispose();
+        nativeBridge.dispose();
+      };
+    })
+  );
 
   $effect(() => {
     const machine = socketConnectionStore.localEngineMachine;
     if (!machine) return;
-    const stopProviders = providerDirectoryStore.watchMachine(machine);
-    void providerDirectoryStore.refreshAgents('');
-    return () => stopProviders();
+    return untrack(() => {
+      const stopProviders = providerDirectoryStore.watchMachine(machine);
+      void providerDirectoryStore.refreshAgents('');
+      return () => stopProviders();
+    });
   });
 
   $effect(() => {
@@ -57,7 +61,9 @@
   $effect(() => {
     const req = workbenchNavigationStore.selectSessionRequest;
     if (!req) return;
-    sessionSelectionStore.select(req.id, req.machine ?? null, req.title ?? null);
+    untrack(() => {
+      sessionSelectionStore.select(req.id, req.machine ?? null, req.title ?? null);
+    });
   });
 </script>
 

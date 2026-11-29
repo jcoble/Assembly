@@ -4,14 +4,31 @@
    * Renders SQL-ordered sections, project groups, nested child rows, filters, view options,
    * infinite pagination, right-click context menu, and local+remote session switching.
    */
+  import { untrack } from 'svelte';
   import { ChevronDown, ChevronRight, X } from '@lucide/svelte';
-  import { engineStreamStore, socketConnectionStore } from '@/shared/api';
+  import {
+    connectMachine,
+    engineStreamStore,
+    isSocketAbort,
+    resolveSessionSource,
+    socketConnectionStore
+  } from '@/shared/api';
   import { machineChipLabel, machineDirectoryStore } from '@/entities/machine';
   import { preferencesStore } from '@/shared/config';
   import { sessionSelectionStore } from '@/entities/session';
   import { workbenchNavigationStore } from '@/shared/routing';
+  import { createAbortScope } from '@/shared/lib';
   import { openNativeNewSession } from '@/shared/native-host';
   import { projectInitials, projectLabel } from '@/entities/project';
+  import {
+    deleteSession,
+    moveSessionToProject,
+    renameSession,
+    setMainOrchestrator,
+    setSessionPinned
+  } from '../api/sessionRailSocket';
+  import { sessionDeepLink } from '../model/sessionRailListItems';
+  import type { SessionRowMenuAction } from '../model/sessionRowMenu';
   import SessionRailFilters from './SessionRailFilters.svelte';
   import SessionRailHeader from './SessionRailHeader.svelte';
   import SessionRailContextMenu from './SessionRailContextMenu.svelte';
@@ -20,16 +37,26 @@
   import { hasActiveFilters, type RailEntry } from '../model/sessionRailView';
 
   const rail = new SessionRailStore();
+  const selectScope = createAbortScope();
 
   let searchOpen = $state(false);
+  let connectingMachine = $state<string | null>(null);
   let contextMenu = $state<{ entry: RailEntry; x: number; y: number } | null>(null);
 
-  $effect(() => rail.start());
+  $effect(() =>
+    untrack(() => {
+      const stopRail = rail.start();
+      return () => {
+        selectScope.dispose();
+        stopRail();
+      };
+    })
+  );
 
   // Restore persisted `rail.filters` + `rail.view` as soon as backend preferences arrive.
   $effect(() => {
     if (preferencesStore.loaded) {
-      rail.syncSavedPreferences();
+      untrack(() => rail.syncSavedPreferences());
     }
   });
 
@@ -37,7 +64,7 @@
   $effect(() => {
     const rev = engineStreamStore.revision;
     if (rev > 0) {
-      rail.notifyExternalChange();
+      untrack(() => rail.notifyExternalChange());
     }
   });
 
@@ -61,12 +88,120 @@
     return Boolean(entry.machine && offlineMachines.has(entry.machine));
   }
 
-  function handleSelect(entry: RailEntry): void {
+  async function handleSelect(entry: RailEntry): Promise<void> {
+    const signal = selectScope.next();
+    rail.clearRowError();
+
+    if (entry.machine) {
+      try {
+        await resolveSessionSource(entry.machine, { signal, key: 'sessions/resolve_source' });
+      } catch (err) {
+        if (signal.aborted || isSocketAbort(err)) return;
+        rail.setRowError(`That session is on ${entry.machine}, which this app isn't connected to.`);
+        return;
+      }
+      if (signal.aborted) return;
+    }
+
     sessionSelectionStore.select(entry.sessionId, entry.machine ?? null, entry.title ?? entry.group ?? null);
     workbenchNavigationStore.openFullFrame(null);
     if (searchOpen && rail.filterText) {
       rail.clearFilterText();
       searchOpen = false;
+    }
+  }
+
+  async function copyToClipboard(text: string): Promise<void> {
+    try {
+      await navigator.clipboard?.writeText(text);
+    } catch {
+      // Ignore clipboard permission errors.
+    }
+  }
+
+  async function runMenuAction(entry: RailEntry, action: SessionRowMenuAction): Promise<void> {
+    rail.clearRowError();
+    try {
+      switch (action) {
+        case 'mark-done':
+        case 'unsettle':
+          await rail.mark(entry.sessionId, 'done');
+          return;
+        case 'reopen':
+          await rail.mark(entry.sessionId, 'working');
+          return;
+        case 'archive':
+          await rail.mark(entry.sessionId, 'settled');
+          return;
+        case 'copy-deeplink':
+          copyToClipboard(sessionDeepLink(entry.sessionId, entry.machine));
+          return;
+        case 'copy-session-id':
+          copyToClipboard(entry.sessionId);
+          return;
+        case 'copy-resume-command':
+          if (entry.resumeCommand) copyToClipboard(entry.resumeCommand);
+          return;
+        case 'copy-worktree-path':
+          if (entry.worktree) copyToClipboard(entry.worktree);
+          return;
+        case 'open-in-editor':
+          await handleSelect(entry);
+          workbenchNavigationStore.selectRightTab('file-explorer');
+          return;
+        case 'open-source-control':
+          await handleSelect(entry);
+          workbenchNavigationStore.selectRightTab('source-control');
+          return;
+        case 'rename':
+          await renameSession(entry.sessionId, entry.title ?? '');
+          return;
+        case 'pin':
+          await setSessionPinned(entry.sessionId, true);
+          return;
+        case 'unpin':
+          await setSessionPinned(entry.sessionId, false);
+          return;
+        case 'mark-orchestrator':
+          await setMainOrchestrator(entry.sessionId, true);
+          return;
+        case 'unmark-orchestrator':
+          await setMainOrchestrator(entry.sessionId, false);
+          return;
+        case 'delete':
+          await deleteSession(entry.sessionId);
+          return;
+        case 'move-to-project':
+        case 'continue-in-new-session':
+        case 'reveal-in-finder':
+          return;
+      }
+    } catch (err) {
+      rail.setRowError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleMoveToProject(entry: RailEntry, projectId: string): Promise<void> {
+    rail.clearRowError();
+    try {
+      await moveSessionToProject(entry.sessionId, projectId);
+    } catch (err) {
+      rail.setRowError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleConnectMachine(machine: string): Promise<void> {
+    if (connectingMachine === machine) return;
+    rail.clearRowError();
+    connectingMachine = machine;
+    try {
+      await connectMachine(machine);
+    } catch (err) {
+      rail.setRowError(
+        `Couldn't connect ${machine}: ${err instanceof Error ? err.message : String(err)}`
+      );
+    } finally {
+      if (connectingMachine === machine) connectingMachine = null;
     }
   }
 
@@ -161,6 +296,7 @@
           <button
             type="button"
             class="project-header"
+            class:nested={rail.view.groupBy.status && rail.view.groupBy.project}
             onclick={() => rail.toggleFold(item.foldKey, item.key)}
           >
             {#if item.folded}
@@ -182,7 +318,9 @@
             entry={item.entry}
             selected={sessionSelectionStore.selectedId === item.entry.sessionId}
             offline={isEntryOffline(item.entry)}
-            onSelect={handleSelect}
+            connecting={Boolean(item.entry.machine && connectingMachine === item.entry.machine)}
+            onSelect={(entry) => void handleSelect(entry)}
+            onConnect={(machine) => void handleConnectMachine(machine)}
             onContextMenu={(entry, event) =>
               (contextMenu = { entry, x: event.clientX, y: event.clientY })}
           />
@@ -208,7 +346,8 @@
     entry={contextMenu.entry}
     x={contextMenu.x}
     y={contextMenu.y}
-    onMark={(sessionId, state) => void rail.mark(sessionId, state)}
+    onAction={(entry, action) => void runMenuAction(entry, action)}
+    onMoveToProject={handleMoveToProject}
     onClose={() => (contextMenu = null)}
   />
 {/if}
@@ -279,6 +418,10 @@
     text-align: left;
   }
 
+  .section-header:not(:first-child) {
+    margin-top: 10px;
+  }
+
   .section-header:hover {
     color: var(--color-text-2);
   }
@@ -309,6 +452,18 @@
     font-weight: 600;
     cursor: pointer;
     text-align: left;
+  }
+
+  .project-header:not(:first-child) {
+    margin-top: 8px;
+  }
+
+  .section-header + .project-header {
+    margin-top: 2px;
+  }
+
+  .project-header.nested {
+    padding-left: 16px;
   }
 
   .project-header:hover {
