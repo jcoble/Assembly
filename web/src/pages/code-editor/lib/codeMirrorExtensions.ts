@@ -6,7 +6,7 @@
 import { closeBracketsKeymap, completionKeymap } from '@codemirror/autocomplete';
 import { defaultKeymap, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { foldKeymap } from '@codemirror/language';
-import { forEachDiagnostic, lintKeymap, type Diagnostic } from '@codemirror/lint';
+import { forEachDiagnostic, type Diagnostic } from '@codemirror/lint';
 import { searchKeymap } from '@codemirror/search';
 import {
   EditorState,
@@ -48,7 +48,6 @@ export const standardCodeMirrorKeymap: Extension = keymap.of([
   ...historyKeymap,
   ...foldKeymap,
   ...completionKeymap,
-  ...lintKeymap,
   indentWithTab
 ]);
 

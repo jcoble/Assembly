@@ -41,11 +41,12 @@ export interface EditorSessionIoOptions {
 export interface EditorSessionIo {
   readonly fileIo: CodeEditorFileIo;
   readFile(
+    fileKey: string,
     record: SourceRecord,
     fileTarget: WorkbenchTarget | null,
     externalChange?: boolean
   ): Promise<void>;
-  saveFile(path: string, expectedRevisionOverride?: string): Promise<boolean>;
+  saveFile(fileKey: string, expectedRevisionOverride?: string): Promise<boolean>;
   reloadConflictedFile(): Promise<void>;
   overwriteConflictedFile(): Promise<void>;
 }
@@ -64,6 +65,7 @@ export function createEditorSessionIo(options: EditorSessionIoOptions): EditorSe
   }
 
   async function readFile(
+    fileKey: string,
     record: SourceRecord,
     fileTarget: WorkbenchTarget | null,
     externalChange = false
@@ -71,14 +73,14 @@ export function createEditorSessionIo(options: EditorSessionIoOptions): EditorSe
     if (options.isDestroyed() || options.isBusy() || !options.isRootAvailable() || !fileTarget) {
       return;
     }
-    const readOnly = options.isReadOnly(record.path);
-    markCodeEditorFileLoading(record.path);
+    const readOnly = options.isReadOnly(fileKey);
+    markCodeEditorFileLoading(fileKey);
 
     if (rasterImageMimeType(record.fileName)) {
       try {
         await readEditorBinaryImage(record.path);
       } catch (error) {
-        if (!options.isDestroyed() && codeEditorFileFor(record.path)) {
+        if (!options.isDestroyed() && codeEditorFileFor(fileKey)) {
           options.setBinaryImageNote(
             error instanceof BackendGapError
               ? 'Binary image preview is not yet available over the .NET file socket.'
@@ -87,7 +89,7 @@ export function createEditorSessionIo(options: EditorSessionIoOptions): EditorSe
                 : String(error)
           );
           setCodeEditorFilePreview(
-            record.path,
+            fileKey,
             { ...record, content: '', lineCount: 0, revision: '' },
             null,
             true
@@ -99,16 +101,16 @@ export function createEditorSessionIo(options: EditorSessionIoOptions): EditorSe
 
     options.setBinaryImageNote(null);
     const outcome = await fileIo.readFile({
-      key: record.path,
+      key: fileKey,
       target: fileTarget,
       relativePath: record.relativePath
     });
-    if (options.isDestroyed() || outcome.status === 'aborted' || !codeEditorFileFor(record.path)) {
+    if (options.isDestroyed() || outcome.status === 'aborted' || !codeEditorFileFor(fileKey)) {
       return;
     }
     if (outcome.status === 'error') {
       setCodeEditorFileError(
-        record.path,
+        fileKey,
         externalChange
           ? `File changed outside Assembly and could not be refreshed: ${outcome.message}`
           : `Could not read this file: ${outcome.message}`
@@ -117,11 +119,11 @@ export function createEditorSessionIo(options: EditorSessionIoOptions): EditorSe
     }
     const { result } = outcome;
     if (result.binary) {
-      setCodeEditorFileError(record.path, 'Binary file cannot be edited as UTF-8 text.');
+      setCodeEditorFileError(fileKey, 'Binary file cannot be edited as UTF-8 text.');
       return;
     }
     setCodeEditorFilePreview(
-      record.path,
+      fileKey,
       {
         ...record,
         byteCount: result.size,
@@ -140,14 +142,14 @@ export function createEditorSessionIo(options: EditorSessionIoOptions): EditorSe
     }
   }
 
-  async function saveFile(path: string, expectedRevisionOverride?: string): Promise<boolean> {
+  async function saveFile(fileKey: string, expectedRevisionOverride?: string): Promise<boolean> {
     if (options.isDestroyed() || !options.isRootAvailable()) return false;
-    const file = codeEditorFileFor(path);
+    const file = codeEditorFileFor(fileKey);
     if (!file?.dirty) return true;
     const fileTarget = file.target ?? options.getDefaultTarget();
     if (
       file.saving ||
-      options.isReadOnly(path) ||
+      options.isReadOnly(file.key) ||
       file.draftContent === null ||
       (file.conflict && !expectedRevisionOverride) ||
       !file.preview ||
@@ -157,33 +159,33 @@ export function createEditorSessionIo(options: EditorSessionIoOptions): EditorSe
     }
     const content = file.draftContent;
     const expectedRevision = expectedRevisionOverride ?? file.baseRevision ?? file.preview.revision;
-    setCodeEditorFileSaving(file.path, true);
+    setCodeEditorFileSaving(file.key, true);
     const outcome = await fileIo.saveFile({
-      key: file.path,
+      key: file.key,
       target: fileTarget,
       relativePath: file.relativePath,
       content,
       expectedRevision,
       expectedOwner: file.owner
     });
-    if (options.isDestroyed() || !codeEditorFileFor(file.path)) return false;
+    if (options.isDestroyed() || !codeEditorFileFor(file.key)) return false;
     if (outcome.status === 'aborted') {
-      setCodeEditorFileSaving(file.path, false);
+      setCodeEditorFileSaving(file.key, false);
       return false;
     }
     if (outcome.status === 'conflict') {
-      setCodeEditorFileConflict(file.path, outcome.message);
+      setCodeEditorFileConflict(file.key, outcome.message);
       return false;
     }
     if (outcome.status === 'error') {
-      setCodeEditorFileSaving(file.path, false);
-      setCodeEditorFileError(file.path, `Could not save this file: ${outcome.message}`);
+      setCodeEditorFileSaving(file.key, false);
+      setCodeEditorFileError(file.key, `Could not save this file: ${outcome.message}`);
       return false;
     }
     const lineCount = content.length === 0 ? 0 : content.split(/\r\n|\r|\n/).length;
     const byteCount = new TextEncoder().encode(content).length;
     setCodeEditorFilePreview(
-      file.path,
+      file.key,
       { ...file.preview, content, byteCount, lineCount, revision: outcome.revision },
       content,
       false,
@@ -198,22 +200,22 @@ export function createEditorSessionIo(options: EditorSessionIoOptions): EditorSe
     const file = activeCodeEditorFile();
     const fileTarget = file?.target ?? options.getDefaultTarget();
     if (!file?.preview || !fileTarget) return;
-    markCodeEditorFileLoading(file.path);
+    markCodeEditorFileLoading(file.key);
     const outcome = await fileIo.readFile({
-      key: file.path,
+      key: file.key,
       target: fileTarget,
       relativePath: file.relativePath,
       expectedOwner: file.owner
     });
-    if (options.isDestroyed() || outcome.status === 'aborted' || !codeEditorFileFor(file.path)) {
+    if (options.isDestroyed() || outcome.status === 'aborted' || !codeEditorFileFor(file.key)) {
       return;
     }
     if (outcome.status === 'error') {
-      setCodeEditorFileError(file.path, `Could not reload this file: ${outcome.message}`);
+      setCodeEditorFileError(file.key, `Could not reload this file: ${outcome.message}`);
       return;
     }
     setCodeEditorFilePreview(
-      file.path,
+      file.key,
       {
         ...file.preview,
         byteCount: outcome.result.size,
@@ -225,7 +227,7 @@ export function createEditorSessionIo(options: EditorSessionIoOptions): EditorSe
       false,
       outcome.result.owner
     );
-    discardCodeEditorFileDraft(file.path);
+    discardCodeEditorFileDraft(file.key);
   }
 
   async function overwriteConflictedFile(): Promise<void> {
@@ -233,14 +235,14 @@ export function createEditorSessionIo(options: EditorSessionIoOptions): EditorSe
     const fileTarget = file?.target ?? options.getDefaultTarget();
     if (!file?.preview || !file.dirty || !file.conflict || !fileTarget) return;
     const latest = await fileIo.readFile({
-      key: `${file.path}:overwrite-check`,
+      key: `${file.key}:overwrite-check`,
       target: fileTarget,
       relativePath: file.relativePath,
       expectedOwner: file.owner
     });
     if (options.isDestroyed() || latest.status !== 'loaded') return;
-    clearCodeEditorFileConflict(file.path);
-    await saveFile(file.path, latest.result.revision);
+    clearCodeEditorFileConflict(file.key);
+    await saveFile(file.key, latest.result.revision);
   }
 
   return { fileIo, readFile, saveFile, reloadConflictedFile, overwriteConflictedFile };

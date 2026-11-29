@@ -9,52 +9,26 @@
 
   import { appSettingsStore } from '@/shared/config';
   import { isRemoteWorkspacePath } from '@/shared/lib';
-  import { workbenchNavigationStore, type WorkbenchTarget } from '@/shared/routing';
+  import { workbenchNavigationStore, workbenchTargetKey, type WorkbenchTarget } from '@/shared/routing';
   import { WorkingSpinner } from '@/shared/ui/working-spinner';
   import type { StoredEditorViewState } from '../lib/codeMirrorLifecycle';
-  import {
-    clearLanguageIntelligenceBar,
-    publishLanguageIntelligenceBar
-  } from '../model/codeEditorLanguageIntelligenceBar.svelte';
-  import {
-    createLanguageServerGate,
-    readLanguageServerState,
-    statusMessageIsAboutThisFile
-  } from '../model/codeEditorLanguageServerStatus';
-  import {
-    isHtmlFile,
-    isMarkdownFile,
-    markdownPreviewDefault,
-    rasterImageMimeType,
-    type MarkdownView
-  } from '../model/codeEditorMarkdownPreview';
+  import { clearLanguageIntelligenceBar, publishLanguageIntelligenceBar } from '../model/codeEditorLanguageIntelligenceBar.svelte';
+  import { createLanguageServerGate, readLanguageServerState, statusMessageIsAboutThisFile } from '../model/codeEditorLanguageServerStatus';
+  import { isHtmlFile, isMarkdownFile, markdownPreviewDefault, rasterImageMimeType, type MarkdownView } from '../model/codeEditorMarkdownPreview';
   import { onOpenFile, type OpenFileRequest } from '../model/codeEditorOpenFileBus';
   import {
-    applyEditorWorkspaceEdits,
-    describeLanguageIntelligenceTitle,
-    languageServerEnabledForLanguage,
-    lookupEditorCodeActions,
-    previewOrPlaceholderForFile,
-    recordForEditorPath,
-    saveAllDirtyEditorFiles
+    applyEditorWorkspaceEdits, describeLanguageIntelligenceTitle, languageServerEnabledForLanguage,
+    lookupEditorCodeActions, previewOrPlaceholderForFile, recordForEditorPath, saveAllDirtyEditorFiles
   } from '../model/codeEditorPanelStatus';
   import { createEditorSessionIo } from '../model/codeEditorSessionOps';
   import { codeEditorSourceIntelligence } from '../model/codeEditorSourceIntelligence';
   import {
-    activateCodeEditor,
-    activeCodeEditorFile,
-    clearCodeEditorCloseTabRequest,
-    closeCodeEditorFile,
-    codeEditorFileFor,
-    codeEditorState,
-    openCodeEditorFile,
-    resetCodeEditorState,
-    revealCodeEditorLine,
-    setCodeEditorFileDraft,
-    setCodeEditorFilePreview,
-    setCodeEditorSymbols
+    activateCodeEditor, activeCodeEditorFile, clearCodeEditorCloseTabRequest, codeEditorFileFor,
+    codeEditorState, disposeCodeEditorTab, openCodeEditorFile, registerCodeEditorDisposeHook,
+    resetCodeEditorState, revealCodeEditorLine, setCodeEditorFileDraft, setCodeEditorFilePreview,
+    setCodeEditorSymbols, type OpenEditorFile
   } from '../model/codeEditorStore.svelte';
-  import { modelPathToDisposeOnClose, needsRead } from '../model/codeEditorStoreOps';
+  import { editorFileKey, needsRead } from '../model/codeEditorStoreOps';
   import type { SourceDiagnostic, SourceSymbol } from '../model/codeEditorTypes';
   import type CodeMirrorSourceEditor from './CodeMirrorSourceEditor.svelte';
   import EditorBreadcrumbBar from './EditorBreadcrumbBar.svelte';
@@ -98,16 +72,16 @@
   let loadingEditorComponent = false;
   let destroyed = false;
 
-  type CloseRequest = { kind: 'file'; path: string; tabId?: string | null } | { kind: 'all' };
+  type CloseRequest = { kind: 'file'; fileKey: string; tabId?: string | null } | { kind: 'all' };
   let closeRequest = $state<CloseRequest | null>(null);
   let closeDialogOpen = $state(false);
   let closeActionBusy = $state(false);
 
-  let readOnlyByPath = $state<Record<string, string>>({});
-  let markdownViewByPath = $state<Record<string, MarkdownView>>({});
-  const markdownScrollByPath = new Map<string, number>();
+  let readOnlyByKey = $state<Record<string, string>>({});
+  let markdownViewByKey = $state<Record<string, MarkdownView>>({});
+  const markdownScrollByKey = new Map<string, number>();
   let binaryImageNote = $state<string | null>(null);
-  let diagnosticsByPath = $state<Record<string, SourceDiagnostic[]>>({});
+  let diagnosticsByKey = $state<Record<string, SourceDiagnostic[]>>({});
   let languageServerStatus = $state<unknown>(null);
   let restoredViewStates = $state<Record<string, StoredEditorViewState>>({});
   let lastHandledCloseSeq = 0;
@@ -123,12 +97,12 @@
     targetCheckoutRoot(activeTarget) || codeEditorState.projectRoot || sessionRoot
   );
   const activeImageMimeType = $derived(rasterImageMimeType(activeFile?.fileName));
-  const activeFileReadOnly = $derived(Boolean(activeFile && readOnlyByPath[activeFile.path]));
+  const activeFileReadOnly = $derived(Boolean(activeFile && readOnlyByKey[activeFile.key]));
   const activeFileIsMarkdown = $derived(isMarkdownFile(activeFile?.fileName));
   const activeFileIsHtml = $derived(isHtmlFile(activeFile?.fileName));
   const markdownView = $derived(
     activeFile && (activeFileIsMarkdown || activeFileIsHtml)
-      ? (markdownViewByPath[activeFile.path] ?? 'raw')
+      ? (markdownViewByKey[activeFile.key] ?? 'raw')
       : 'raw'
   );
   const markdownPreviewShown = $derived(
@@ -168,7 +142,7 @@
     isDestroyed: () => destroyed,
     isBusy: () => closeActionBusy,
     isRootAvailable: () => rootAvailable,
-    isReadOnly: (path) => Boolean(readOnlyByPath[path]),
+    isReadOnly: (fileKey) => Boolean(readOnlyByKey[fileKey]),
     getDefaultTarget: () => target,
     getActiveProjectRoot: () => activeProjectRoot,
     isFullMode: () => fullMode,
@@ -176,21 +150,21 @@
     onSyncIntelligence: syncIntelligenceWithActiveFile
   });
 
-  function dropReadOnly(path: string): void {
-    if (!readOnlyByPath[path]) return;
-    const { [path]: _dropped, ...rest } = readOnlyByPath;
-    readOnlyByPath = rest;
+  function dropReadOnly(fileKey: string): void {
+    if (!readOnlyByKey[fileKey]) return;
+    const { [fileKey]: _dropped, ...rest } = readOnlyByKey;
+    readOnlyByKey = rest;
   }
 
   function setMarkdownView(view: MarkdownView): void {
-    const path = activeFile?.path;
-    if (path) markdownViewByPath = { ...markdownViewByPath, [path]: view };
+    const key = activeFile?.key;
+    if (key) markdownViewByKey = { ...markdownViewByKey, [key]: view };
   }
 
-  function releaseMarkdownView(path: string): void {
-    if (!markdownViewByPath[path]) return;
-    const { [path]: _released, ...rest } = markdownViewByPath;
-    markdownViewByPath = rest;
+  function releaseMarkdownView(fileKey: string): void {
+    if (!markdownViewByKey[fileKey]) return;
+    const { [fileKey]: _released, ...rest } = markdownViewByKey;
+    markdownViewByKey = rest;
   }
 
   async function ensureCodeEditor(): Promise<void> {
@@ -221,7 +195,7 @@
     const file = activeCodeEditorFile();
     const effective = file?.target ?? target;
     const root =
-      showing && rootAvailable && file && !readOnlyByPath[file.path]
+      showing && rootAvailable && file && !readOnlyByKey[file.key]
         ? (targetCheckoutRoot(effective) || null)
         : null;
     codeEditorSourceIntelligence.setProjectTarget(root ? effective : null, root);
@@ -235,74 +209,81 @@
     target: WorkbenchTarget | null;
     path: string;
     line?: number | null;
+    tabId?: string | null;
     readOnly?: boolean;
     preview?: boolean;
     pin?: boolean;
   }): boolean {
     if (closeActionBusy || !rootAvailable || !args.path.trim()) return false;
     const effective = args.target ?? target;
+    const targetKey = effective ? workbenchTargetKey(effective) : null;
     const root = targetCheckoutRoot(effective) || codeEditorState.projectRoot || sessionRoot;
     const record = recordForEditorPath(args.path, root);
+    const fileKey = editorFileKey(targetKey, record.path);
     const outsideSession = Boolean(
       args.readOnly ||
         (sessionRoot && root && root.replace(/\/+$/, '') !== sessionRoot.replace(/\/+$/, ''))
     );
-    if (outsideSession && !readOnlyByPath[record.path] && !codeEditorFileFor(record.path)?.preview) {
-      readOnlyByPath = { ...readOnlyByPath, [record.path]: root || 'outside the session workspace' };
+    if (outsideSession && !readOnlyByKey[fileKey] && !codeEditorFileFor(fileKey)?.preview) {
+      readOnlyByKey = { ...readOnlyByKey, [fileKey]: root || 'outside the session workspace' };
     }
     if (
       typeof args.line === 'number' &&
       args.line > 0 &&
       (isMarkdownFile(record.fileName) || isHtmlFile(record.fileName))
     ) {
-      markdownViewByPath = { ...markdownViewByPath, [record.path]: 'raw' };
+      markdownViewByKey = { ...markdownViewByKey, [fileKey]: 'raw' };
     }
     activateCodeEditor(root);
-    const entry = openCodeEditorFile(record, { target: effective, preview: args.preview, pin: args.pin });
-    if (isMarkdownFile(entry.fileName) && !markdownViewByPath[record.path]) {
-      markdownViewByPath = { ...markdownViewByPath, [record.path]: markdownPreviewDefault(entry.fileName, 'jump') };
+    const entry = openCodeEditorFile(record, {
+      target: effective,
+      targetKey,
+      tabId: args.tabId,
+      preview: args.preview,
+      pin: args.pin
+    });
+    if (isMarkdownFile(entry.fileName) && !markdownViewByKey[entry.key]) {
+      markdownViewByKey = { ...markdownViewByKey, [entry.key]: markdownPreviewDefault(entry.fileName, 'jump') };
     }
-    if (typeof args.line === 'number' && args.line > 0) revealCodeEditorLine(record.path, args.line);
+    if (typeof args.line === 'number' && args.line > 0) revealCodeEditorLine(entry.key, args.line);
     syncIntelligenceWithActiveFile();
-    if (needsRead(entry) && effective) void sessionIo.readFile(record, effective);
+    if (needsRead(entry) && effective) void sessionIo.readFile(entry.key, record, effective);
     return true;
   }
 
   async function saveActiveFile(): Promise<void> {
     if (closeActionBusy) return;
     const file = activeCodeEditorFile();
-    if (file) await sessionIo.saveFile(file.path);
+    if (file) await sessionIo.saveFile(file.key);
   }
 
   function unlockActiveFile(): void {
     const file = activeCodeEditorFile();
     if (!file?.preview) return;
-    dropReadOnly(file.path);
-    setCodeEditorFilePreview(file.path, file.preview, null, false, file.owner);
+    dropReadOnly(file.key);
+    setCodeEditorFilePreview(file.key, file.preview, null, false, file.owner);
   }
 
   function updateActiveDraft(nextContent: string): void {
     if (closeActionBusy) return;
     const file = activeCodeEditorFile();
-    if (!file || readOnlyByPath[file.path]) return;
-    setCodeEditorFileDraft(file.path, nextContent);
+    if (!file || readOnlyByKey[file.key]) return;
+    setCodeEditorFileDraft(file.key, nextContent);
     codeEditorSourceIntelligence.setDraftContent(nextContent);
   }
 
-  export function disposeClosedPath(path: string, discard = false): void {
-    const file = codeEditorFileFor(path);
-    const resolved = file?.path ?? path;
-    const disposePath = discard ? resolved : modelPathToDisposeOnClose(file);
-    sessionIo.fileIo.cancelRead(resolved);
-    sessionIo.fileIo.cancelSave(resolved);
-    closeCodeEditorFile(resolved);
-    markdownScrollByPath.delete(resolved);
-    releaseMarkdownView(resolved);
-    if (disposePath) codeEditor?.disposeTabModel(disposePath);
-    codeEditorSourceIntelligence.releasePreview(resolved);
-    const { [resolved]: _closed, ...rest } = diagnosticsByPath;
-    diagnosticsByPath = rest;
-    dropReadOnly(resolved);
+  function cleanupClosedFile(file: OpenEditorFile): void {
+    sessionIo.fileIo.cancelRead(file.key);
+    sessionIo.fileIo.cancelSave(file.key);
+    markdownScrollByKey.delete(file.key);
+    releaseMarkdownView(file.key);
+    const { [file.key]: _closed, ...rest } = diagnosticsByKey;
+    diagnosticsByKey = rest;
+    dropReadOnly(file.key);
+    if (!codeEditorState.openFiles.some((item) => item.path === file.path)) {
+      codeEditor?.disposeTabModel(file.path);
+      codeEditorSourceIntelligence.releasePreview(file.path);
+    }
     syncIntelligenceWithActiveFile();
   }
 
@@ -311,10 +292,10 @@
     sessionIo.fileIo.cancelAll();
     codeEditor?.disposeAllTabModels();
     resetCodeEditorState();
-    markdownScrollByPath.clear();
-    markdownViewByPath = {};
-    diagnosticsByPath = {};
-    readOnlyByPath = {};
+    markdownScrollByKey.clear();
+    markdownViewByKey = {};
+    diagnosticsByKey = {};
+    readOnlyByKey = {};
     onCloseAllEditorTabs?.();
   }
 
@@ -333,17 +314,17 @@
     if (!request) return;
     closeActionBusy = true;
     if (request.kind === 'file') {
-      const saved = await sessionIo.saveFile(request.path);
+      const saved = await sessionIo.saveFile(request.fileKey);
       closeActionBusy = false;
       closeDialogOpen = false;
       closeRequest = null;
       if (saved) {
-        disposeClosedPath(request.path, true);
+        disposeCodeEditorTab(request.fileKey);
         if (request.tabId) onCloseTab?.(request.tabId);
       }
       return;
     }
-    const allSaved = await saveAllDirtyEditorFiles((path) => sessionIo.saveFile(path));
+    const allSaved = await saveAllDirtyEditorFiles((fileKey) => sessionIo.saveFile(fileKey));
     closeActionBusy = false;
     closeDialogOpen = false;
     closeRequest = null;
@@ -356,7 +337,7 @@
     closeRequest = null;
     if (!request) return;
     if (request.kind === 'file') {
-      disposeClosedPath(request.path, true);
+      disposeCodeEditorTab(request.fileKey);
       if (request.tabId) onCloseTab?.(request.tabId);
     } else {
       closeAllOpenEditorsNow();
@@ -369,12 +350,12 @@
     lastHandledCloseSeq = req.seq;
     untrack(() => {
       clearCodeEditorCloseTabRequest();
-      const file = codeEditorFileFor(req.path);
+      const file = codeEditorFileFor(req.path, req.target, req.tabId);
       if (file?.dirty) {
-        closeRequest = { kind: 'file', path: file.path, tabId: req.tabId };
+        closeRequest = { kind: 'file', fileKey: file.key, tabId: req.tabId };
         closeDialogOpen = true;
       } else {
-        disposeClosedPath(req.path, true);
+        disposeCodeEditorTab(req.path, req.target, req.tabId);
         onCloseTab?.(req.tabId);
       }
     });
@@ -388,7 +369,7 @@
   });
 
   $effect(() => {
-    if (!showing || !codeEditorState.activePath) return;
+    if (!showing || !codeEditorState.activeKey) return;
     const entry = activeCodeEditorFile();
     if (entry && !rasterImageMimeType(entry.fileName)) void ensureCodeEditor();
   });
@@ -405,6 +386,9 @@
   });
 
   onMount(() => {
+    const unsubscribeDispose = registerCodeEditorDisposeHook((closedFile) => {
+      if (!destroyed) cleanupClosedFile(closedFile);
+    });
     const unsubscribeOpen = onOpenFile((request: OpenFileRequest) => {
       openTargetFile({
         target: request.target ?? target,
@@ -428,6 +412,7 @@
       destroyed = true;
       sessionIo.fileIo.dispose();
       languageServerGate.releaseAll();
+      unsubscribeDispose();
       unsubscribeOpen();
       unsubscribeStatus();
       unsubscribeRefs();
@@ -472,7 +457,7 @@
         onReloadConflict={() => void sessionIo.reloadConflictedFile()}
         onOverwriteConflict={() => void sessionIo.overwriteConflictedFile()}
         onUnlockReadOnly={unlockActiveFile}
-        onRetryRead={() => void sessionIo.readFile(recordForEditorPath(activeFile.path, activeProjectRoot), activeTarget)}
+        onRetryRead={() => void sessionIo.readFile(activeFile.key, recordForEditorPath(activeFile.path, activeProjectRoot), activeTarget)}
       />
 
       {#if editorLoadError}
@@ -482,7 +467,7 @@
       {:else if activeFile.error && !activeFile.preview}
         <div class="canvas-message error">
           <p>{activeFile.error}</p>
-          <button type="button" class="retry" onclick={() => void sessionIo.readFile(recordForEditorPath(activeFile.path, activeProjectRoot), activeTarget)}>
+          <button type="button" class="retry" onclick={() => void sessionIo.readFile(activeFile.key, recordForEditorPath(activeFile.path, activeProjectRoot), activeTarget)}>
             Try again
           </button>
         </div>
@@ -513,7 +498,7 @@
               loading={activeFile.loading}
               targetLine={activeFile.targetLine}
               targetLineRequestId={activeFile.targetLineRequestId}
-              externalDiagnostics={activeFileReadOnly ? NO_DIAGNOSTICS : (diagnosticsByPath[activeFile.path] ?? NO_DIAGNOSTICS)}
+              externalDiagnostics={activeFileReadOnly ? NO_DIAGNOSTICS : (diagnosticsByKey[activeFile.key] ?? NO_DIAGNOSTICS)}
               {restoredViewStates}
               onExternalNavigation={activeFileReadOnly ? undefined : (req) => {
                 if (!activeTarget) return;
@@ -530,15 +515,15 @@
           {/if}
         </div>
         {#if markdownPreviewShown && activeFile.preview && MarkdownPreview}
-          {#key activeFile.path}
+          {#key activeFile.key}
             <MarkdownPreview
               path={activeFile.path}
               projectRoot={activeProjectRoot || null}
               content={activeFile.draftContent ?? activeFile.preview.content}
               fileName={activeFile.fileName}
               readOnly={activeFileReadOnly}
-              scrollTop={markdownScrollByPath.get(activeFile.path) ?? 0}
-              onScroll={(top) => { if (showing) markdownScrollByPath.set(activeFile.path, top); }}
+              scrollTop={markdownScrollByKey.get(activeFile.key) ?? 0}
+              onScroll={(top) => { if (showing) markdownScrollByKey.set(activeFile.key, top); }}
               onChange={updateActiveDraft}
               onSave={() => void saveActiveFile()}
             />

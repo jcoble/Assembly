@@ -76,10 +76,10 @@ export function previewOrPlaceholderForFile(file: OpenEditorFile | null): Source
 }
 
 export async function saveAllDirtyEditorFiles(
-  saveOne: (path: string) => Promise<boolean>
+  saveOne: (fileKey: string) => Promise<boolean>
 ): Promise<boolean> {
   for (const file of codeEditorState.openFiles.filter((item) => item.dirty)) {
-    if (!(await saveOne(file.path))) return false;
+    if (!(await saveOne(file.key))) return false;
   }
   return true;
 }
@@ -109,7 +109,7 @@ export async function applyEditorWorkspaceEdits(
     const file = codeEditorFileFor(fileEdit.path);
     if (file?.preview) {
       setCodeEditorFileDraft(
-        file.path,
+        file.key,
         applySourceTextEdits(file.draftContent ?? file.preview.content, fileEdit.edits)
       );
     }

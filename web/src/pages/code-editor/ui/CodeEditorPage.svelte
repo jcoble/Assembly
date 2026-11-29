@@ -10,9 +10,14 @@
   import {
     workbenchNavigationStore,
     workbenchTargetKey,
+    type SecondaryTab,
     type WorkbenchTarget
   } from '@/shared/routing';
-  import { codeEditorState } from '../model/codeEditorStore.svelte';
+  import {
+    codeEditorState,
+    disposeCodeEditorTab,
+    type OpenEditorFile
+  } from '../model/codeEditorStore.svelte';
   import EditorPanel from './EditorPanel.svelte';
 
   interface Props {
@@ -29,8 +34,8 @@
       target: WorkbenchTarget | null;
       path: string;
       line?: number | null;
+      tabId?: string | null;
     }): boolean;
-    disposeClosedPath(path: string, discard?: boolean): void;
   } | null>(null);
 
   const effectiveTarget = $derived(target ?? sessionInspectedTargetStore.target);
@@ -47,6 +52,14 @@
 
   let lastOpenedKey = '';
 
+  function tabMatchesOpenFile(tab: SecondaryTab, file: OpenEditorFile): boolean {
+    if (tab.kind !== 'code-editor' || !tab.payload?.path) return false;
+    if (file.tabId && tab.id === file.tabId) return true;
+    const tabTargetKey = tab.payload.target ? workbenchTargetKey(tab.payload.target) : null;
+    if (tabTargetKey !== null && file.targetKey !== tabTargetKey) return false;
+    return tab.payload.path === file.path || tab.payload.path === file.relativePath;
+  }
+
   $effect(() => {
     const activePath = path;
     const activeLine = line;
@@ -58,26 +71,25 @@
     if (key === lastOpenedKey) return;
     lastOpenedKey = key;
     untrack(() => {
-      panel.openTargetFile({ target: activeTarget, path: activePath, line: activeLine });
+      panel.openTargetFile({
+        target: activeTarget,
+        path: activePath,
+        line: activeLine,
+        tabId: activeTabId
+      });
     });
   });
 
-  // Dispose closed code-editor tabs cleanly when they are removed from the top tab bar.
+  // Defense-in-depth disposal when an editor tab is removed outside WorkbenchTopBar.closeTab.
   $effect(() => {
-    const openEditorTabPaths = new Set(
-      workbenchNavigationStore.secondaryTabs
-        .filter((tab) => tab.kind === 'code-editor' && tab.payload?.path)
-        .map((tab) => tab.payload!.path!)
+    const editorTabs = workbenchNavigationStore.secondaryTabs.filter(
+      (tab) => tab.kind === 'code-editor' && tab.payload?.path
     );
-    const panel = editorPanel;
-    if (!panel) return;
+    if (!editorPanel) return;
     untrack(() => {
       for (const file of [...codeEditorState.openFiles]) {
-        if (
-          !openEditorTabPaths.has(file.path) &&
-          !openEditorTabPaths.has(file.relativePath)
-        ) {
-          panel.disposeClosedPath(file.path, false);
+        if (!editorTabs.some((tab) => tabMatchesOpenFile(tab, file))) {
+          disposeCodeEditorTab(file.key);
         }
       }
     });

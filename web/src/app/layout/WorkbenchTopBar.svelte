@@ -16,7 +16,11 @@
     Settings,
     X
   } from '@lucide/svelte';
-  import { isCodeEditorPathDirty, requestCloseCodeEditorTab } from '@/pages/code-editor';
+  import {
+    disposeCodeEditorTab,
+    isCodeEditorPathDirty,
+    requestCloseCodeEditorTab
+  } from '@/pages/code-editor';
   import { requestFileExplorerFilterFocus } from '@/pages/file-explorer';
   import { engineStreamStore } from '@/shared/api';
   import { sessionSelectionStore } from '@/entities/session';
@@ -64,10 +68,13 @@
   }
 
   function closeTab(tab: SecondaryTab): void {
-    if (tab.kind === 'code-editor' && tab.payload?.path && isCodeEditorPathDirty(tab.payload.path)) {
-      workbenchNavigationStore.selectSecondaryTab(tab.id);
-      requestCloseCodeEditorTab(tab.id, tab.payload.path);
-      return;
+    if (tab.kind === 'code-editor' && tab.payload?.path) {
+      if (isCodeEditorPathDirty(tab.payload.path, tab.payload.target, tab.id)) {
+        workbenchNavigationStore.selectSecondaryTab(tab.id);
+        requestCloseCodeEditorTab(tab.id, tab.payload.path, tab.payload.target);
+        return;
+      }
+      disposeCodeEditorTab(tab.payload.path, tab.payload.target, tab.id);
     }
     workbenchNavigationStore.closeSecondaryTab(tab.id);
   }
@@ -173,7 +180,7 @@
         >
           <Icon size={13} />
           <span>{tab.title}</span>
-          {#if tab.kind === 'code-editor' && isCodeEditorPathDirty(tab.payload?.path)}
+          {#if tab.kind === 'code-editor' && isCodeEditorPathDirty(tab.payload?.path, tab.payload?.target, tab.id)}
             <span class="tab-dirty-dot" title="Unsaved changes" aria-label="Unsaved changes"></span>
           {/if}
         </button>

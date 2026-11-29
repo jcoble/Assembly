@@ -44,6 +44,7 @@
   } from '../model/fileExplorerService';
   import {
     canonicalExplorerPath,
+    consumeFileExplorerFilterFocus,
     explorerFullPath,
     explorerRelativeDir,
     fileExplorerNodes,
@@ -83,13 +84,14 @@
   const MUTATING_ACTIONS = new Set(['new-file', 'new-folder', 'cut', 'paste', 'rename', 'delete']);
 
   let filterInput = $state<HTMLInputElement | null>(null);
-  let handledFilterFocus = untrack(() => filterFocusRequest);
   $effect(() => {
-    const request = filterFocusRequest;
+    void filterFocusRequest;
+    const pendingFocus = fileExplorerState.filterFocusPending;
     const input = filterInput;
-    if (!visible || !input || request <= handledFilterFocus) return;
-    handledFilterFocus = request;
+    if (!visible || !input || !pendingFocus) return;
+    untrack(() => consumeFileExplorerFilterFocus());
     input.focus();
+    input.select();
   });
 
   let inspectedCheckout = $state('');

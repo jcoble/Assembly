@@ -1,6 +1,7 @@
 /**
  * Pure open-file strip rules for `codeEditorStore.svelte.ts`.
- * Ported 1:1 from `mac-command-bar/tauri-svelte-preview/src/lib/shell/files/editor/editorStoreOps.ts`.
+ * Keyed by `(targetKey, path)` so identically named files across different
+ * projects/worktrees/machines never collide and closed tabs are fully disposed.
  */
 
 import type { FileOwnershipDto } from '@/shared/api';
@@ -8,7 +9,13 @@ import type { WorkbenchTarget } from '@/shared/routing';
 import type { SourceLanguage, SourcePreview, SourceRecord } from './codeEditorTypes';
 
 export interface OpenEditorFile {
-  /** Identity key (full path when root known, else relative path). */
+  /** Target-scoped identity key (`${targetKey}\0${path}` when targetKey is set, else `path`). */
+  key: string;
+  /** Canonical target key (`workbenchTargetKey(target)`), or `null` when untargeted. */
+  targetKey: string | null;
+  /** Owning secondary tab ID when opened in `workbenchNavigationStore`, else `null`. */
+  tabId: string | null;
+  /** Display / full path when root is known, else relative path. */
   path: string;
   fileName: string;
   relativePath: string;
@@ -29,6 +36,7 @@ export interface OpenEditorFile {
 }
 
 export interface OpenEditorFilePatch {
+  tabId?: string | null;
   target?: WorkbenchTarget | null;
   owner?: FileOwnershipDto | null;
   preview?: SourcePreview | null;
@@ -47,13 +55,26 @@ export interface OpenEditorFileOptions {
   preview?: boolean;
   pin?: boolean;
   target?: WorkbenchTarget | null;
+  targetKey?: string | null;
+  tabId?: string | null;
+}
+
+export function editorFileKey(targetKey: string | null | undefined, path: string): string {
+  const normalizedTarget = targetKey?.trim() || '';
+  return normalizedTarget ? `${normalizedTarget}\0${path}` : path;
 }
 
 export function openEditorFileFromRecord(
   record: SourceRecord,
-  target: WorkbenchTarget | null = null
+  target: WorkbenchTarget | null = null,
+  targetKey: string | null = null,
+  tabId: string | null = null
 ): OpenEditorFile {
+  const resolvedTargetKey = targetKey?.trim() || null;
   return {
+    key: editorFileKey(resolvedTargetKey, record.path),
+    targetKey: resolvedTargetKey,
+    tabId: tabId?.trim() || null,
     path: record.path,
     fileName: record.fileName,
     relativePath: record.relativePath,
@@ -74,15 +95,52 @@ export function openEditorFileFromRecord(
   };
 }
 
+/**
+ * Finds an open editor file by its exact identity `key`, scoped to `targetKey` when provided,
+ * or by its owning `tabId`. Never falls back to matching bare `relativePath` across targets.
+ */
 export function findOpenFile(
   files: readonly OpenEditorFile[],
-  path: string
+  keyOrPath: string,
+  targetKey?: string | null,
+  tabId?: string | null
 ): OpenEditorFile | null {
-  return files.find((file) => file.path === path || file.relativePath === path) ?? null;
+  const exactKey = files.find((file) => file.key === keyOrPath);
+  if (exactKey) return exactKey;
+
+  const normalizedTarget = targetKey?.trim() || null;
+  const normalizedTabId = tabId?.trim() || null;
+
+  if (normalizedTarget !== null) {
+    const byTarget = files.find(
+      (file) =>
+        file.targetKey === normalizedTarget &&
+        (file.path === keyOrPath || file.relativePath === keyOrPath)
+    );
+    if (byTarget) return byTarget;
+    if (normalizedTabId !== null) {
+      return files.find((file) => file.tabId === normalizedTabId) ?? null;
+    }
+    return null;
+  }
+
+  if (normalizedTabId !== null) {
+    return files.find((file) => file.tabId === normalizedTabId) ?? null;
+  }
+
+  const byFullPath = files.find((file) => file.path === keyOrPath);
+  if (byFullPath) return byFullPath;
+
+  return files.find((file) => file.targetKey === null && file.relativePath === keyOrPath) ?? null;
 }
 
-export function isFileOpen(files: readonly OpenEditorFile[], path: string): boolean {
-  return findOpenFile(files, path) !== null;
+export function isFileOpen(
+  files: readonly OpenEditorFile[],
+  keyOrPath: string,
+  targetKey?: string | null,
+  tabId?: string | null
+): boolean {
+  return findOpenFile(files, keyOrPath, targetKey, tabId) !== null;
 }
 
 export function upsertOpenFile(
@@ -90,15 +148,19 @@ export function upsertOpenFile(
   record: SourceRecord,
   options: OpenEditorFileOptions = {}
 ): OpenEditorFile[] {
-  const existing = findOpenFile(files, record.path);
+  const targetKey = options.targetKey?.trim() || null;
+  const tabId = options.tabId?.trim() || null;
+  const key = editorFileKey(targetKey, record.path);
+  const existing = findOpenFile(files, key, targetKey);
   if (existing) {
     const patch: OpenEditorFilePatch = {};
     if (options.pin || !options.preview) patch.previewTab = false;
     if (options.target !== undefined) patch.target = options.target;
-    return Object.keys(patch).length > 0 ? patchOpenFile(files, existing.path, patch) : [...files];
+    if (tabId && existing.tabId !== tabId) patch.tabId = tabId;
+    return Object.keys(patch).length > 0 ? patchOpenFile(files, existing.key, patch) : [...files];
   }
   const entry = {
-    ...openEditorFileFromRecord(record, options.target ?? null),
+    ...openEditorFileFromRecord(record, options.target ?? null, targetKey, tabId),
     previewTab: Boolean(options.preview && !options.pin)
   };
   if (!entry.previewTab) return [...files, entry];
@@ -109,12 +171,14 @@ export function upsertOpenFile(
 
 export function patchOpenFile(
   files: readonly OpenEditorFile[],
-  path: string,
+  keyOrPath: string,
   patch: OpenEditorFilePatch
 ): OpenEditorFile[] {
+  const target = findOpenFile(files, keyOrPath);
+  if (!target) return [...files];
   const draftMutation = patch.draftContent !== undefined && patch.preview === undefined;
   return files.map((file) =>
-    file.path === path
+    file.key === target.key
       ? {
           ...file,
           ...patch,
@@ -127,11 +191,13 @@ export function patchOpenFile(
 
 export function revealLineInOpenFile(
   files: readonly OpenEditorFile[],
-  path: string,
+  keyOrPath: string,
   line: number | null
 ): OpenEditorFile[] {
+  const target = findOpenFile(files, keyOrPath);
+  if (!target) return [...files];
   return files.map((file) =>
-    file.path === path
+    file.key === target.key
       ? { ...file, targetLine: line, targetLineRequestId: file.targetLineRequestId + 1 }
       : file
   );
@@ -139,9 +205,13 @@ export function revealLineInOpenFile(
 
 export function closeOpenFile(
   files: readonly OpenEditorFile[],
-  path: string
+  keyOrPath: string,
+  targetKey?: string | null,
+  tabId?: string | null
 ): OpenEditorFile[] {
-  return files.filter((file) => file.path !== path);
+  const target = findOpenFile(files, keyOrPath, targetKey, tabId);
+  if (!target) return [...files];
+  return files.filter((file) => file.key !== target.key);
 }
 
 export function modelPathToDisposeOnClose(
@@ -150,18 +220,18 @@ export function modelPathToDisposeOnClose(
   return file && !file.dirty ? file.path : null;
 }
 
-export function activePathAfterClose(
+export function activeKeyAfterClose(
   files: readonly OpenEditorFile[],
-  closedPath: string,
-  activePath: string | null
+  closedKey: string,
+  activeKey: string | null
 ): string | null {
-  if (activePath !== closedPath) {
-    return activePath !== null && isFileOpen(files, activePath) ? activePath : null;
+  if (activeKey !== closedKey) {
+    return activeKey !== null && isFileOpen(files, activeKey) ? activeKey : null;
   }
-  const closedIndex = files.findIndex((file) => file.path === closedPath);
-  if (closedIndex < 0) return activePath;
-  const remaining = closeOpenFile(files, closedPath);
-  return remaining[closedIndex]?.path ?? remaining[closedIndex - 1]?.path ?? null;
+  const closedIndex = files.findIndex((file) => file.key === closedKey);
+  if (closedIndex < 0) return activeKey;
+  const remaining = closeOpenFile(files, closedKey);
+  return remaining[closedIndex]?.key ?? remaining[closedIndex - 1]?.key ?? null;
 }
 
 export function needsRead(file: OpenEditorFile): boolean {

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { onDestroy, tick, untrack } from 'svelte';
   import { workflowRunStore } from '@/entities/workflow-run';
   import { ProviderUpdateControl } from '@/features/provider-updates';
   import { RemoteConnections } from '@/features/remote-connections';
@@ -29,9 +29,12 @@
   let dragStartRightWidth = 0;
   let dragStartChatRatio = 0.46;
   let problemsDockHeight = $state(220);
+  let dockDragPreviewHeight = $state(220);
   let dockDragging = $state(false);
+  let dockSashEl = $state<HTMLDivElement | null>(null);
   let dockDragStartY = 0;
   let dockDragStartHeight = 220;
+  let dockDragPointerId: number | null = null;
   let syncedInitialProblemsDock = false;
 
   const chatVisible = $derived(
@@ -58,27 +61,65 @@
     event.preventDefault();
     dockDragStartY = event.clientY;
     dockDragStartHeight = problemsDockHeight;
+    dockDragPreviewHeight = problemsDockHeight;
+    dockDragPointerId = event.pointerId;
     dockDragging = true;
+    // setDragShield(true) emits the full-window occluder synchronously in one IPC frame.
     nativeBridge?.setDragShield(true);
-    queueMicrotask(() => nativeBridge?.syncNow());
-    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+    try {
+      (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+    } catch {
+      // Window and shield pointer listeners still drive and terminate the drag cleanly.
+    }
   }
 
   function moveDockDrag(event: PointerEvent): void {
     if (!dockDragging) return;
+    if (event.buttons === 0) {
+      endDockDrag(event);
+      return;
+    }
     const deltaY = dockDragStartY - event.clientY;
-    problemsDockHeight = Math.max(120, Math.min(520, dockDragStartHeight + deltaY));
+    dockDragPreviewHeight = Math.max(120, Math.min(520, dockDragStartHeight + deltaY));
   }
 
-  function finishDockDrag(event: PointerEvent): void {
-    if (!dockDragging) return;
-    dockDragging = false;
-    if ((event.currentTarget as HTMLElement).hasPointerCapture(event.pointerId)) {
-      (event.currentTarget as HTMLElement).releasePointerCapture(event.pointerId);
-    }
-    nativeBridge?.setDragShield(false);
-    queueMicrotask(() => nativeBridge?.syncNow());
+  async function releaseDragShieldAfterLayout(): Promise<void> {
+    await tick();
+    if (!dockDragging) nativeBridge?.setDragShield(false);
   }
+
+  function endDockDrag(event: PointerEvent | MouseEvent | undefined = undefined): void {
+    if (!dockDragging) return;
+    const pointerId =
+      event && 'pointerId' in event ? event.pointerId : dockDragPointerId;
+    dockDragging = false;
+    dockDragPointerId = null;
+    problemsDockHeight = dockDragPreviewHeight;
+    if (pointerId !== null && dockSashEl) {
+      try {
+        if (dockSashEl.hasPointerCapture(pointerId)) {
+          dockSashEl.releasePointerCapture(pointerId);
+        }
+      } catch {
+        // Ignore release failures when pointer capture was already lost.
+      }
+    }
+    void releaseDragShieldAfterLayout();
+  }
+
+  $effect(() => {
+    if (!showProblemsDock && dockDragging) {
+      untrack(() => endDockDrag());
+    }
+  });
+
+  onDestroy(() => {
+    if (dockDragging) {
+      dockDragging = false;
+      dockDragPointerId = null;
+      nativeBridge?.setDragShield(false);
+    }
+  });
 
   function handleWindowKeyDown(event: KeyboardEvent): void {
     if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === 'm') {
@@ -111,7 +152,14 @@
   });
 </script>
 
-<svelte:window onkeydown={handleWindowKeyDown} />
+<svelte:window
+  onkeydown={handleWindowKeyDown}
+  onpointermove={moveDockDrag}
+  onpointerup={endDockDrag}
+  onmouseup={endDockDrag}
+  onpointercancel={endDockDrag}
+  onblur={() => endDockDrag()}
+/>
 
 <div class="workbench">
   <WorkbenchTopBar />
@@ -229,15 +277,29 @@
           role="separator"
           aria-orientation="horizontal"
           aria-label="Resize problems panel"
+          bind:this={dockSashEl}
           onpointerdown={startDockDrag}
           onpointermove={moveDockDrag}
-          onpointerup={finishDockDrag}
-          onpointercancel={finishDockDrag}
+          onpointerup={endDockDrag}
+          onpointercancel={endDockDrag}
+          onlostpointercapture={endDockDrag}
         >
           <div class="dock-sash-line"></div>
         </div>
         {#if dockDragging}
-          <div class="dock-resize-shield" data-occludes-chat aria-hidden="true"></div>
+          <div
+            class="dock-drag-guide"
+            style:bottom={`${dockDragPreviewHeight + 3}px`}
+            aria-hidden="true"
+          ></div>
+          <div
+            class="dock-resize-shield"
+            aria-hidden="true"
+            onpointermove={moveDockDrag}
+            onpointerup={endDockDrag}
+            onmouseup={endDockDrag}
+            onpointercancel={endDockDrag}
+          ></div>
         {/if}
         <section class="bottom-dock-card" style:height={`${problemsDockHeight}px`}>
           <ProblemsPage onReset={() => (problemsDockHeight = 220)} />
@@ -265,12 +327,13 @@
   .workbench { display: flex; flex-direction: column; width: 100%; height: 100%; background: transparent; overflow: hidden; }
   .body-row { display: flex; flex: 1; min-height: 0; padding: 0 6px; background: transparent; }
   .rail-card { display: flex; flex-direction: column; background: var(--color-rail); border-radius: var(--radius-md); overflow: hidden; flex-shrink: 0; min-height: 0; }
-  .center-column { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; background: transparent; }
+  .center-column { position: relative; display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; background: transparent; }
   .center-area { display: flex; flex: 1; min-width: 0; min-height: 0; background: transparent; }
   .bottom-dock-card { flex-shrink: 0; min-height: 120px; background: var(--color-surface-solid); border-radius: var(--radius-md); overflow: hidden; display: flex; flex-direction: column; }
   .dock-sash { position: relative; height: 8px; flex: 0 0 8px; cursor: row-resize; display: flex; align-items: center; justify-content: stretch; user-select: none; touch-action: none; z-index: 20; }
   .dock-sash-line { height: 2px; width: 100%; margin: 0 4px; border-radius: 999px; background: transparent; transition: background 80ms ease, height 80ms ease; }
   .dock-sash:hover .dock-sash-line, .dock-sash.dragging .dock-sash-line { height: 3px; background: var(--color-accent); }
+  .dock-drag-guide { position: absolute; left: 4px; right: 4px; height: 3px; border-radius: 999px; background: var(--color-accent); box-shadow: 0 0 8px rgba(30, 215, 96, 0.45); pointer-events: none; z-index: 1001; }
   .dock-resize-shield { position: fixed; inset: 0; z-index: 1000; cursor: row-resize; background: transparent; }
   .native-chat-slot { min-width: 280px; min-height: 0; background: transparent; border-radius: var(--radius-md); pointer-events: none; }
   .full-frame-card { flex: 1; min-width: 0; min-height: 0; position: relative; display: flex; flex-direction: column; border-radius: var(--radius-md); overflow: hidden; background: var(--color-bg); }

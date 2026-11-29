@@ -39,6 +39,7 @@ export const fileExplorerState = $state<{
   unavailable: 'checkout-deleted' | null;
   lastScanFinishedAt: number | null;
   filterFocusRequest: number;
+  filterFocusPending: boolean;
 }>({
   target: null,
   targetKey: '',
@@ -54,7 +55,8 @@ export const fileExplorerState = $state<{
   error: null,
   unavailable: null,
   lastScanFinishedAt: null,
-  filterFocusRequest: 0
+  filterFocusRequest: 0,
+  filterFocusPending: false
 });
 
 let treeNodes = $state.raw<ExplorerTreeNode[]>([]);
@@ -63,6 +65,11 @@ let scanGeneration = 0;
 
 export function requestFileExplorerFilterFocus(): void {
   fileExplorerState.filterFocusRequest += 1;
+  fileExplorerState.filterFocusPending = true;
+}
+
+export function consumeFileExplorerFilterFocus(): void {
+  fileExplorerState.filterFocusPending = false;
 }
 
 export function canonicalExplorerPath(path: string): string {
