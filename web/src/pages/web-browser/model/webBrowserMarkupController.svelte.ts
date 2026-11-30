@@ -1,5 +1,3 @@
-import { BackendGapError } from '@/shared/api';
-
 import { sendBrowserMarkupToChat } from '../api/webBrowserSocket.ts';
 import {
   compositeAnnotations,
@@ -64,9 +62,7 @@ export function createWebBrowserMarkupState(options: WebBrowserMarkupOptions) {
   const numbered = $derived(numberAnnotations(annotations));
   const showsStill = $derived(backdrop !== null || markupActive);
   const canSend = $derived(
-    Boolean(options.getOwnedId() || options.getRoot()) &&
-      Boolean(browser.url) &&
-      Boolean(options.getActiveTab())
+    Boolean(options.getOwnedId()) && Boolean(browser.url) && Boolean(options.getActiveTab())
   );
   const readyToSend = $derived(
     canSend && (description.trim().length > 0 || annotations.length > 0 || strokes.length > 0)
@@ -148,13 +144,6 @@ export function createWebBrowserMarkupState(options: WebBrowserMarkupOptions) {
         showStill(await captureNow());
       } catch (error) {
         say(error);
-        if (error instanceof BackendGapError) {
-          // Keep the annotation canvas & mini-composer interactive even before
-          // native webview screenshot capture is wired in .NET.
-          markupActive = true;
-          tool = next;
-          return;
-        }
         tool = 'browse';
         return;
       }
@@ -182,7 +171,7 @@ export function createWebBrowserMarkupState(options: WebBrowserMarkupOptions) {
           rect: { x: shape.x, y: shape.y, width: shape.width, height: shape.height }
         });
       } catch (error) {
-        if (!(error instanceof BackendGapError)) say(error);
+        say(error);
       }
     }
     const id = markId();
@@ -251,20 +240,6 @@ export function createWebBrowserMarkupState(options: WebBrowserMarkupOptions) {
       metadata = await elementAt(point);
     } catch (error) {
       say(error);
-      if (error instanceof BackendGapError) {
-        await addShape(
-          {
-            kind: 'element',
-            x: Math.max(0, point.x - 40),
-            y: Math.max(0, point.y - 16),
-            width: 80,
-            height: 32,
-            tag: 'element'
-          },
-          null,
-          point
-        );
-      }
       return;
     }
     const rect = metadata?.rect;
@@ -307,7 +282,11 @@ export function createWebBrowserMarkupState(options: WebBrowserMarkupOptions) {
     failure = '';
     editingId = null;
     try {
-      const targetOwnedId = options.getOwnedId() ?? 'local';
+      const targetOwnedId = options.getOwnedId();
+      if (!targetOwnedId) {
+        failure = 'Select a chat session before sending browser markup.';
+        return;
+      }
       const noteText = formatAnnotationRequest({
         url: browser.url,
         description,

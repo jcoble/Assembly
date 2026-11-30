@@ -6,14 +6,19 @@ export {
   type SlotRect
 } from './chatOcclusion';
 export {
+  NativeBrowserIpcError,
   focusNativeWebView,
+  hasNativeHostIpc,
+  invokeBrowserHostCommand,
   openExternalUrl,
   openNativeNewSession,
   postHybridIpc,
   requestBackendPush,
   selectNativeSession,
+  subscribeBrowserHostEvents,
   subscribeHybridHostEvents,
-  type HybridHostEvent
+  type HybridHostEvent,
+  type NativeBrowserHostEvent
 } from './nativeHostIpc';
 export {
   createNativeChatSlotBridge,

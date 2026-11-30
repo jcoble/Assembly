@@ -1,9 +1,11 @@
-//! Linux X11 WebKitGTK host for `PassthroughSurface` (`ASSEMBLY_HYBRID_SHELL=1`).
+//! Linux X11 WebKitGTK host for `PassthroughSurface` (`ASSEMBLY_HYBRID_SHELL=1`) and embedded browser child WebViews.
 //!
-//! Bridges GPUI's `XcbWindowHandle` to `lb-wry`'s `XlibWindowHandle`, initializes GTK once, and applies an X11
-//! visual + input shape cutout (`XShapeCombineRectangles`) on the child X11 container window so `#native-chat-slot`
-//! reveals and passes clicks/scrolls through to native GPUIKit `SessionPane` underneath even on `Xvfb` with no
-//! compositor, while floating SvelteKit dialogs and menus (`occluders`) stay solid and interactive on top.
+//! Called by `passthrough_surface.rs`, `shared_webview.rs`, and `browser_view.rs` on Linux.
+//! Bridges GPUI's `XcbWindowHandle` to `lb-wry`'s `XlibWindowHandle`, initializes GTK once, raises the shell X11
+//! container above child browser X11 containers so SvelteKit overlays never get buried, and applies an X11 visual +
+//! input shape cutout (`XShapeCombineRectangles`) on the shell window so `#native-chat-slot` reveals native GPUIKit
+//! `SessionPane` and the active embedded browser hole reveals the child browser WebView underneath while floating
+//! SvelteKit menus/dialogs (`occluders`) stay solid and interactive on top.
 
 use std::ffi::{c_int, c_ulong, c_void};
 use std::sync::{Arc, Mutex};
@@ -23,12 +25,12 @@ const SHAPE_SET: c_int = 0;
 const UNSORTED: c_int = 0;
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug)]
-struct XRectangle {
-    x: i16,
-    y: i16,
-    width: u16,
-    height: u16,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct XRectangle {
+    pub(super) x: i16,
+    pub(super) y: i16,
+    pub(super) width: u16,
+    pub(super) height: u16,
 }
 
 #[link(name = "Xext")]
@@ -48,9 +50,11 @@ unsafe extern "C" {
 
 #[link(name = "X11")]
 unsafe extern "C" {
+    fn XRaiseWindow(display: *mut c_void, window: c_ulong) -> c_int;
     fn XFlush(display: *mut c_void) -> c_int;
 }
 
+/// Thin adapter presenting GPUI's XCB window ID as an Xlib handle for `lb-wry`'s `build_as_child`.
 struct XlibParent(XlibWindowHandle);
 
 impl HasWindowHandle for XlibParent {
@@ -60,6 +64,7 @@ impl HasWindowHandle for XlibParent {
     }
 }
 
+/// Initializes GTK once and builds a `wry::WebView` as an X11 child of the GPUI window.
 pub(super) fn build_webview(
     builder: WebViewBuilder<'_>,
     window: &gpui_kit::Window,
@@ -81,6 +86,37 @@ pub(super) fn build_webview(
     Ok(webview)
 }
 
+/// Raises the shell `SharedWebView` X11 container window above sibling child windows (such as embedded browser tabs)
+/// so SvelteKit menus, popovers, and drag shields always paint and capture input above browser content.
+pub(super) fn raise_shell_window(webview: &wry::WebView) {
+    let widget = webview.webview();
+    let Some(toplevel) = widget.toplevel() else {
+        return;
+    };
+    let Some(gdk_win) = toplevel.window() else {
+        return;
+    };
+    let display = gdk_win.display();
+    let Ok(x11_display) = display.downcast::<gdkx11::X11Display>() else {
+        return;
+    };
+    let Ok(x11_win) = gdk_win.downcast::<gdkx11::X11Window>() else {
+        return;
+    };
+    let xdisplay =
+        unsafe { gdkx11::ffi::gdk_x11_display_get_xdisplay(x11_display.as_ptr()) as *mut c_void };
+    let xid = x11_win.xid();
+    if xdisplay.is_null() || xid == 0 {
+        return;
+    }
+    unsafe {
+        XRaiseWindow(xdisplay, xid);
+        XFlush(xdisplay);
+    }
+}
+
+/// Drains pending GTK/WebKitGTK events on the UI thread without blocking.
+/// Callers must never hold any mutex shared with WebKit IPC handlers across this call.
 pub(super) fn pump_events() {
     while gtk::events_pending() {
         gtk::main_iteration_do(false);
@@ -113,6 +149,28 @@ fn region_to_xrects(region: &cairo::Region) -> Vec<XRectangle> {
         }
     }
     rects
+}
+
+/// Builds the solid X11 shape rectangles for the shell WebView: full window minus `#native-chat-slot` and any visible
+/// embedded browser viewport hole, with floating SvelteKit overlays (`occluders`) unioned back on top.
+pub(super) fn build_shape_rects(width: i32, height: i32, geometry: &HoleGeometry) -> Vec<XRectangle> {
+    let region = cairo::Region::create_rectangle(&cairo::RectangleInt::new(0, 0, width, height));
+    if let Some(hole) = geometry.hole
+        && let Some(rect) = to_cairo_rect(hole)
+    {
+        let _ = region.subtract_rectangle(&rect);
+    }
+    if let Some(browser_hole) = geometry.browser_hole
+        && let Some(rect) = to_cairo_rect(browser_hole)
+    {
+        let _ = region.subtract_rectangle(&rect);
+    }
+    for occ in &geometry.occluders {
+        if let Some(rect) = to_cairo_rect(*occ) {
+            let _ = region.union_rectangle(&rect);
+        }
+    }
+    region_to_xrects(&region)
 }
 
 fn apply_xshape(gdk_win: &gdk::Window, rects: &[XRectangle]) {
@@ -156,6 +214,7 @@ fn apply_xshape(gdk_win: &gdk::Window, rects: &[XRectangle]) {
     }
 }
 
+/// Shared shell-window XShape state synchronized between `PassthroughSurface`, `SharedWebView`, and `BrowserHost`.
 #[derive(Clone)]
 pub(super) struct LinuxShapeState {
     geometry: Arc<Mutex<HoleGeometry>>,
@@ -176,7 +235,14 @@ impl LinuxShapeState {
         }
     }
 
-    pub(super) fn apply(&self, webview: &wry::WebView) {
+    /// Snapshots `size` and `geometry`, drops both locks, builds XShape rectangles, applies them via `apply_rects`,
+    /// and pumps GTK events via `pump`. Keeping locks released across `pump` prevents re-entrant `Slot` IPC messages
+    /// delivered during `gtk::main_iteration_do` from deadlocking on `geometry.lock()`.
+    pub(super) fn apply_with<F, P>(&self, apply_rects: F, pump: P)
+    where
+        F: FnOnce(&[XRectangle]),
+        P: FnOnce(),
+    {
         let size = self.size.lock().ok().and_then(|guard| *guard);
         let Some((width, height)) = size else {
             return;
@@ -184,34 +250,39 @@ impl LinuxShapeState {
         if width <= 0 || height <= 0 {
             return;
         }
-        let Ok(geometry) = self.geometry.lock() else {
-            return;
+        // Snapshot geometry in a tight block and explicitly drop the mutex guard before X11 or GTK calls.
+        let geometry = {
+            let Ok(guard) = self.geometry.lock() else {
+                return;
+            };
+            guard.clone()
         };
-        let widget = webview.webview();
-        let Some(toplevel) = widget.toplevel() else {
-            return;
-        };
-        let Some(gdk_win) = toplevel.window() else {
-            return;
-        };
+        let rects = build_shape_rects(width, height, &geometry);
+        apply_rects(&rects);
+        pump();
+    }
 
-        let region =
-            cairo::Region::create_rectangle(&cairo::RectangleInt::new(0, 0, width, height));
-        if let Some(hole) = geometry.hole
-            && let Some(rect) = to_cairo_rect(hole)
-        {
-            let _ = region.subtract_rectangle(&rect);
-        }
-        for occ in &geometry.occluders {
-            if let Some(rect) = to_cairo_rect(*occ) {
-                let _ = region.union_rectangle(&rect);
-            }
-        }
-        let rects = region_to_xrects(&region);
-        apply_xshape(&gdk_win, &rects);
-        if let Some(widget_win) = widget.window() {
-            apply_xshape(&widget_win, &rects);
-        }
-        pump_events();
+    /// Recomputes and applies the X11 bounding + input shape cutout on `webview`, then pumps GTK events safely.
+    pub(super) fn apply(&self, webview: &wry::WebView) {
+        self.apply_with(
+            |rects| {
+                let widget = webview.webview();
+                let Some(toplevel) = widget.toplevel() else {
+                    return;
+                };
+                let Some(gdk_win) = toplevel.window() else {
+                    return;
+                };
+                apply_xshape(&gdk_win, rects);
+                if let Some(widget_win) = widget.window() {
+                    apply_xshape(&widget_win, rects);
+                }
+            },
+            pump_events,
+        );
     }
 }
+
+#[cfg(test)]
+#[path = "linux_passthrough_tests.rs"]
+mod tests;

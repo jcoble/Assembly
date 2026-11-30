@@ -30,6 +30,7 @@ using Assembly.Infrastructure.Agents;
 using Assembly.Infrastructure.Http;
 using Assembly.Infrastructure.Mcp;
 using Assembly.Application.Features.Chat.Attachments;
+using Assembly.Infrastructure.Browser;
 using Assembly.Infrastructure.Chat.Attachments;
 using Assembly.Infrastructure.Chat.Files;
 using Assembly.Infrastructure.Chat.Worktrees;
@@ -472,6 +473,7 @@ public sealed partial class DesktopBackend : IAsyncDisposable
                         recordFirstUse: (session, ct) => connections.RecordFirstUseAsync(db, sessionStore, session, ct), mutations: railMutations),
                     new SendFeature(sessionStore, machines, hub, door), new Assembly.Application.Features.Chat.Sessions.Drafts.DraftsFeature(door), new ConfigFeature(sessionStore, machines, door), machinesFeature,
                     new AttachmentsFeature(sessionStore, machines, Path.Combine(home, "staging", "attachments"), sessionSources),
+                    new BrowserMarkupFeature(sessionStore, machines, door, Path.Combine(home, "staging", "browser-markup")),
                     new FilesFeature(sessionStore, fileOwners, work, new FileRemoteRoutes(db, fileOwners, connections, work), sessionSources),
                     new Assembly.Application.Features.Workspaces.WorkspacesFeature(new Assembly.Application.Features.Workspaces.WorkspaceStore(db, TimeProvider.System)),
                     new WorktreesFeature(sessionStore, git, checkoutWrites, gitRoutes, utility, worktreeStarter, TimeProvider.System,

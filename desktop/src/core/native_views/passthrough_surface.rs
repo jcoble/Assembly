@@ -20,6 +20,7 @@ use gpui_kit::*;
 use serde::Deserialize;
 use wry::WebViewBuilder;
 
+use super::browser::BrowserCommand;
 use super::native_surface::NativeSurface;
 #[cfg(not(debug_assertions))]
 use super::web_bootstrap::{APP_SCHEME, serve_embedded_asset};
@@ -56,12 +57,14 @@ impl LogicalRect {
     }
 }
 
-/// Live hit-test pass-through state shared between the SvelteKit IPC handler and macOS `hitTest:`.
+/// Live hit-test pass-through state shared between the SvelteKit IPC handler, `BrowserHost`, and macOS `hitTest:`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct HoleGeometry {
     /// The transparent Chat slot rectangle; `None` when a non-Chat SvelteKit view covers the center.
     pub hole: Option<LogicalRect>,
-    /// Floating SvelteKit popups, menus, dialogs, or modal backdrops that must intercept clicks over Chat.
+    /// The active visible embedded browser viewport rectangle; `None` when no native browser tab is visible.
+    pub browser_hole: Option<LogicalRect>,
+    /// Floating SvelteKit popups, menus, dialogs, or modal backdrops that must intercept clicks over Chat and Browser.
     pub occluders: Vec<LogicalRect>,
     /// Empty top-bar window-drag strips (`[data-window-drag-region]`) that pass clicks straight through
     /// to GPUI's native macOS titlebar drag handler for zero-lag window movement and double-click zoom.
@@ -70,12 +73,13 @@ pub struct HoleGeometry {
 
 impl HoleGeometry {
     /// True when a pointer at window top-left logical `(x, y)` should pass through the transparent
-    /// `WKWebView` directly to GPUI underneath (either the native `SessionPane` or a titlebar drag strip).
+    /// `WKWebView` directly to GPUI Chat, an underlying embedded browser child view, or a titlebar drag strip.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn passes_through(&self, x: f64, y: f64) -> bool {
         let in_hole = self.hole.is_some_and(|hole| hole.contains(x, y));
+        let in_browser = self.browser_hole.is_some_and(|hole| hole.contains(x, y));
         let in_drag = self.drag_rects.iter().any(|rect| rect.contains(x, y));
-        (in_hole || in_drag) && !self.occluders.iter().any(|rect| rect.contains(x, y))
+        (in_hole || in_browser || in_drag) && !self.occluders.iter().any(|rect| rect.contains(x, y))
     }
 }
 
@@ -106,6 +110,11 @@ pub enum HybridIpcMessage {
     FocusWeb,
     /// Opens an `http://` or `https://` URL in the user's system browser through GPUI's `OpenUrl` handler.
     OpenExternalUrl { url: String },
+    /// Drives the native embedded browser host (`BrowserHost`) and receives a matching `browserResponse` reply.
+    BrowserCommand {
+        request_id: u64,
+        command: BrowserCommand,
+    },
 }
 
 /// True only for plain `http://` and `https://` web addresses without control characters or whitespace.
@@ -118,6 +127,8 @@ pub(crate) fn is_allowed_external_url(url: &str) -> bool {
 pub(super) struct BuiltPassthrough {
     pub(super) surface: PassthroughSurface,
     pub(super) webview: Rc<wry::WebView>,
+    /// Shared cutout geometry mutated by SvelteKit `Slot` IPC and `BrowserHost::sync_browser_hole`.
+    pub(super) geometry: Arc<Mutex<HoleGeometry>>,
     #[cfg(target_os = "linux")]
     pub(super) linux_shape: super::linux_passthrough::LinuxShapeState,
 }
@@ -194,10 +205,10 @@ impl PassthroughSurface {
         let is_dark = cx.theme().is_dark();
 
         #[cfg(target_os = "macos")]
-        let mac_host = macos_hit_test::mount(&webview, geometry, is_dark);
+        let mac_host = macos_hit_test::mount(&webview, geometry.clone(), is_dark);
 
         #[cfg(target_os = "linux")]
-        let linux_shape = super::linux_passthrough::LinuxShapeState::new(geometry);
+        let linux_shape = super::linux_passthrough::LinuxShapeState::new(geometry.clone());
 
         #[cfg(not(target_os = "macos"))]
         {
@@ -215,6 +226,7 @@ impl PassthroughSurface {
                 linux_shape: linux_shape.clone(),
             },
             webview,
+            geometry,
             #[cfg(target_os = "linux")]
             linux_shape,
         })
@@ -285,6 +297,15 @@ pub(super) fn focus_webview(webview: &wry::WebView) {
         let _ = webview.focus();
         #[cfg(target_os = "linux")]
         super::linux_passthrough::pump_events();
+    }
+}
+
+/// Mounts an embedded browser child `WKWebView` directly on `GPUIView` below the shell `PassthroughContainer`
+/// so SvelteKit menus, popovers, and drag shields always composite above the live web page on macOS.
+#[cfg(target_os = "macos")]
+pub(super) fn mount_browser_below_shell(browser_webview: &wry::WebView, cx: &App) {
+    if let Some(shell) = super::shared_webview::SharedWebView::webview_ref(cx) {
+        macos_hit_test::mount_browser_below_shell(shell, browser_webview);
     }
 }
 
@@ -508,6 +529,28 @@ mod macos_hit_test {
                 container,
                 gpui_view,
             })
+        }
+    }
+
+    pub(super) fn mount_browser_below_shell(shell: &wry::WebView, browser: &wry::WebView) {
+        let shell_wk = shell.webview();
+        let browser_wk = browser.webview();
+        unsafe {
+            let Some(container) = shell_wk.superview() else {
+                return;
+            };
+            let Some(gpui_view) = container.superview() else {
+                return;
+            };
+            // `-1` is `NSWindowBelow`, placing the embedded browser directly beneath the transparent SvelteKit shell.
+            let _: () = msg_send![&*browser_wk, setHidden: Bool::YES];
+            let _: () = msg_send![&*browser_wk, removeFromSuperview];
+            let _: () = msg_send![
+                &*gpui_view,
+                addSubview: &*browser_wk,
+                positioned: -1isize,
+                relativeTo: &*container
+            ];
         }
     }
 }
