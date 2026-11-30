@@ -91,6 +91,7 @@ public static class ServeRun
         var topics = new Topics();
         using var db = AppDatabase.Open(options.Database, TimeProvider.System, topics);
         WorkflowSchema.Open(db);
+        var boardOwnerStore = BoardOwnerStore.Open(db, TimeProvider.System);
         var boardQueries = new WorkflowQueries(db);
         var boardTransitions = new WorkflowTransitions(db, TimeProvider.System);
         boardTransitions.Recover();
@@ -213,7 +214,7 @@ public static class ServeRun
             var localMachine = new LocalMachine(hub, sessionStore, registry, attachments);
             var machines = new MachineSet(localMachine);
             board = new BoardTools(sessionStore, registry, boardTransitions, boardQueries, hostStop.Token);
-            var workflowCalls = new Assembly.Infrastructure.Workflows.WorkflowCalls(boardQueries, board.AnswerAsync);
+            var workflowCalls = new Assembly.Infrastructure.Workflows.WorkflowCalls(boardQueries, board.AnswerAsync, ownerStore: boardOwnerStore);
             machinesFeature = new MachinesFeature(machines, new MachineStatus(topics, []), () => { }, TimeProvider.System);
             ownerMachineCalls = new MachineCalls(engine, TimeProvider.System, launcher, options.Checkouts, answers,
                 new Assembly.Infrastructure.Engine.Handoff.NativeHandoffProducer(launcher, sessionStore));
@@ -272,7 +273,7 @@ public static class ServeRun
                 attachments, localMachine, terminals, git, checkoutWrites, prReader, topics, TimeProvider.System, Console.Out,
                 branches, workflowRecovery, ct: cancellationToken);
             app = ApiServer.Build(new ApiServices(hub, sessionStore, machines, attachments, token, mcp, db.Writer, topics,
-                [new Assembly.Infrastructure.Engine.Messages.MessagesCalls(engine, db), new EngineCalls(engine, TimeProvider.System, answers, door, workflowRecovery), new Assembly.Infrastructure.Engine.Workflows.WorkflowCalls(engine, resolveProject: project => Assembly.Infrastructure.Engine.Workflows.WorkflowCalls.DefinitionRoot(new ProjectRoots(projectStore), project), projects: projectStore), new SessionTitleCalls(engine, sessionStore), new Assembly.Infrastructure.Engine.Sessions.SessionOpenCalls(db, engine, sessionStore, machines), ownerMachineCalls,
+                [new Assembly.Infrastructure.Engine.Messages.MessagesCalls(engine, db), new EngineCalls(engine, TimeProvider.System, answers, door, workflowRecovery), new Assembly.Infrastructure.Engine.Workflows.WorkflowCalls(engine, resolveProject: project => Assembly.Infrastructure.Engine.Workflows.WorkflowCalls.DefinitionRoot(new ProjectRoots(projectStore), project), projects: projectStore, db: db, time: TimeProvider.System, proofRoot: Path.Combine(options.Home, "workflow-proof")), new SessionTitleCalls(engine, sessionStore), new Assembly.Infrastructure.Engine.Sessions.SessionOpenCalls(db, engine, sessionStore, machines), new Assembly.Infrastructure.Transcript.AgentsTranscriptFeature(db, engine, sessionStore, launcher), new Assembly.Infrastructure.Transcript.ProviderImportFeature(db, engine, sessionStore, launcher, TimeProvider.System, owningHome: owningHome), new Assembly.Infrastructure.SessionContext.SessionContextFeature(db, engine, store, sessionStore, attachments, new DiskPathProbe(), owningHome, options.Attachments), ownerMachineCalls,
                     sourceIntelligence, phone.AdminCalls, resourcesFeature, usageFeature, assistanceFeature, new ProvidersFeature(challenges, localEngineMachine: engine.Machine), new ProviderRuntimeCalls(engine.Machine, agents), new InstalledCalls(launcher, TimeProvider.System), new RemoteCliLocatorCalls(() => cliLocator!), new TerminalFeature(terminals), new ProcessesFeature(db, engine, sessionStore, projectStore, terminals, TimeProvider.System, trustedRemoteHost: true), workflowCalls,
                     new RowsFeature(hub, store, sessionStore, machines, new DiskPathProbe(), owningHome, sessionSources), new SessionsFeature(sessionStore, machines, sessionSources, projectRoots, engine.Machine, owningHome, remoteFolders: localFolders, mutations: railMutations),
                     new SendFeature(sessionStore, machines, hub, door), new Assembly.Application.Features.Chat.Sessions.Drafts.DraftsFeature(door), new ConfigFeature(sessionStore, machines, door), machinesFeature,

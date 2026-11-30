@@ -267,20 +267,15 @@
     const task = { key: taskKey.trim(), title: taskTitle.trim(), body: taskBody.trim() };
     if (!task.key || !task.title || !root || !workflowPath) return;
     await control('Starting workflow', async () => {
-      const created = await createWorkflowRun(
-        { repoRoot: root, workflowPath, task, input: {}, idempotencyKey: key('create') },
-        machine
-      );
+      const created = await createWorkflowRun({
+        repoRoot: root, workflowPath, task, input: {}, idempotencyKey: key('create'),
+        projectId: resolvedProjectId, ownerSessionId: sessionSelectionStore.selectedId
+      }, machine);
       if (!created) return null;
-      const started = await startWorkflowRun({ runId: created.id, idempotencyKey: key('start') }, machine);
-      return started ?? created;
+      if (created.state !== 'draft' && created.state !== 'paused') return created;
+      return (await startWorkflowRun({ runId: created.id, expectedVersion: created.engineVersion, epoch: created.engineOwnerEpoch, idempotencyKey: key('start') }, machine)) ?? created;
     });
-    if (!workflowRunsState.error) {
-      taskKey = '';
-      taskTitle = '';
-      taskBody = '';
-      composing = false;
-    }
+    if (!workflowRunsState.error) { taskKey = ''; taskTitle = ''; taskBody = ''; composing = false; }
   }
 
   async function safeRunMessages(runId: string, runMachine: string, signal: AbortSignal) {
@@ -558,6 +553,7 @@
               loading={shownTimeline?.loading ?? true}
               error={shownTimeline?.error ?? ''}
               local={!machine}
+              machine={selected.engineMachine ?? machine}
               onOpenStep={(nodeId) => (openStepId = nodeId)}
             />
           {/if}

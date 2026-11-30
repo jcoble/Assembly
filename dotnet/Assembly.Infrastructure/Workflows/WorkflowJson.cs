@@ -27,4 +27,12 @@ namespace Assembly.Infrastructure.Workflows;
 [JsonSerializable(typeof(BoardAnswerReceived))]
 [JsonSerializable(typeof(BoardUpdateArgs))]
 [JsonSerializable(typeof(BoardUpdateResult))]
+[JsonSerializable(typeof(BoardChangeCardArgs))]
+[JsonSerializable(typeof(BoardChangeCardResult))]
+[JsonSerializable(typeof(BoardAddNoteArgs))]
+[JsonSerializable(typeof(BoardOwnerNote))]
+[JsonSerializable(typeof(BoardAddNoteResult))]
+[JsonSerializable(typeof(BoardCardOverride))]
+[JsonSerializable(typeof(BoardOwnerStateArgs))]
+[JsonSerializable(typeof(BoardOwnerStateResult))]
 public partial class WorkflowJson : JsonSerializerContext;

@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Assembly.Application.Common.Calls;
+using Assembly.Application.Common.Database;
 using Assembly.Application.Common.Projects;
 using Assembly.Application.Features.Projects;
 using Assembly.Engine;
@@ -16,13 +17,16 @@ public sealed record WorkflowHistoryArgs(string RunId, string? After = null, int
 public sealed record WorkflowReceiptArgs(string ReceiptId, string? After = null, int Limit = 50, string? Machine = null);
 public sealed record WorkflowDefinitionsArgs(string? Project = null, string? After = null, int Limit = 50, string? Machine = null);
 
-/// <summary>Explicit owner reads of one Engine snapshot, locally or on the selected owning machine.</summary>
+/// <summary>Explicit owner reads and creation calls for Engine workflows, locally or on the selected owning machine.</summary>
 internal sealed partial class WorkflowCalls(EngineRuntime runtime, MachineForward? forward = null,
-    Func<string?, string>? resolveProject = null, ProjectStore? projects = null, RemoteConnections? connections = null) : IFeature
+    Func<string?, string>? resolveProject = null, ProjectStore? projects = null, RemoteConnections? connections = null,
+    IAppDatabase? db = null, TimeProvider? time = null, string? proofRoot = null, IReadOnlyList<string>? extraProofRoots = null) : IFeature
 {
     public void Register(ICallRegistry calls)
     {
         RegisterDefinitions(calls);
+        RegisterCreateRun(calls);
+        RegisterProofImage(calls);
         calls.Read("workflow", "settings", WorkflowReadCallsJson.Default.WorkflowSettingsArgs, WorkflowReadCallsJson.Default.JsonElement,
             (args, call) => ReadAsync(call, args.Machine, "settings",
                 JsonSerializer.SerializeToElement(new WorkflowSettingsArgs(), WorkflowReadCallsJson.Default.WorkflowSettingsArgs),
@@ -84,5 +88,8 @@ internal sealed partial class WorkflowCalls(EngineRuntime runtime, MachineForwar
 [JsonSerializable(typeof(WorkflowReceiptArgs))]
 [JsonSerializable(typeof(WorkflowDefinitionsArgs))]
 [JsonSerializable(typeof(WorkflowDefinitionsAtRootArgs))]
+[JsonSerializable(typeof(WorkflowCreateRunArgs))]
+[JsonSerializable(typeof(WorkflowReadProofImageArgs))]
+[JsonSerializable(typeof(WorkflowProofImageResult))]
 [JsonSerializable(typeof(JsonElement))]
 internal sealed partial class WorkflowReadCallsJson : JsonSerializerContext;

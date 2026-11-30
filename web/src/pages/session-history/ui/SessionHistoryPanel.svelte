@@ -387,7 +387,6 @@
   }}
 >
   <AlertDialog.Content
-    portalProps={{ disabled: true }}
     interactOutsideBehavior="close"
     escapeKeydownBehavior="close"
     class="rounded-lg bg-background text-foreground ring-[var(--color-border)] shadow-[var(--shadow-lg)]"

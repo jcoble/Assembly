@@ -107,8 +107,34 @@ export interface BuildBoardMachineSnapshot {
   };
 }
 
-export type BuildBoardCardAction = 'done' | 'snooze' | 'drop' | 'undo' | 'clear_done';
+export type BuildBoardCardAction = 'done' | 'edit' | 'snooze' | 'drop' | 'undo' | 'clear_done';
 export type BuildBoardStepDecision = 'approve' | 'deny' | 'retry' | 'continue' | 'stop';
+
+export interface BuildBoardCardEditPatch {
+  title?: string | null;
+  summary?: string | null;
+  state?: string | null;
+}
+
+export interface BuildBoardOwnerCardOverrideDto {
+  machineId: string;
+  taskKey: string;
+  snoozedUntilMs?: number | null;
+  droppedAtMs?: number | null;
+}
+
+export interface BuildBoardOwnerNoteDto {
+  id: string;
+  machineId: string;
+  target: string;
+  body: string;
+  createdAtMs: number;
+}
+
+export interface BuildBoardOwnerStateDto {
+  cardOverrides?: BuildBoardOwnerCardOverrideDto[];
+  notes?: BuildBoardOwnerNoteDto[];
+}
 
 export interface BuildBoardStepAction {
   decision: BuildBoardStepDecision;
@@ -281,6 +307,7 @@ export function assembleBuildBoardSnapshots(params: {
   sessions: readonly SessionSummary[];
   localMachine: string;
   todayMidnightMs: number;
+  ownerState?: BuildBoardOwnerStateDto | null;
 }): BuildBoardMachineSnapshot[] {
   const {
     boardPage,
@@ -290,12 +317,14 @@ export function assembleBuildBoardSnapshots(params: {
     sessionItems = [],
     sessions,
     localMachine,
-    todayMidnightMs
+    todayMidnightMs,
+    ownerState = null
   } = params;
   const byMachine = new Map<string, BuildBoardMachineSnapshot>();
+  const normalizeMachine = (machineId: string): string => (machineId === 'local' ? localMachine : machineId);
 
   const ensureMachine = (machineId: string): BuildBoardMachineSnapshot => {
-    const key = machineId === 'local' ? localMachine : machineId;
+    const key = normalizeMachine(machineId);
     let existing = byMachine.get(key);
     if (!existing) {
       existing = {
@@ -314,8 +343,34 @@ export function assembleBuildBoardSnapshots(params: {
     return existing;
   };
 
+  const overridesByCard = new Map<string, BuildBoardOwnerCardOverrideDto>();
+  for (const ov of ownerState?.cardOverrides ?? []) {
+    overridesByCard.set(`${normalizeMachine(ov.machineId)}::${ov.taskKey}`, ov);
+  }
+  const notesByTarget = new Map<string, BuildBoardNote[]>();
+  const sessionNoteTargets = new Map<string, Map<string, BuildBoardNote[]>>();
+  for (const raw of ownerState?.notes ?? []) {
+    const m = normalizeMachine(raw.machineId);
+    const note: BuildBoardNote = { id: raw.id, body: raw.body, created_at_ms: raw.createdAtMs };
+    const key = `${m}::${raw.target}`;
+    const list = notesByTarget.get(key);
+    if (list) list.push(note);
+    else notesByTarget.set(key, [note]);
+    if (raw.target.startsWith('session:')) {
+      let byTarget = sessionNoteTargets.get(m);
+      if (!byTarget) { byTarget = new Map(); sessionNoteTargets.set(m, byTarget); }
+      const sList = byTarget.get(raw.target);
+      if (sList) sList.push(note);
+      else byTarget.set(raw.target, [note]);
+    }
+  }
+
   const sessionById = new Map(sessions.map((s) => [s.id, s]));
   ensureMachine(localMachine);
+  for (const [m, targets] of sessionNoteTargets.entries()) {
+    const snap = ensureMachine(m);
+    for (const [target, notes] of targets.entries()) snap.value.session_notes.push({ target, notes });
+  }
 
   // 1. Project .NET `board/page` items + `board/task` questions/steps
   const rawItems = Array.isArray(boardPage?.items) ? (boardPage.items as Record<string, unknown>[]) : [];
@@ -325,6 +380,8 @@ export function assembleBuildBoardSnapshots(params: {
     const taskKey = str(task.taskKey);
     if (!taskKey) continue;
     const snap = ensureMachine(machineId);
+    const override = overridesByCard.get(`${snap.machine}::${taskKey}`);
+    if (override?.droppedAtMs != null) continue;
     const attentionGroup = num(summary.attentionGroup, 1);
     const prUrl = nullableStr(task.prUrl);
     const state = mapBoardTaskState(str(task.state, 'running'), attentionGroup, prUrl);
@@ -351,11 +408,11 @@ export function assembleBuildBoardSnapshots(params: {
       writer_name: creatorSession?.title ?? null,
       created_at_ms: num(task.startedAt, Date.now()),
       updated_at_ms: num(task.updatedAt, Date.now()),
-      snoozed_until_ms: null,
+      snoozed_until_ms: override?.snoozedUntilMs ?? null,
       run_state: null,
       run_step: null,
       session_state: creatorSession?.status ?? null,
-      notes: [],
+      notes: notesByTarget.get(`${snap.machine}::card:${taskKey}`) ?? [],
       stale: 0
     };
     snap.value.cards.push(card);
@@ -484,7 +541,7 @@ export function assembleBuildBoardSnapshots(params: {
         steps_total: steps.length,
         round: activeStep && typeof activeStep.value.round === 'number' ? activeStep.value.round : null,
         findings: null,
-        notes: []
+        notes: notesByTarget.get(`${snap.machine}::run:${runItem.key.id}`) ?? []
       });
     }
 
@@ -495,9 +552,10 @@ export function assembleBuildBoardSnapshots(params: {
       if (!needsOwner || isTerminal) continue;
       const linkedNeed = openNeedsByStep.get(`${runItem.key.machine}::${runItem.key.id}::${stepItem.key.id}`);
       const kind = str(sv.kind, 'gate');
+      const nodeId = str(sv.definitionKey, str(sv.name, stepItem.key.id));
       snap.value.steps.push({
         run_id: runItem.key.id,
-        node_id: str(sv.definitionKey, str(sv.name, stepItem.key.id)),
+        node_id: nodeId,
         engine_step_id: stepItem.key.id,
         engine_run_version: runItem.version,
         engine_owner_epoch: ownerEpoch,
@@ -517,7 +575,7 @@ export function assembleBuildBoardSnapshots(params: {
         workflow_name: runTitle,
         task_key: null,
         updated_at_ms: num(sv.updatedMs, num(v.updatedMs, Date.now())),
-        notes: []
+        notes: notesByTarget.get(`${snap.machine}::step:${runItem.key.id}/${nodeId}`) ?? []
       });
     }
   }

@@ -1,15 +1,15 @@
 /**
  * `.NET` WebSocket endpoints powering Session History (`sessions/rail`, `sessions/page`,
- * `engine/entity`, `engine/entities`, `git/checkouts`, `sessionRail` topic), plus typed
- * `backendGap()` boundaries for provider conversation import, session deletion, and host path open.
+ * `sessions/importProviderConversation`, `sessions/delete`, `native/openPath`,
+ * `native/revealInFinder`, `engine/entity`, `engine/entities`, `git/checkouts`, `sessionRail` topic).
  */
 
 import {
-  backendGap,
   fetchGitCheckouts,
   fetchSessionsPage,
   revealPathInHost,
   socketClient,
+  socketConnectionStore,
   type TopicEvent,
   type WireSessionDto
 } from '@/shared/api';
@@ -196,31 +196,75 @@ export async function fetchSessionHistoryCheckouts(
 
 export { revealPathInHost };
 
-/** Importing an external provider CLI transcript into Assembly is not wired in `.NET` yet. */
+export interface ProviderConversationImportResultDto {
+  sessionId: string;
+  importedRows: number;
+  alreadyExisted: boolean;
+  title?: string | null;
+  machine?: string | null;
+}
+
+export interface DeleteSessionResultDto {
+  ok: boolean;
+  deleted: boolean;
+  deletedIds: string[];
+}
+
+export interface OpenPathResultDto {
+  opened: boolean;
+  path: string;
+}
+
+function resolveRemoteMachine(machine: string | null | undefined): string | undefined {
+  const local = socketConnectionStore.localEngineMachine;
+  if (!machine || machine === 'local' || machine === local) return undefined;
+  return machine;
+}
+
+/** Imports an external provider CLI transcript into Assembly via `.NET` `sessions/importProviderConversation`. */
 export async function importProviderConversation(
-  _request: ProviderConversationImportRequest
-): Promise<never> {
-  return backendGap(
+  request: ProviderConversationImportRequest,
+  options: { signal?: AbortSignal } = {}
+): Promise<ProviderConversationImportResultDto> {
+  const remoteMachine = resolveRemoteMachine(request.machine);
+  const payload: Record<string, unknown> = {
+    provider: request.provider,
+    nativeSessionId: request.nativeSessionId,
+    transcriptPath: request.transcriptPath,
+    cwd: request.cwd
+  };
+  if (request.title) payload.title = request.title;
+  if (remoteMachine) payload.machine = remoteMachine;
+  return await socketClient.call<ProviderConversationImportResultDto>(
     'sessions',
     'importProviderConversation',
-    'mac-command-bar/src/lib/shell/history/components/HistoryPanel.svelte'
+    payload,
+    options
   );
 }
 
-/** Deleting an owned session record from History is not wired in `.NET` yet. */
-export async function deleteSessionHistoryRecord(_sessionId: string): Promise<never> {
-  return backendGap(
+/** Deletes an owned session record via Backend 1A's `.NET` `sessions/delete` RPC. */
+export async function deleteSessionHistoryRecord(
+  sessionId: string,
+  options: { signal?: AbortSignal } = {}
+): Promise<DeleteSessionResultDto> {
+  return await socketClient.call<DeleteSessionResultDto>(
     'sessions',
     'delete',
-    'mac-command-bar/src/lib/shell/history/sessionHistoryHost.ts'
+    { session: sessionId },
+    options
   );
 }
 
-/** Opening a local file or folder via the native OS handler is not wired via hybrid IPC yet. */
-export async function openPathInHost(_path: string): Promise<never> {
-  return backendGap(
-    'native',
-    'openPath',
-    'mac-command-bar/src/lib/shell/history/components/HistoryPanel.svelte'
-  );
+/** Opens a local file or folder via the host OS handler (`.NET` `native/openPath`). */
+export async function openPathInHost(
+  path: string,
+  options: { machine?: string | null; signal?: AbortSignal } = {}
+): Promise<OpenPathResultDto> {
+  const remoteMachine = resolveRemoteMachine(options.machine);
+  const payload: Record<string, unknown> = { path };
+  if (remoteMachine) payload.machine = remoteMachine;
+  return await socketClient.call<OpenPathResultDto>('native', 'openPath', payload, {
+    signal: options.signal
+  });
 }

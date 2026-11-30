@@ -188,6 +188,32 @@ public sealed class RemoteWorkflowMirror(string name, Func<RemoteConfig?> curren
         return result with { MachineId = Name };
     }
 
+    public async Task<BoardChangeCardResult> ChangeCardAsync(BoardChangeCardArgs args, CancellationToken cancel)
+    {
+        var socket = await ConnectedAsync(cancel);
+        var result = await CallAsync(socket, "changeCard", args with { MachineId = "local" }, WorkflowJson.Default.BoardChangeCardArgs,
+            WorkflowJson.Default.BoardChangeCardResult, cancel);
+        return result with { MachineId = Name };
+    }
+
+    public async Task<BoardAddNoteResult> AddNoteAsync(BoardAddNoteArgs args, CancellationToken cancel)
+    {
+        var socket = await ConnectedAsync(cancel);
+        var result = await CallAsync(socket, "addNote", args with { MachineId = "local" }, WorkflowJson.Default.BoardAddNoteArgs,
+            WorkflowJson.Default.BoardAddNoteResult, cancel);
+        return result with { Note = result.Note with { MachineId = Name } };
+    }
+
+    public async Task<BoardOwnerStateResult> OwnerStateAsync(CancellationToken cancel)
+    {
+        var socket = await ConnectedAsync(cancel);
+        var result = await CallAsync(socket, "ownerState", new BoardOwnerStateArgs("local"), WorkflowJson.Default.BoardOwnerStateArgs,
+            WorkflowJson.Default.BoardOwnerStateResult, cancel);
+        return new BoardOwnerStateResult(
+            result.CardOverrides.Select(item => item with { MachineId = Name }).ToArray(),
+            result.Notes.Select(item => item with { MachineId = Name }).ToArray());
+    }
+
     private async Task<ClientWebSocket> ConnectedAsync(CancellationToken cancel)
     {
         Reconnect();

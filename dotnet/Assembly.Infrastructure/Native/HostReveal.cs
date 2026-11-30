@@ -30,7 +30,7 @@ internal static class HostReveal
         if (path.StartsWith(RemotePrefix, StringComparison.OrdinalIgnoreCase))
             throw new CallFailed("Files on a remote machine cannot be revealed in the local file manager.", "remote_path");
 
-        if (path.Length > MaxPathLength || path.Contains('\0'))
+        if (path.Length > MaxPathLength || path.Contains('\0') || path.Any(char.IsControl))
             throw new CallBadArguments("Choose a valid local path.");
 
         if (!Path.IsPathFullyQualified(path))
@@ -71,6 +71,27 @@ internal static class HostReveal
         }
 
         throw new CallFailed("Revealing files in the local file manager is not supported on this platform.", "unsupported_platform");
+    }
+
+    internal static RevealCommand BuildOpenCommand(
+        string fullPath,
+        bool isDirectory,
+        bool isMacOs,
+        bool isLinux,
+        Func<string?> readDisplay)
+    {
+        var folder = isDirectory ? fullPath : (Path.GetDirectoryName(fullPath) ?? fullPath);
+        if (isMacOs)
+            return new RevealCommand("/usr/bin/open", [fullPath], folder);
+
+        if (isLinux)
+        {
+            if (string.IsNullOrWhiteSpace(readDisplay()))
+                throw new CallFailed("Cannot open this path because no graphical display is available.", "no_display");
+            return new RevealCommand("xdg-open", [fullPath], folder);
+        }
+
+        throw new CallFailed("Opening local paths is not supported on this platform.", "unsupported_platform");
     }
 
     internal static string? ReadLinuxDisplay()
