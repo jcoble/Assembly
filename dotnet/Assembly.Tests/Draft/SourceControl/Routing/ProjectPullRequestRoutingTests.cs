@@ -29,28 +29,28 @@ public sealed class ProjectPullRequestRoutingTests
         using var repo = new GitHistoryTestRepository();
         await repo.InitializeAsync();
         await repo.Run("remote", "add", "origin", "https://github.com/owner/repo");
-        var remoteGh = new HostedReads(); var desktopGh = new HostedReads();
+        var remoteGitHub = new HostedReads(); var desktopGitHub = new HostedReads();
         ICallRegistry? desktopCalls = null;
         hosts.Mac.AdditionalFeatures = calls => desktopCalls = calls;
         hosts.Remote.AdditionalFeatures = calls =>
         {
-            var reader = new PullRequestReader(repo.Git, remoteGh, repo.Root, new GitTextPatch(repo.Git));
+            var reader = new PullRequestReader(repo.Git, remoteGitHub, new GitTextPatch(repo.Git));
             var sources = new SessionRowSources(hosts.Remote.Fixture.Db, hosts.Remote.Sessions,
                 new MachineSet(new FakeMachine(null, hosts.Remote.Sessions)));
             var roots = new ProjectRoots(new ProjectStore(hosts.Remote.Fixture.Db, TimeProvider.System));
             new PullRequestsFeature(hosts.Remote.Sessions, reader, new(hosts.Remote.Sessions, hosts.Remote.Fixture.Db, remoteOperations, null, null, repo.Git),
-                new(hosts.Remote.Fixture.Db, roots, sources, hosts.Remote.Fixture.Machine, reader, null, null)).Register(calls);
+                new(hosts.Remote.Fixture.Db, roots, sources, hosts.Remote.Fixture.Machine, reader, null, null), repo.Git).Register(calls);
         };
         await hosts.Start(); await hosts.StartMirror();
         var store = new ProjectStore(hosts.Mac.Fixture.Db, TimeProvider.System);
         var project = hosts.Mac.Fixture.Db.Writer.Write("fixture.project", scope => store.AddOrRestore(scope,
             "workbox-test", repo.Root, "Remote project", "github.com/owner/repo").Project);
-        var readerLocal = new PullRequestReader(repo.Git, desktopGh, repo.Root, new GitTextPatch(repo.Git));
+        var readerLocal = new PullRequestReader(repo.Git, desktopGitHub, new GitTextPatch(repo.Git));
         var sourcesLocal = new SessionRowSources(hosts.Mac.Fixture.Db, hosts.Mac.Sessions,
             new MachineSet(new FakeMachine(null, hosts.Mac.Sessions)), hosts.Connections);
         var projectReads = new ProjectPullRequestReads(hosts.Mac.Fixture.Db, new ProjectRoots(store), sourcesLocal,
             hosts.Mac.Fixture.Machine, readerLocal, hosts.Mac.Forwarder, hosts.Connections);
-        new PullRequestsFeature(hosts.Mac.Sessions, readerLocal, new(hosts.Mac.Sessions, hosts.Mac.Fixture.Db, localOperations, hosts.Mac.Forwarder, hosts.Connections, repo.Git), projectReads).Register(desktopCalls!);
+        new PullRequestsFeature(hosts.Mac.Sessions, readerLocal, new(hosts.Mac.Sessions, hosts.Mac.Fixture.Db, localOperations, hosts.Mac.Forwarder, hosts.Connections, repo.Git), projectReads, repo.Git).Register(desktopCalls!);
         var source = hosts.Mac.Fixture.Db.QueryFirst("SELECT machine,generation,name FROM engine_mirror WHERE state='live' AND name='workbox-test'",
             row => new ExpectedSource(row.Text(0), row.Long(1), row.Text(2)), default)!;
         using var socket = await ApiTests.OpenOwnerSocketAsync(hosts.Mac.Address, "isolated-token", "/socket/bulk");
@@ -58,35 +58,45 @@ public sealed class ProjectPullRequestRoutingTests
         var result = ApiTests.Result(await ApiTests.SocketRequestAsync(socket, 1, "git", "pr", JsonSerializer.Serialize(args, PullRequestCallsJson.Default.DetailArgs)));
         Assert.Equal("owner/repo", result.GetProperty("repository").GetString());
         Assert.Equal(repo.Root, result.GetProperty("localRoot").GetString());
-        Assert.Equal(0, desktopGh.Reads);
-        Assert.Equal(3, remoteGh.Reads);
-        Assert.All(remoteGh.Roots, root => Assert.Equal(repo.Root, root));
+        Assert.Equal(0, remoteGitHub.Reads);
+        Assert.Equal(3, desktopGitHub.Reads);
         var refused = await ApiTests.SocketRequestAsync(socket, 2, "git", "pr", JsonSerializer.Serialize(args with { ExpectedSource = source with { Generation = source.Generation + 1 } }, PullRequestCallsJson.Default.DetailArgs));
         Assert.Equal("source_changed", refused.GetProperty("code").GetString());
-        Assert.Equal(3, remoteGh.Reads);
+        Assert.Equal(3, desktopGitHub.Reads);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        remoteGh.BeforeRead = async () => { remoteGh.BeforeRead = null; entered.TrySetResult(); await release.Task; };
+        desktopGitHub.BeforeRead = async () => { desktopGitHub.BeforeRead = null; entered.TrySetResult(); await release.Task; };
         var pending = ApiTests.SocketRequestAsync(socket, 3, "git", "pr", JsonSerializer.Serialize(args, PullRequestCallsJson.Default.DetailArgs));
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
         hosts.Mac.Fixture.Db.Writer.Write("fixture.remove-project", scope => store.Remove(scope, project.Id, false));
         release.TrySetResult();
         var removed = await pending;
         Assert.Equal("source_changed", removed.GetProperty("code").GetString());
-        Assert.Equal(6, remoteGh.Reads);
-        Assert.Equal(0, desktopGh.Reads);
+        Assert.Equal(6, desktopGitHub.Reads);
+        Assert.Equal(0, remoteGitHub.Reads);
     }
 
-    private sealed class HostedReads : IGh
+    private sealed class HostedReads : IGitHubApi
     {
         internal int Reads;
         internal Func<Task>? BeforeRead;
-        internal readonly List<string> Roots = [];
-        public async Task<GhRun> RunAsync(string folder, IReadOnlyList<string> args, string? input, TimeSpan limit, CancellationToken ct)
+        public void RequireSignedIn() { }
+        public async Task<JsonElement> PostGraphQlAsync(JsonElement body, CancellationToken ct)
         {
-            Reads++; Roots.Add(folder);
+            Reads++;
             if (BeforeRead is { } before) await before();
-            return new GhRun(0, args[0] == "pr" ? """{"number":7,"title":"Remote PR","headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","baseRefOid":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","state":"OPEN"}""" : "[]", "");
+            return Parse("""{"data":{"repository":{"pullRequest":{"number":7,"title":"Remote PR","headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","baseRefOid":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","state":"OPEN"}}}}""");
         }
+        public async Task<JsonElement> GetJsonAsync(string path, CancellationToken ct)
+        {
+            Reads++;
+            if (BeforeRead is { } before) await before();
+            return Parse("[]");
+        }
+        public Task<ReadOnlyMemory<byte>> ReadRawAsync(string path, CancellationToken ct) =>
+            Task.FromResult<ReadOnlyMemory<byte>>(Array.Empty<byte>());
+        public Task<JsonElement> SendWriteAsync(HttpMethod method, string path, JsonElement body, CancellationToken ct) =>
+            throw new NotSupportedException();
+        private static JsonElement Parse(string json) { using var doc = JsonDocument.Parse(json); return doc.RootElement.Clone(); }
     }
 }

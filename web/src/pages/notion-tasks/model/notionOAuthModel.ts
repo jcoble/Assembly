@@ -9,6 +9,7 @@ import {
   claimNotionOAuth,
   type NotionOAuthStartDto
 } from '@/shared/api';
+import { openExternalUrl } from '@/shared/native-host';
 import { mapNotionSettings, type NotionTaskSettings } from './notionTasksModel';
 
 export interface ActiveNotionOAuthAttempt {
@@ -23,8 +24,7 @@ export interface NotionOAuthCallbackPayload {
 }
 
 export function openExternalNotionUrl(url: string): void {
-  if (typeof window === 'undefined' || !url) return;
-  window.open(url, '_blank', 'noopener,noreferrer');
+  openExternalUrl(url);
 }
 
 export async function startNotionOAuth(signal?: AbortSignal): Promise<ActiveNotionOAuthAttempt> {

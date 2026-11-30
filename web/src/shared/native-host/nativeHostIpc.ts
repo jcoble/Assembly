@@ -28,6 +28,19 @@ export function focusNativeWebView(): void {
   postHybridIpc({ t: 'focus_web' });
 }
 
+/**
+ * Opens an external `http://` or `https://` URL in the OS browser via the native GPUI host,
+ * falling back to `window.open` only when running standalone outside the native host.
+ */
+export function openExternalUrl(url: string): void {
+  if (typeof window === 'undefined' || !url) return;
+  if (window.ipc?.postMessage) {
+    postHybridIpc({ t: 'open_external_url', url });
+    return;
+  }
+  window.open(url, '_blank', 'noopener,noreferrer');
+}
+
 export type HybridHostEvent =
   | {
       type: 'sessionCommitted';
@@ -46,6 +59,27 @@ export type HybridHostEvent =
 type HybridHostListener = (event: HybridHostEvent) => void;
 
 const hostListeners = new Set<HybridHostListener>();
+
+function dispatchOAuthCallbackIfMatched(raw: unknown): boolean {
+  if (typeof window === 'undefined' || !raw || typeof raw !== 'object') return false;
+  const candidate = raw as Record<string, unknown>;
+  if (
+    candidate.type === 'oauthCallback' &&
+    (candidate.event === 'assembly:github-oauth' || candidate.event === 'assembly:notion-oauth') &&
+    typeof candidate.state === 'string' &&
+    typeof candidate.claimCode === 'string' &&
+    candidate.state.length > 0 &&
+    candidate.claimCode.length > 0
+  ) {
+    window.dispatchEvent(
+      new CustomEvent(candidate.event, {
+        detail: { state: candidate.state, claimCode: candidate.claimCode }
+      })
+    );
+    return true;
+  }
+  return false;
+}
 
 function parseHybridHostEvent(raw: unknown): HybridHostEvent | null {
   if (!raw || typeof raw !== 'object') return null;
@@ -77,6 +111,7 @@ function parseHybridHostEvent(raw: unknown): HybridHostEvent | null {
 function ensureHostSyncGlobal(): void {
   if (typeof window === 'undefined' || window.__assemblyHybridSync) return;
   window.__assemblyHybridSync = (raw: unknown) => {
+    if (dispatchOAuthCallbackIfMatched(raw)) return;
     const parsed = parseHybridHostEvent(raw);
     if (!parsed) return;
     for (const listener of hostListeners) {

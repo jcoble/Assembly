@@ -1,6 +1,5 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using System.Text.Json.Serialization.Metadata;
 using Assembly.Application.Common.Calls;
 using Assembly.Application.Common.Database;
 using Assembly.Application.Common.Projects;
@@ -11,36 +10,53 @@ using Assembly.Infrastructure.Remote;
 
 namespace Assembly.Infrastructure.Chat.SourceControl;
 
-/// <summary>Project-only PR reads retain the registry tuple and the original owning Engine source.</summary>
+/// <summary>Project-only PR reads verify origin on the owning machine and execute GitHub API calls on Desktop.</summary>
 internal sealed class ProjectPullRequestReads(IAppDatabase db, IProjectRoots roots, SessionRowSources sources,
     string machine, PullRequestReader reader, MachineForward? forward, RemoteConnections? connections)
 {
     internal Task<PullRequestDetail> DetailAsync(string projectId, ExpectedSource source, int number, CallContext call) =>
-        Read(projectId, source, call, "project_pr", target => new OwnerDetail(target.Source.Machine, projectId, target.Root.RootPath, target.Repository, number,
-            new(target.Source.Machine, 0, null)), ProjectPrJson.Default.OwnerDetail, ProjectPrJson.Default.PullRequestDetail,
-            target => reader.ProjectDetailAsync(target.Root.RootPath, target.Repository, number, call.Cancellation));
+        ReadAsync(projectId, source, call,
+            target => reader.ProjectDetailAsync(target.Root.RootPath, target.Repository, number, call.Cancellation),
+            (target, ct) => reader.DetailForRepositoryAsync(target.Root.RootPath, target.Repository, number, ct));
 
     internal Task<PrFileContext> FileAsync(string projectId, ExpectedSource source, int number, string path, string baseSha, string headSha, CallContext call) =>
-        Read(projectId, source, call, "project_prFile", target => new OwnerFile(target.Source.Machine, projectId, target.Root.RootPath, target.Repository, number,
-            path, baseSha, headSha, new(target.Source.Machine, 0, null)), ProjectPrJson.Default.OwnerFile, ProjectPrJson.Default.PrFileContext,
-            target => reader.ProjectFileAsync(target.Root.RootPath, target.Repository, number, path, baseSha, headSha, call.Cancellation));
+        ReadAsync(projectId, source, call,
+            target => reader.ProjectFileAsync(target.Root.RootPath, target.Repository, number, path, baseSha, headSha, call.Cancellation),
+            (target, ct) => reader.FileForRepositoryAsync(target.Root.RootPath, target.Repository, number, path, baseSha, headSha, ct));
 
-    private async Task<TResult> Read<TArgs, TResult>(string id, ExpectedSource source, CallContext call, string method,
-        Func<Target, TArgs> request, JsonTypeInfo<TArgs> input, JsonTypeInfo<TResult> output, Func<Target, Task<TResult>> local)
+    private async Task<TResult> ReadAsync<TResult>(string id, ExpectedSource source, CallContext call,
+        Func<Target, Task<TResult>> local, Func<Target, CancellationToken, Task<TResult>> remoteDesktop)
     {
         using var target = await CaptureAsync(id, source, call);
         call.SourceGuard = target.Retain();
         TResult result;
-        if (target.Owner is null) result = await local(target);
+        if (target.Owner is null)
+        {
+            result = await local(target);
+        }
         else
         {
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(call.Cancellation, target.Changed);
-            var answer = await forward!.CallAsync(target.Owner.Engine, "git", method, JsonSerializer.SerializeToElement(request(target), input), true,
-                stop.Token, target.Owner.Socket, target.Owner.Binding, target.Live);
-            result = answer.Deserialize(output) ?? throw Changed();
+            await VerifyRemoteOriginAsync(target, stop.Token);
+            result = await remoteDesktop(target, stop.Token);
         }
         target.EnsureCurrent();
         return result;
+    }
+
+    internal async Task VerifyRemoteOriginAsync(Target target, CancellationToken ct)
+    {
+        if (target.Owner is null) return;
+        target.EnsureCurrent();
+        var request = new OwnerOrigin(target.Source.Machine, target.Root.Id, target.Root.RootPath, target.Repository,
+            new(target.Source.Machine, 0, null));
+        var answer = await forward!.CallAsync(target.Owner.Engine, "git", "project_origin",
+            JsonSerializer.SerializeToElement(request, ProjectPrJson.Default.OwnerOrigin), false,
+            ct, target.Owner.Socket, target.Owner.Binding, target.Live);
+        var info = answer.Deserialize(ProjectPrJson.Default.GitOriginInfo) ?? throw Changed();
+        if (!string.Equals(GitHubRepository.Parse(info.Repository), target.Repository, StringComparison.OrdinalIgnoreCase))
+            throw Changed();
+        target.EnsureCurrent();
     }
 
     internal async Task<Target> CaptureAsync(string id, ExpectedSource source, CallContext call)
@@ -87,21 +103,16 @@ internal sealed class ProjectPullRequestReads(IAppDatabase db, IProjectRoots roo
         catch { sourceGuard.Dispose(); throw; }
     }
 
-    internal async Task<PullRequestDetail> OwnerDetailAsync(OwnerDetail args, CallContext call)
+    internal async Task<PullRequestsFeature.GitOriginInfo> OwnerOriginAsync(OwnerOrigin args, CallContext call)
     {
-        await RequireOwner(args.TargetMachine, args.ProjectId, args.Root, args.Repository, args.ExpectedSource, call);
-        return await reader.ProjectDetailAsync(args.Root, args.Repository, args.Number, call.Cancellation);
-    }
-    internal async Task<PrFileContext> OwnerFileAsync(OwnerFile args, CallContext call)
-    {
-        await RequireOwner(args.TargetMachine, args.ProjectId, args.Root, args.Repository, args.ExpectedSource, call);
-        return await reader.ProjectFileAsync(args.Root, args.Repository, args.Number, args.Path, args.BaseSha, args.HeadSha, call.Cancellation);
-    }
-    private async Task RequireOwner(string destination, string projectId, string root, string repository, ExpectedSource source, CallContext call)
-    {
-        using var target = await CaptureOwnerAsync(destination, projectId, root, repository, source, call);
+        using var target = await CaptureOwnerAsync(args.TargetMachine, args.ProjectId, args.Root, args.Repository, args.ExpectedSource, call);
         call.SourceGuard = target.Retain();
+        var actual = await reader.RepositoryAsync(args.Root, call.Cancellation);
+        if (!string.Equals(actual, target.Repository, StringComparison.OrdinalIgnoreCase))
+            throw new CallFailed("The project repository changed. Refresh and try again.", "source_changed");
+        return new(actual, args.Root);
     }
+
     internal async Task<Target> CaptureOwnerAsync(string destination, string projectId, string root, string repository, ExpectedSource source, CallContext call)
     {
         if (call.Peer is not OwnerPeer || destination != machine || source != new ExpectedSource(machine, 0, null) ||
@@ -116,6 +127,7 @@ internal sealed class ProjectPullRequestReads(IAppDatabase db, IProjectRoots roo
         }
         catch { guard.Dispose(); throw; }
     }
+
     internal sealed class Target(ProjectRoot root, string repository, ExpectedSource source,
         RemoteConnections.ProjectOwner? owner, EngineMirror.LiveMirrorBinding? live, IExpectedSourceGuard guard, Action ensure, Action ensureOwner) : IDisposable
     {
@@ -143,16 +155,13 @@ internal sealed class ProjectPullRequestReads(IAppDatabase db, IProjectRoots roo
             public void Dispose() => Interlocked.Exchange(ref _owned, null)?.Dispose();
         }
     }
+
     private static CallFailed Changed() => new("The selected project or its owning source changed. Refresh and try again.", "source_changed");
-    internal sealed record OwnerDetail([property: JsonRequired] string TargetMachine, [property: JsonRequired] string ProjectId,
-        [property: JsonRequired] string Root, [property: JsonRequired] string Repository, int Number, [property: JsonRequired] ExpectedSource ExpectedSource);
-    internal sealed record OwnerFile([property: JsonRequired] string TargetMachine, [property: JsonRequired] string ProjectId,
-        [property: JsonRequired] string Root, [property: JsonRequired] string Repository, int Number, [property: JsonRequired] string Path,
-        [property: JsonRequired] string BaseSha, [property: JsonRequired] string HeadSha, [property: JsonRequired] ExpectedSource ExpectedSource);
+    internal sealed record OwnerOrigin([property: JsonRequired] string TargetMachine, [property: JsonRequired] string ProjectId,
+        [property: JsonRequired] string Root, [property: JsonRequired] string Repository, [property: JsonRequired] ExpectedSource ExpectedSource);
 }
+
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
-[JsonSerializable(typeof(ProjectPullRequestReads.OwnerDetail))]
-[JsonSerializable(typeof(ProjectPullRequestReads.OwnerFile))]
-[JsonSerializable(typeof(PullRequestDetail))]
-[JsonSerializable(typeof(PrFileContext))]
+[JsonSerializable(typeof(ProjectPullRequestReads.OwnerOrigin))]
+[JsonSerializable(typeof(PullRequestsFeature.GitOriginInfo))]
 internal sealed partial class ProjectPrJson : JsonSerializerContext;

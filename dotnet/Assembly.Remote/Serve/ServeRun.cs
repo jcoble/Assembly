@@ -48,6 +48,7 @@ using Assembly.Infrastructure.Projects;
 using Assembly.Infrastructure.Processes;
 using Assembly.Infrastructure.Chat.SourceControl;
 using Assembly.Infrastructure.Chat.Worktrees;
+using Assembly.Application.Common.GitHub;
 using Assembly.Application.Features.Chat.SourceControl.PullRequests;
 using Assembly.Infrastructure.Updates;
 using Assembly.Remote.Cli;
@@ -219,11 +220,10 @@ public static class ServeRun
             var git = new GitCli();
             branches = new SessionBranches(cutover, git, Console.Out);
             hub.Committed += branches.RowsCommitted;
-            var gh = new GhCli();
             gitOperations = new GitOperations(work, topics, TimeProvider.System, engine.Machine);
             var patches = new GitTextPatch(git);
-            var prReader = new PullRequestReader(git, gh, options.Home, patches);
-            var prWriter = new PullRequestWriter(git, gh, prReader);
+            var prReader = new PullRequestReader(git, UnavailableGitHubApi.Instance, patches);
+            var prWriter = new PullRequestWriter(git, UnavailableGitHubApi.Instance, prReader);
             var sessionGit = new GitSessionOperations(sessionStore, git, prWriter, checkoutWrites, gitOperations, new(git, utility), prReader, db);
             var localFolders = new LocalProjectFolders(git);
             var projectFolders = new ProjectFolderCreation(localFolders, new GitWriter(git), checkoutWrites, gitOperations);
@@ -264,7 +264,7 @@ public static class ServeRun
                     new WorktreesFeature(sessionStore, git, checkoutWrites, gitRoutes, utility, worktreeStarter, TimeProvider.System,
                         () => ReadPreferenceString(preferences, "defaultAgent")),
                     gitRoutes, new SourceControlWrites(sessionStore, git, checkoutWrites, TimeProvider.System, gitRoutes, branches),
-                    new PullRequestsFeature(sessionStore, prReader, gitRoutes, projectPrReads), new FoldersFeature(localFolders),
+                    new PullRequestsFeature(sessionStore, prReader, gitRoutes, projectPrReads, git, checkoutWrites), new FoldersFeature(localFolders),
                     new GitProjectOperations(gitOperations, projectFolders, sessionGit, gitRoutes, projectPrActions)],
                 board, Engine: engine), options.Port, out _);
             using var stopping = app.Lifetime.ApplicationStopping.Register(() => { _ = BeginStop(); });

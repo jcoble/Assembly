@@ -38,6 +38,32 @@ fn a_callback_never_prints_its_secrets() {
 }
 
 #[test]
+fn a_github_sign_in_callback_parses_and_redacts_secrets() {
+    let route = parse_external("assembly://github-oauth?state=state123&code=claim456");
+    assert_eq!(
+        route,
+        ExternalRoute::GitHubOAuth {
+            state: "state123".into(),
+            claim_code: "claim456".into(),
+        }
+    );
+    let debug = format!("{route:?}");
+    assert_eq!(debug, "GitHubOAuth");
+    assert!(!debug.contains("state123"));
+    assert!(!debug.contains("claim456"));
+    for bad in [
+        "assembly://github-oauth?state=abc",
+        "assembly://github-oauth?state=abc&code=",
+        "assembly://github-oauth?state=a&state=b&code=c",
+        "assembly://github-oauth?state=a&code=c&extra=1",
+        "assembly://user:pw@github-oauth?state=a&code=c",
+        "assembly://github-oauth/evil?state=a&code=c",
+    ] {
+        assert_eq!(parse_external(bad), ExternalRoute::Unsupported, "{bad}");
+    }
+}
+
+#[test]
 fn malicious_or_unknown_links_are_refused() {
     for url in [
         "assembly://notion-oauth?state=abc",

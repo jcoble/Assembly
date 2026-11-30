@@ -143,9 +143,9 @@ public sealed class FirstSendCheckoutTests : IDisposable
         var writes = new CheckoutWrites();
         var writer = new GitWriter(git);
         var coordinator = new NewProjectCoordinator(projects, owner.Fixture.Db, folders, writer, writes, operations, hosts.Connections);
-        var gh = new GhCli();
-        var prReader = new PullRequestReader(git, gh, _home.FullName, new GitTextPatch(git));
-        var prs = new PullRequestWriter(git, gh, prReader);
+        var github = Assembly.Application.Common.GitHub.UnavailableGitHubApi.Instance;
+        var prReader = new PullRequestReader(git, github, new GitTextPatch(git));
+        var prs = new PullRequestWriter(git, github, prReader);
         var utilityPreferences = new Assembly.Application.Features.Preferences.PreferenceStore(owner.Fixture.Db);
         var utility = new Assembly.Infrastructure.Agents.AcpUtilityModel([], () => utilityPreferences.Read("utilityModel"), TimeProvider.System, TextWriter.Null);
         var routes = new SourceControlFeature(owner.Sessions, owner.Fixture.Db, operations, owner.Forwarder, hosts.Connections, git);

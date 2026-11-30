@@ -48,7 +48,7 @@ public sealed partial class GitSocketTests : IAsyncLifetime
         routes.Register(calls);
         new SourceControlWrites(_sessions, new GitCli(), new CheckoutWrites(), TimeProvider.System, routes).Register(calls);
         var prGit = new GitCli();
-        var prReader = new PullRequestReader(prGit, new SocketGh(), _checkouts.FullName, new GitTextPatch(prGit));
+        var prReader = new PullRequestReader(prGit, new SocketGitHub(), new GitTextPatch(prGit));
         var projectRoots = new Assembly.Infrastructure.Projects.ProjectRoots(new Assembly.Application.Features.Projects.ProjectStore(_db, TimeProvider.System));
         var sources = new Assembly.Infrastructure.Engine.Sessions.SessionRowSources(_db, _sessions,
             new Assembly.Application.Common.Machines.MachineSet(new Assembly.Tests.Draft.Base.Chat.FakeMachine(null, _sessions)));

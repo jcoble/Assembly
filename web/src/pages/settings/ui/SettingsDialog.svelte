@@ -36,6 +36,7 @@
   import { utilityModelStore } from '../model/utilityModelStore.svelte';
   import HelperSessionSettings from './HelperSessionSettings.svelte';
   import ProviderList from './ProviderList.svelte';
+  import SettingsGitHubCard from './SettingsGitHubCard.svelte';
   import SettingsPreferenceControls from './SettingsPreferenceControls.svelte';
   import SettingsUpdatesControls from './SettingsUpdatesControls.svelte';
   import SettingsUtilityModelControls from './SettingsUtilityModelControls.svelte';
@@ -339,6 +340,8 @@
                   {#each card.rowIds as id (id)}
                     {#if id === 'providers'}
                       <ProviderList />
+                    {:else if id === 'github-account'}
+                      <SettingsGitHubCard />
                     {:else if id === 'api-endpoints' || id === 'plugins'}
                       <EmptyState
                         title={id === 'plugins' ? 'No plugins installed' : 'No API endpoints'}

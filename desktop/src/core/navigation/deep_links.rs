@@ -8,7 +8,9 @@ use super::external_urls::{ExternalRoute, parse_external};
 use super::file_link;
 use super::waiting_session_link;
 use crate::core::intents::open_url::OpenUrl;
+use crate::core::native_views::shared_webview::SharedWebView;
 use crate::core::state::selected_session::SelectedSession;
+use crate::features::shell::hybrid_frame;
 use crate::features::tasks::tasks_pane::{self, NOT_OPENABLE};
 
 /// Carries out a route.
@@ -22,12 +24,37 @@ pub fn handle_route(route: ExternalRoute, cx: &mut App) {
             file_link::open(path, machine, from, (None, None), cx)
         }
         ExternalRoute::NotionOAuth { state, claim_code } => {
-            tasks_pane::receive_sign_in(state, claim_code, cx)
+            if hybrid_frame::is_mounted(cx) {
+                // Forward the callback into the SvelteKit shell without logging secrets.
+                push_hybrid_oauth("assembly:notion-oauth", state, claim_code, cx);
+            } else {
+                tasks_pane::receive_sign_in(state, claim_code, cx);
+            }
+        }
+        ExternalRoute::GitHubOAuth { state, claim_code } => {
+            if hybrid_frame::is_mounted(cx) {
+                // Forward the callback into the SvelteKit shell without logging secrets.
+                push_hybrid_oauth("assembly:github-oauth", state, claim_code, cx);
+            }
         }
         ExternalRoute::Task { page_id } => tasks_pane::open_task_link(page_id, cx),
         ExternalRoute::NotFullPath => show_notice(file_link::NOT_FULL_PATH.into(), cx),
         ExternalRoute::Unsupported => show_notice(NOT_OPENABLE.into(), cx),
     }
+}
+
+/// Pushes an OAuth deep-link callback (`state` + one-time `claimCode`) to the hosted SvelteKit window
+/// so its coordinator can finish claiming the token over the socket. Neither value is ever logged.
+fn push_hybrid_oauth(event: &str, state: String, claim_code: String, cx: &App) {
+    SharedWebView::push_hybrid_event(
+        &serde_json::json!({
+            "type": "oauthCallback",
+            "event": event,
+            "state": state,
+            "claimCode": claim_code,
+        }),
+        cx,
+    );
 }
 
 /// Carries out an `assembly://` address clicked inside the app. False when it isn't one the app accepts. A click runs
