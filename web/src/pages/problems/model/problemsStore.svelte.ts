@@ -368,10 +368,8 @@ export function describeProblemsEmptyState(
       };
     case 'desktop-only':
       return {
-        headline: 'Diagnostics not yet available',
-        hint:
-          unavailableReason ??
-          'Language-server workspace diagnostics are not yet wired on the .NET backend.'
+        headline: 'Diagnostics unavailable',
+        hint: unavailableReason ?? 'Language-server diagnostics are unavailable for this workspace.'
       };
     case 'load-failed':
       return {

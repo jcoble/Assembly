@@ -14,7 +14,6 @@ import {
   resolveExpectedSourceForTarget
 } from '@/entities/git-repository';
 import {
-  backendGap,
   readWorkspaceSnapshot,
   runChunkedUpload,
   saveWorkspaceSnapshot,
@@ -336,7 +335,62 @@ export async function persistEditorWorkspaceSnapshot(
   return await saveWorkspaceSnapshot({ ...key, expectedRevision, snapshot }, { signal });
 }
 
-/** Binary raster image read is not exposed over `.NET` `files/*` yet (`files/read` is UTF-8 text). */
-export async function readEditorBinaryImage(_path: string): Promise<never> {
-  return backendGap('files', 'readBinary', 'shell/files/components/EditorPanel.svelte');
+export interface EditorBinaryFileReadResult {
+  mimeType: string;
+  size: number;
+  revision: string;
+  base64: string;
+  owner: FileOwnershipDto;
+}
+
+/** Reads a bounded binary/image file over `/socket/bulk`, honoring `expectedOwner` and `expectedSource`. */
+export async function readEditorBinaryImage(args: {
+  target: WorkbenchTarget;
+  relativePath: string;
+  expectedOwner?: FileOwnershipDto | null;
+  signal?: AbortSignal;
+}): Promise<EditorBinaryFileReadResult> {
+  const session = workbenchTargetSessionField(args.target);
+  const key = `editor:readBinary:${workbenchTargetKey(args.target)}:${args.relativePath}`;
+  try {
+    const owner =
+      args.expectedOwner ??
+      (await defaultEditorFileIoTransport.resolveOwner(args.target, args.signal));
+    if (args.signal?.aborted) throw new Error('Read aborted');
+    const expectedSource = await defaultEditorFileIoTransport.resolveExpectedSource(
+      args.target,
+      args.signal
+    );
+    if (args.signal?.aborted) throw new Error('Read aborted');
+
+    const payload = await socketClient.call<{
+      mimeType: string;
+      size: number;
+      revision: string;
+      base64: string;
+    }>(
+      'files',
+      'readBinary',
+      {
+        session,
+        path: args.relativePath,
+        expectedOwner: owner,
+        ...(expectedSource ? { expectedSource } : {})
+      },
+      { channel: 'bulk', signal: args.signal, key }
+    );
+    return { ...payload, owner };
+  } catch (error) {
+    invalidateExpectedSourceIfStale(error, args.target.machine);
+    throw error;
+  }
+}
+
+export function base64ToBlobUrl(base64: string, mimeType: string): string {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return URL.createObjectURL(new Blob([bytes], { type: mimeType }));
 }

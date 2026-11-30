@@ -34,6 +34,7 @@ internal sealed partial class RemoteMachine
                     pending.Completion.TrySetException(new MachineUnreachable(_name, $"{_name}: machine socket closed", mayHaveBeenSent: pending.Sent));
                 _calls.Clear();
                 CloseGitSubscriptions(_socket);
+                CloseTopicForwardSubscriptions(_socket);
                 _socketFailure = null;
                 InvalidateEngine();
                 _socket = socket;
@@ -331,6 +332,7 @@ internal sealed partial class RemoteMachine
                                 _log.WriteLine($"remote {_name}: engine stream fell behind; it resumes from its cursor");
                         }
                         else if (ReceiveProviderRuntime(frame, socket)) { }
+                        else if (ReceiveTopicForward(frame, socket)) { }
                         else if ((frame.TryGetProperty("sub", out var gitId) || frame.TryGetProperty("id", out gitId)) &&
                             _gitSubscriptions.TryGetValue(gitId.GetInt64(), out var git) && ReferenceEquals(git.Socket, socket))
                         {
@@ -410,6 +412,7 @@ internal sealed partial class RemoteMachine
                             pending.Completion.TrySetException(new MachineUnreachable(_name, $"{_name}: machine socket closed", mayHaveBeenSent: pending.Sent));
                         _calls.Clear();
                         CloseGitSubscriptions(socket);
+                        CloseTopicForwardSubscriptions(socket);
                     }
                     socket?.Dispose();
                 }

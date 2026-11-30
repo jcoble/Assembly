@@ -1,21 +1,21 @@
 /**
  * Source intelligence service for the Code Editor (`pages/code-editor/`).
  *
- * Uses live `.NET` `files/read` for external Peek previews and routes LSP lookups
- * through the typed `backendGap()` functions in `codeEditorLspSocket.ts` +
- * `@/shared/api` (`fetchSourceDiagnostics`, `fetchSourceReferenceCounts`,
- * `setLanguageServersEnabled`), catching `BackendGapError` gracefully so editing
- * remains fast, silent, and error-free until `.NET` LSP RPCs land.
+ * Routes external Peek previews over `/socket/bulk` (`files/read`), LSP lookups over
+ * live `.NET` `sourceIntelligence/*` RPCs with `{ key }` superseding cancellation,
+ * reference counts through bounded project scans, and server status updates through the
+ * `sourceIntelligence-lspStatus` push topic (zero polling).
  */
 
 import {
-  BackendGapError,
-  fetchSourceDiagnostics,
+  closeSourceDocument,
   fetchSourceReferenceCounts,
-  setLanguageServersEnabled as callSetLanguageServersEnabled
+  setLanguageServersEnabled as callSetLanguageServersEnabled,
+  type SourceTargetRouteOptions
 } from '@/shared/api';
-import type { WorkbenchTarget } from '@/shared/routing';
+import { workbenchTargetSessionField, type WorkbenchTarget } from '@/shared/routing';
 import {
+  lookupSourceFileDiagnostics,
   lookupSourceLspCompletions,
   lookupSourceLspDefinitions,
   lookupSourceLspDocumentHighlights,
@@ -31,6 +31,7 @@ import { readEditorFileOverSocket } from '../api/codeEditorSocket';
 import { sourceRecordFromPath } from './codeEditorLanguage';
 import type { LanguageServerStatusMessage } from './codeEditorLanguageServerStatus';
 import {
+  createReferenceCountBatcher,
   createReferenceCountStore,
   type CodeLensCount
 } from './codeEditorReferenceCountBatcher';
@@ -98,15 +99,25 @@ export interface SourceIntelligence {
   setActivePreview(preview: SourcePreview | null): void;
   setDraftContent(content: string): void;
   invalidatePreview(path: string): void;
-  releasePreview(path: string): void;
+  releasePreview(
+    path: string,
+    options?: {
+      root?: string | null;
+      target?: WorkbenchTarget | null;
+      language?: string | null;
+      closeLspDocument?: boolean;
+    }
+  ): void;
   invalidateAllPreviews(): void;
   loadActiveFileDiagnostics(): Promise<SourceDiagnostic[]>;
   readonly projectRoot: string | null;
+  readonly activeTarget: WorkbenchTarget | null;
   readonly callbacks: SourceIntelligenceCallbacks;
 }
 
 export const maxCodeLensSymbols = 120;
 const codeLensReferenceCountCacheMs = 24 * 60 * 60 * 1_000;
+const wholeProjectDrawer = '__project__';
 
 export function createCodeEditorSourceIntelligence(): SourceIntelligence {
   let activeTarget: WorkbenchTarget | null = null;
@@ -116,8 +127,45 @@ export function createCodeEditorSourceIntelligence(): SourceIntelligence {
   let draftContent = '';
   const externalPreviewCache = new Map<string, SourcePreview>();
   const statusSubscribers = new Set<(status: LanguageServerStatusMessage) => void>();
+  let unsubscribeStatusStream: (() => void) | null = null;
   const referenceCountSubscribers = new Set<(filePath: string) => void>();
   const countStore = createReferenceCountStore({ cacheMs: codeLensReferenceCountCacheMs });
+
+  async function closeDocumentQuietly(
+    root: string,
+    path: string,
+    options: SourceTargetRouteOptions & { language?: string }
+  ): Promise<void> {
+    try {
+      await closeSourceDocument(root, path, options);
+    } catch {
+      // Non-fatal: tab is already closed.
+    }
+  }
+
+  function routeOptions(signal?: AbortSignal): SourceTargetRouteOptions {
+    const machine =
+      activeTarget?.machine && activeTarget.machine !== 'local' ? activeTarget.machine : undefined;
+    const session = activeTarget ? workbenchTargetSessionField(activeTarget) : undefined;
+    return { ...(machine ? { machine } : {}), ...(session ? { session } : {}), ...(signal ? { signal } : {}) };
+  }
+
+  const referenceBatcher = createReferenceCountBatcher({
+    memory: countStore.drawer(() => projectRoot, wholeProjectDrawer),
+    maxCount: 1_000,
+    async countReferences(symbolNames) {
+      if (!projectRoot) return null;
+      return await fetchSourceReferenceCounts(projectRoot, symbolNames, {
+        ...routeOptions(),
+        path: activePreview?.path,
+        deadlineMs: 1_500
+      });
+    }
+  });
+
+  function previewWithDraft(): SourcePreview | null {
+    return activePreview ? { ...activePreview, content: draftContent } : null;
+  }
 
   function rememberExternalPreview(path: string, preview: SourcePreview): void {
     externalPreviewCache.delete(path);
@@ -136,8 +184,7 @@ export function createCodeEditorSourceIntelligence(): SourceIntelligence {
   async function tryLsp<T>(call: () => Promise<T>, fallback: T): Promise<T> {
     try {
       return await call();
-    } catch (error) {
-      if (error instanceof BackendGapError) return fallback;
+    } catch {
       return fallback;
     }
   }
@@ -185,25 +232,35 @@ export function createCodeEditorSourceIntelligence(): SourceIntelligence {
 
   const callbacks: SourceIntelligenceCallbacks = {
     async onDefinitionLookup(request) {
-      if (!request.symbolName.trim() || !languageAvailable()) return [];
-      return await tryLsp(lookupSourceLspDefinitions, []);
+      const preview = previewWithDraft();
+      if (!request.symbolName.trim() || !preview || !projectRoot || !languageAvailable()) return [];
+      return await tryLsp(
+        () =>
+          lookupSourceLspDefinitions(
+            { root: projectRoot!, preview, line: request.line, column: request.column, limit: 20 },
+            routeOptions()
+          ),
+        []
+      );
     },
     async onReferenceLookup(request) {
-      if (!request.symbolName.trim() || !languageAvailable()) return [];
-      return await tryLsp(lookupSourceLspReferences, []);
+      const preview = previewWithDraft();
+      if (!request.symbolName.trim() || !preview || !projectRoot || !languageAvailable()) return [];
+      return await tryLsp(
+        () =>
+          lookupSourceLspReferences(
+            { root: projectRoot!, preview, line: request.line, column: request.column, limit: 50 },
+            routeOptions()
+          ),
+        []
+      );
     },
     async onReferenceCountLookup(request) {
       if (!request.symbolName.trim() || !activePreview || !projectRoot) return null;
       const filePath = normalizeEditorPath(activePreview.path);
       const cached = countStore.get(projectRoot, filePath, `${request.line}:${request.symbolName}`);
       if (cached) return cached;
-      return await tryLsp(
-        async () => {
-          await fetchSourceReferenceCounts(projectRoot!, activePreview!.path);
-          return null;
-        },
-        null
-      );
+      return await tryLsp(() => referenceBatcher.count(request.symbolName.trim()), null);
     },
     async onCodeLensAnchorLookup(asked) {
       if (!projectRoot || !activePreview) return null;
@@ -213,52 +270,124 @@ export function createCodeEditorSourceIntelligence(): SourceIntelligence {
       if (lang === 'csharp' || lang === 'c#') {
         return extractSourceSymbols(asked, asked.content).slice(0, maxCodeLensSymbols);
       }
-      return await tryLsp(lookupSourceLspDocumentSymbols, null);
+      const lspSymbols = await tryLsp(
+        () =>
+          lookupSourceLspDocumentSymbols(
+            { root: projectRoot!, language: asked.language, path: asked.path, content: asked.content },
+            routeOptions()
+          ),
+        []
+      );
+      if (lspSymbols.length > 0) return lspSymbols.slice(0, maxCodeLensSymbols);
+      return extractSourceSymbols(asked, asked.content).slice(0, maxCodeLensSymbols);
     },
     onReferenceCountsOutOfDate(filePath) {
       if (!filePath) return;
       countStore.forgetFile(projectRoot, normalizeEditorPath(filePath));
     },
     onExternalPreviewLookup: loadExternalPreview,
-    async onHoverLookup() {
-      if (!languageAvailable()) return null;
-      return await tryLsp(lookupSourceLspHover, null);
+    async onHoverLookup(request) {
+      const preview = previewWithDraft();
+      if (!preview || !projectRoot || !languageAvailable()) return null;
+      return await tryLsp(
+        () =>
+          lookupSourceLspHover(
+            { root: projectRoot!, preview, line: request.line, column: request.column },
+            routeOptions()
+          ),
+        null
+      );
     },
-    async onCompletionLookup() {
-      if (!languageAvailable()) return [];
-      return await tryLsp(lookupSourceLspCompletions, []);
+    async onCompletionLookup(request) {
+      const preview = previewWithDraft();
+      if (!preview || !projectRoot || !languageAvailable()) return [];
+      return await tryLsp(
+        () =>
+          lookupSourceLspCompletions(
+            { root: projectRoot!, preview, line: request.line, column: request.column, limit: 50 },
+            routeOptions()
+          ),
+        []
+      );
     },
-    async onDocumentHighlightLookup() {
-      if (!languageAvailable()) return [];
-      return await tryLsp(lookupSourceLspDocumentHighlights, []);
+    async onDocumentHighlightLookup(request) {
+      const preview = previewWithDraft();
+      if (!preview || !projectRoot || !languageAvailable()) return [];
+      return await tryLsp(
+        () =>
+          lookupSourceLspDocumentHighlights(
+            { root: projectRoot!, preview, line: request.line, column: request.column },
+            routeOptions()
+          ),
+        []
+      );
     },
-    async onSignatureHelpLookup() {
-      if (!languageAvailable()) return null;
-      return await tryLsp(lookupSourceLspSignatureHelp, null);
+    async onSignatureHelpLookup(request) {
+      const preview = previewWithDraft();
+      if (!preview || !projectRoot || !languageAvailable()) return null;
+      return await tryLsp(
+        () =>
+          lookupSourceLspSignatureHelp(
+            { root: projectRoot!, preview, line: request.line, column: request.column },
+            routeOptions()
+          ),
+        null
+      );
     },
-    async onInlayHintLookup() {
-      if (!languageAvailable()) return [];
-      return await tryLsp(lookupSourceLspInlayHints, []);
+    async onInlayHintLookup(request) {
+      const preview = previewWithDraft();
+      if (!preview || !projectRoot || !languageAvailable()) return [];
+      return await tryLsp(
+        () =>
+          lookupSourceLspInlayHints(
+            {
+              root: projectRoot!,
+              preview,
+              startLine: request.startLine,
+              startColumn: request.startColumn,
+              endLine: request.endLine,
+              endColumn: request.endColumn
+            },
+            routeOptions()
+          ),
+        []
+      );
     },
     async onSemanticTokensLookup(preview, stopSignal) {
-      if (stopSignal?.aborted || !sourceSupportsLanguageIntelligence(preview.language)) return [];
-      return await tryLsp(lookupSourceLspSemanticTokens, []);
+      if (stopSignal?.aborted || !projectRoot || !sourceSupportsLanguageIntelligence(preview.language)) {
+        return [];
+      }
+      return await tryLsp(
+        () => lookupSourceLspSemanticTokens({ root: projectRoot!, preview }, routeOptions(stopSignal)),
+        []
+      );
     }
   };
 
   return {
     dispose() {
       generation += 1;
+      unsubscribeStatusStream?.();
+      unsubscribeStatusStream = null;
       statusSubscribers.clear();
       referenceCountSubscribers.clear();
       externalPreviewCache.clear();
+      referenceBatcher.forget();
       countStore.forgetEverything();
     },
     subscribeToLanguageServerStatus(listener) {
       statusSubscribers.add(listener);
-      void tryLsp(subscribeLanguageServerStatusStream, undefined);
+      if (!unsubscribeStatusStream) {
+        unsubscribeStatusStream = subscribeLanguageServerStatusStream((status) => {
+          for (const subscriber of statusSubscribers) subscriber(status);
+        });
+      }
       return () => {
         statusSubscribers.delete(listener);
+        if (statusSubscribers.size === 0) {
+          unsubscribeStatusStream?.();
+          unsubscribeStatusStream = null;
+        }
       };
     },
     subscribeToReferenceCountUpdates(listener) {
@@ -274,6 +403,7 @@ export function createCodeEditorSourceIntelligence(): SourceIntelligence {
       activeTarget = nextTarget;
       projectRoot = normalized;
       externalPreviewCache.clear();
+      referenceBatcher.forget();
       countStore.forgetEverything();
     },
     setActivePreview(preview) {
@@ -288,22 +418,47 @@ export function createCodeEditorSourceIntelligence(): SourceIntelligence {
       externalPreviewCache.delete(path);
       countStore.forgetFile(projectRoot, normalizeEditorPath(path));
     },
-    releasePreview(path) {
+    releasePreview(path, options) {
       externalPreviewCache.delete(path);
+      if (!options?.closeLspDocument) return;
+      const closeRoot = normalizeEditorPath(options.root ?? projectRoot ?? '');
+      if (!closeRoot) return;
+      const closeTarget = options.target ?? activeTarget;
+      const machine = closeTarget?.machine && closeTarget.machine !== 'local' ? closeTarget.machine : undefined;
+      const session = closeTarget ? workbenchTargetSessionField(closeTarget) : undefined;
+      void closeDocumentQuietly(closeRoot, path, {
+        ...(options.language ? { language: options.language } : {}),
+        ...(machine ? { machine } : {}),
+        ...(session ? { session } : {})
+      });
     },
     invalidateAllPreviews() {
       externalPreviewCache.clear();
+      referenceBatcher.forget();
       countStore.forgetEverything();
     },
     async loadActiveFileDiagnostics() {
-      if (!projectRoot || !languageAvailable()) return [];
-      return await tryLsp(async () => {
-        await fetchSourceDiagnostics(projectRoot!);
-        return [];
-      }, []);
+      const preview = previewWithDraft();
+      if (!projectRoot || !preview || !languageAvailable()) return [];
+      return await tryLsp(
+        () =>
+          lookupSourceFileDiagnostics(
+            {
+              root: projectRoot!,
+              path: preview.path,
+              language: preview.language,
+              content: preview.content
+            },
+            routeOptions()
+          ),
+        []
+      );
     },
     get projectRoot() {
       return projectRoot;
+    },
+    get activeTarget() {
+      return activeTarget;
     },
     callbacks
   };
@@ -322,17 +477,14 @@ export async function toggleLanguageServersEnabled(
   enabled: boolean
 ): Promise<LanguageServerToggleResult> {
   try {
-    await callSetLanguageServersEnabled(enabled);
-    return { enabled, stoppedServers: 0, message: '', supported: true };
+    const result = await callSetLanguageServersEnabled(enabled);
+    return {
+      enabled: result.enabled,
+      stoppedServers: result.stoppedServers,
+      message: result.message,
+      supported: true
+    };
   } catch (error) {
-    if (error instanceof BackendGapError) {
-      return {
-        enabled,
-        stoppedServers: 0,
-        supported: true,
-        message: error.message
-      };
-    }
     return {
       enabled: !enabled,
       stoppedServers: 0,
