@@ -9,9 +9,11 @@ export {
   browser,
   browserWorkspace,
   captureBrowserState,
+  closeBrowserPageTab,
   openBrowserUrl,
   releaseBrowserWorkspace,
   restoreBrowserState,
+  selectBrowserPageTab,
   setBrowserUrl
 } from './model/webBrowserStore.svelte.ts';
 export type {

@@ -1,22 +1,25 @@
 //! `SharedWebView` owns the app's single full-window transparent SvelteKit WebView (`Assembly/web/`).
 //!
-//! Never spawns a second WebView per tab: `HybridFrame` opens one `PassthroughSurface` registered with
+//! Never spawns a second shell WebView per tab: `HybridFrame` opens one `PassthroughSurface` registered with
 //! `NativeViews` (which owns its `NativeViewId`, bounds placement, and teardown). Whenever the `.NET`
 //! backend starts or restarts, `set_backend` injects `window.__BACKEND__` and dispatches
-//! `assembly:backend-ready` so SvelteKit reconnects directly over WebSockets.
+//! `assembly:backend-ready` so SvelteKit reconnects directly over WebSockets. Also shares the shell's
+//! `HoleGeometry` with `BrowserHost` so visible embedded browser child WebViews cut through the shell beneath
+//! floating SvelteKit overlays.
 
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use futures_channel::mpsc::UnboundedSender;
 use gpui_kit::*;
 
 use super::native_view_id::NativeViewId;
-use super::passthrough_surface::{HybridIpcMessage, PassthroughSurface};
+use super::passthrough_surface::{HoleGeometry, HybridIpcMessage, LogicalRect, PassthroughSurface};
 use super::views::NativeViews;
 use super::web_bootstrap::backend_script;
 use crate::core::socket::endpoint::Endpoint;
 
-/// App-wide global holding the single hybrid WebView's identity, JS handle, and latest `.NET` backend endpoint.
+/// App-wide global holding the single hybrid WebView's identity, JS handle, cutout geometry, and latest endpoint.
 #[derive(Default)]
 pub struct SharedWebView {
     /// The `NativeViews` handle for the one shared WebView, once created.
@@ -24,6 +27,8 @@ pub struct SharedWebView {
     /// UI-thread handle to the underlying `wry::WebView` for `evaluate_script` and focus handoff calls.
     /// Dropped in `close()` before the parent window is destroyed.
     webview: Option<Rc<wry::WebView>>,
+    /// Shared pass-through cutout state (`#native-chat-slot`, active embedded browser viewport, and overlays).
+    geometry: Option<Arc<Mutex<HoleGeometry>>>,
     /// Latest `.NET` backend port + token from `Launcher::start`'s ready callback.
     endpoint: Option<Endpoint>,
     #[cfg(target_os = "linux")]
@@ -80,7 +85,7 @@ impl SharedWebView {
     }
 
     /// Opens the single shared WebView in full-window transparent pass-through mode (`ASSEMBLY_HYBRID_SHELL=1`),
-    /// forwarding SvelteKit's `window.ipc.postMessage(...)` slot/session messages through `ipc_tx`.
+    /// forwarding SvelteKit's `window.ipc.postMessage(...)` slot/session/browser messages through `ipc_tx`.
     pub fn open_hybrid(
         ipc_tx: UnboundedSender<HybridIpcMessage>,
         window: &mut Window,
@@ -98,6 +103,7 @@ impl SharedWebView {
                 let state = cx.default_global::<Self>();
                 state.id = Some(id);
                 state.webview = Some(built.webview);
+                state.geometry = Some(built.geometry);
                 #[cfg(target_os = "linux")]
                 {
                     state.linux_shape = Some(built.linux_shape);
@@ -111,6 +117,47 @@ impl SharedWebView {
                 None
             }
         }
+    }
+
+    /// Updates the transparent cutout reserved for the currently visible embedded browser child WebView,
+    /// keeping macOS hit-testing and Linux X11 XShape synchronized without touching `#native-chat-slot`.
+    pub(super) fn set_browser_hole(rect: Option<LogicalRect>, cx: &App) {
+        let Some(state) = cx.try_global::<Self>() else {
+            return;
+        };
+        if let Some(geometry) = &state.geometry
+            && let Ok(mut guard) = geometry.lock()
+        {
+            if guard.browser_hole == rect {
+                return;
+            }
+            guard.browser_hole = rect;
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(webview) = &state.webview {
+            super::linux_passthrough::raise_shell_window(webview);
+            if let Some(shape) = &state.linux_shape {
+                shape.apply(webview);
+            }
+        }
+    }
+
+    /// Raises the Linux shell X11 container window above newly created sibling browser child windows.
+    #[cfg(target_os = "linux")]
+    pub(super) fn raise_shell_above_children(cx: &App) {
+        if let Some(webview) = cx
+            .try_global::<Self>()
+            .and_then(|state| state.webview.as_ref())
+        {
+            super::linux_passthrough::raise_shell_window(webview);
+        }
+    }
+
+    /// Borrows the underlying shell `wry::WebView` for platform subview stacking inside `core/native_views/`.
+    #[cfg(target_os = "macos")]
+    pub(super) fn webview_ref(cx: &App) -> Option<&wry::WebView> {
+        cx.try_global::<Self>()
+            .and_then(|state| state.webview.as_deref())
     }
 
     /// Re-applies the Linux X11 visual + input shape cutout after a SvelteKit slot/occluder IPC update.
@@ -165,6 +212,7 @@ impl SharedWebView {
             let state = cx.global_mut::<Self>();
             // Drop the `wry::WebView` clone before releasing the owning surface so native teardown runs immediately.
             state.webview = None;
+            state.geometry = None;
             #[cfg(target_os = "linux")]
             {
                 state.linux_shape = None;

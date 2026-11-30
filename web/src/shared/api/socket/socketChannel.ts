@@ -503,3 +503,82 @@ export class SocketChannel {
     }
   }
 }
+
+export interface PendingRequestBridge {
+  request<T>(send: (requestId: number) => void, signal?: AbortSignal): Promise<T>;
+  resolve(requestId: number, value: unknown): boolean;
+  reject(requestId: number, error: Error): boolean;
+  rejectAll(error: Error): void;
+}
+
+/**
+ * Request/response correlation helper for host IPC calls (such as embedded browser commands)
+ * without introducing raw `new Promise` outside `socketChannel.ts`.
+ */
+export function createPendingRequestBridge(): PendingRequestBridge {
+  let nextId = 1;
+  const pending = new Map<
+    number,
+    { resolve: (value: unknown) => void; reject: (reason: unknown) => void; cleanup?: () => void }
+  >();
+
+  return {
+    request<T>(send: (requestId: number) => void, signal?: AbortSignal): Promise<T> {
+      if (signal?.aborted) {
+        return Promise.reject(new Error('Request aborted'));
+      }
+      const requestId = nextId++;
+      return new Promise<T>((resolve, reject) => {
+        const entry: {
+          resolve: (value: unknown) => void;
+          reject: (reason: unknown) => void;
+          cleanup?: () => void;
+        } = {
+          resolve: resolve as (value: unknown) => void,
+          reject
+        };
+        if (signal) {
+          const onAbort = () => {
+            if (!pending.delete(requestId)) return;
+            entry.cleanup?.();
+            reject(new Error('Request aborted'));
+          };
+          signal.addEventListener('abort', onAbort, { once: true });
+          entry.cleanup = () => signal.removeEventListener('abort', onAbort);
+        }
+        pending.set(requestId, entry);
+        try {
+          send(requestId);
+        } catch (err) {
+          if (pending.delete(requestId)) {
+            entry.cleanup?.();
+            reject(err instanceof Error ? err : new Error(String(err)));
+          }
+        }
+      });
+    },
+    resolve(requestId: number, value: unknown): boolean {
+      const entry = pending.get(requestId);
+      if (!entry) return false;
+      pending.delete(requestId);
+      entry.cleanup?.();
+      entry.resolve(value);
+      return true;
+    },
+    reject(requestId: number, error: Error): boolean {
+      const entry = pending.get(requestId);
+      if (!entry) return false;
+      pending.delete(requestId);
+      entry.cleanup?.();
+      entry.reject(error);
+      return true;
+    },
+    rejectAll(error: Error): void {
+      for (const entry of pending.values()) {
+        entry.cleanup?.();
+        entry.reject(error);
+      }
+      pending.clear();
+    }
+  };
+}

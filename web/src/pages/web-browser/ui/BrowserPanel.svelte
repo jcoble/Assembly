@@ -8,6 +8,7 @@
   import Globe from '@lucide/svelte/icons/globe';
   import X from '@lucide/svelte/icons/x';
 
+  import { hasNativeHostIpc } from '@/shared/native-host';
   import { Button } from '@/shared/ui/button';
   import { EmptyState } from '@/shared/ui/empty-state';
   import { IconButton } from '@/shared/ui/icon-button';
@@ -35,6 +36,7 @@
     hasRestoredBrowserTabs,
     releaseBrowserWorkspace,
     reloadBrowserFrame,
+    selectBrowserPageTab,
     setBrowserUrl,
     syncBrowserNavigation
   } from '../model/webBrowserStore.svelte.ts';
@@ -50,17 +52,28 @@
     panelOpen: boolean;
     root: string;
     ownedId: string | null;
+    tabId?: string;
     initialUrl?: string;
     onWorkspaceChange?(ownedId: string, state: SessionBrowserWorkspace): void;
   }
 
-  let { visible, panelOpen, root, ownedId, initialUrl = '', onWorkspaceChange }: Props = $props();
+  let {
+    visible,
+    panelOpen,
+    root,
+    ownedId,
+    tabId = '',
+    initialUrl = '',
+    onWorkspaceChange
+  }: Props = $props();
 
   let pageHost = $state<HTMLDivElement | null>(null);
   let chromeHost = $state<HTMLDivElement | null>(null);
   let address = $state('');
   let addressEdited = $state(false);
   let layoutTick = $state(0);
+
+  const nativeHost = hasNativeHostIpc();
 
   const activeTab = $derived<BrowserTabState | null>(
     browser.workspace.activeTabId
@@ -77,6 +90,9 @@
   const addressValue = $derived(addressEdited ? address : browser.inputUrl || browser.url);
   const errorText = $derived(markup.failure || activeTab?.error || browser.error);
   const chosenTabId = $derived(captureBrowserState().activeTabId);
+  const isLiveNative = $derived(
+    visible && !markup.showsStill && Boolean(browser.url) && nativeHost
+  );
 
   function hostRect(): { x: number; y: number; width: number; height: number } | null {
     if (!pageHost || typeof window === 'undefined') return null;
@@ -102,8 +118,8 @@
   let placedTabId: string | null = null;
 
   function sendPlacement(next: HostPlacement): void {
-    const tabId = browser.workspace.activeTabId;
-    if (placed && placedTabId === tabId && samePlacement(next, placed)) return;
+    const activeId = browser.workspace.activeTabId;
+    if (placed && placedTabId === activeId && samePlacement(next, placed)) return;
     try {
       if (next.kind === 'hidden') {
         if (!browser.workspace.activeTabId || !browser.workspace.activated) {
@@ -123,7 +139,7 @@
         }
       }
       placed = next;
-      placedTabId = tabId;
+      placedTabId = activeId;
     } catch (error) {
       markup.say(error);
     }
@@ -158,7 +174,7 @@
     if (ownedId) browser.workspace.ownedId = ownedId;
     placeBeforeOpening();
     activateBrowser();
-    setBrowserUrl(next);
+    setBrowserUrl(next, tabId || undefined);
     persistWorkspace();
     addressEdited = false;
     markup.dropStill();
@@ -207,6 +223,16 @@
   }
 
   $effect(() => {
+    const nextTabId = tabId.trim();
+    if (!nextTabId) return;
+    untrack(() => {
+      selectBrowserPageTab(nextTabId);
+      placed = null;
+      layoutTick += 1;
+    });
+  });
+
+  $effect(() => {
     if (!initialUrl.trim()) return;
     const requested = initialUrl;
     untrack(() => {
@@ -234,6 +260,13 @@
     });
     observer.observe(pageHost);
     if (chromeHost) observer.observe(chromeHost);
+    if (typeof document !== 'undefined') {
+      for (const el of document.querySelectorAll(
+        '.rail-card, #native-chat-slot, .center-area, .secondary-card, .right-column'
+      )) {
+        observer.observe(el);
+      }
+    }
     return () => observer.disconnect();
   });
 
@@ -254,9 +287,10 @@
   });
 
   $effect(() => {
+    const requestedId = tabId.trim() || undefined;
     const wanted =
       visible &&
-      (Boolean(browser.url) || hasRestoredBrowserTabs()) &&
+      (Boolean(browser.url) || hasRestoredBrowserTabs(requestedId)) &&
       !browser.workspace.activeTabId;
     if (!wanted) return;
     untrack(() => {
@@ -296,7 +330,7 @@
   });
 </script>
 
-<div class="browser-panel" data-testid="browser-panel">
+<div class="browser-panel" class:live-native={isLiveNative} data-testid="browser-panel">
   <div class="chrome" bind:this={chromeHost} data-testid="browser-panel-chrome">
     <BrowserToolbar
       address={addressValue}
@@ -351,10 +385,10 @@
       >
         {#snippet icon()}<Globe strokeWidth={1.5} aria-hidden="true" />{/snippet}
       </EmptyState>
-    {:else if !markup.showsStill}
+    {:else if !markup.showsStill && !nativeHost}
       <EmptyState
         title={activeTab?.title || browser.url}
-        body={`Address set to ${browser.url}. Embedded native browser webview commands are not wired in .NET yet; you can still test Annotate, Draw region, Draw marker, and the mini-composer.`}
+        body="Live embedded browser pages render inside the Assembly desktop window."
       >
         {#snippet icon()}<Globe strokeWidth={1.5} aria-hidden="true" />{/snippet}
       </EmptyState>
@@ -406,6 +440,14 @@
     background: var(--color-surface);
   }
 
+  .browser-panel.live-native {
+    background: transparent;
+  }
+
+  .chrome {
+    background: var(--color-surface-solid);
+  }
+
   .annotation-header {
     display: flex;
     min-width: 0;
@@ -446,5 +488,6 @@
     padding: 8px 12px;
     font-size: 12px;
     color: var(--color-bad);
+    background: var(--color-surface-solid);
   }
 </style>

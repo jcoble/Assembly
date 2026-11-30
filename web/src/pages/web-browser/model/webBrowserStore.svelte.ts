@@ -201,7 +201,8 @@ export function releaseBrowserWorkspace(): void {
   browser.error = '';
 }
 
-export function hasRestoredBrowserTabs(): boolean {
+export function hasRestoredBrowserTabs(tabId?: string): boolean {
+  if (tabId) return restored.tabs.some((tab) => tab.id === tabId);
   return restored.tabs.length > 0;
 }
 
@@ -213,18 +214,42 @@ export function queueBrowserPageTab(url = ''): string {
 }
 
 export function selectBrowserPageTab(id: string): void {
-  if (browser.workspace.tabs[id]) syncBrowserTab(id);
-  else if (restored.tabs.some((tab) => tab.id === id)) restored.activeTabId = id;
+  if (browser.workspace.tabs[id]) {
+    activateBrowser();
+    syncBrowserTab(id);
+  } else if (restored.tabs.some((tab) => tab.id === id)) {
+    restored.activeTabId = id;
+    const target = restored.tabs.find((tab) => tab.id === id) ?? null;
+    browser.url = target?.url ?? '';
+    browser.inputUrl = target?.inputUrl ?? browser.url;
+  } else {
+    if (browser.workspace.activated) deactivateBrowserWorkspace();
+    browser.workspace.activeTabId = null;
+    browser.url = '';
+    browser.inputUrl = '';
+    browser.error = '';
+  }
 }
 
-export function setBrowserUrl(value: string): boolean {
+export function setBrowserUrl(value: string, preferredTabId?: string): boolean {
   try {
     activateBrowser();
+    const targetId = preferredTabId?.trim() || undefined;
     const active = browser.workspace.activeTabId
       ? browser.workspace.tabs[browser.workspace.activeTabId] ?? null
       : null;
-    if (!active) createBrowserTab(modelContext(), { url: value });
-    else navigateActiveBrowserTab(modelContext(), value);
+    if (targetId && active?.id !== targetId) {
+      if (browser.workspace.tabs[targetId]) {
+        selectBrowserTab(modelContext(), targetId);
+        navigateActiveBrowserTab(modelContext(), value);
+      } else {
+        createBrowserTab(modelContext(), { tabId: targetId, url: value });
+      }
+    } else if (!active) {
+      createBrowserTab(modelContext(), { tabId: targetId, url: value });
+    } else {
+      navigateActiveBrowserTab(modelContext(), value);
+    }
     browser.workspace.error = null;
     syncLegacy(undefined, true);
     return true;

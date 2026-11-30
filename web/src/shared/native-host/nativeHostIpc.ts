@@ -3,9 +3,15 @@
  * (desktop/src/core/native_views/passthrough_surface.rs::HybridIpcMessage).
  */
 
+import { createPendingRequestBridge } from '../api/socket/socketChannel';
+
+export function hasNativeHostIpc(): boolean {
+  return typeof window !== 'undefined' && Boolean(window.ipc?.postMessage);
+}
+
 export function postHybridIpc(payload: Record<string, unknown>): void {
-  if (typeof window === 'undefined' || !window.ipc?.postMessage) return;
-  window.ipc.postMessage(JSON.stringify(payload));
+  if (!hasNativeHostIpc()) return;
+  window.ipc!.postMessage(JSON.stringify(payload));
 }
 
 export function requestBackendPush(): void {
@@ -41,6 +47,16 @@ export function openExternalUrl(url: string): void {
   window.open(url, '_blank', 'noopener,noreferrer');
 }
 
+export class NativeBrowserIpcError extends Error {
+  readonly code: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = 'NativeBrowserIpcError';
+    this.code = code;
+  }
+}
+
 export type HybridHostEvent =
   | {
       type: 'sessionCommitted';
@@ -56,9 +72,17 @@ export type HybridHostEvent =
       message: string;
     };
 
+export type NativeBrowserHostEvent =
+  | { type: 'browserNavigation'; event: Record<string, unknown> }
+  | { type: 'browserElementSelected'; event: Record<string, unknown> }
+  | { type: 'browserTabClosed'; event: Record<string, unknown> };
+
 type HybridHostListener = (event: HybridHostEvent) => void;
+type BrowserHostListener = (event: NativeBrowserHostEvent) => void;
 
 const hostListeners = new Set<HybridHostListener>();
+const browserListeners = new Set<BrowserHostListener>();
+const browserRequests = createPendingRequestBridge();
 
 function dispatchOAuthCallbackIfMatched(raw: unknown): boolean {
   if (typeof window === 'undefined' || !raw || typeof raw !== 'object') return false;
@@ -76,6 +100,39 @@ function dispatchOAuthCallbackIfMatched(raw: unknown): boolean {
         detail: { state: candidate.state, claimCode: candidate.claimCode }
       })
     );
+    return true;
+  }
+  return false;
+}
+
+function dispatchBrowserSyncIfMatched(raw: unknown): boolean {
+  if (!raw || typeof raw !== 'object') return false;
+  const candidate = raw as Record<string, unknown>;
+  if (candidate.type === 'browserResponse' && typeof candidate.requestId === 'number') {
+    if (candidate.ok === true) {
+      browserRequests.resolve(candidate.requestId, candidate.result);
+    } else {
+      const code = typeof candidate.code === 'string' ? candidate.code : 'native';
+      const message =
+        typeof candidate.error === 'string' ? candidate.error : 'Browser host command failed';
+      browserRequests.reject(candidate.requestId, new NativeBrowserIpcError(code, message));
+    }
+    return true;
+  }
+  if (
+    (candidate.type === 'browserNavigation' ||
+      candidate.type === 'browserElementSelected' ||
+      candidate.type === 'browserTabClosed') &&
+    candidate.event &&
+    typeof candidate.event === 'object'
+  ) {
+    const parsed: NativeBrowserHostEvent = {
+      type: candidate.type,
+      event: candidate.event as Record<string, unknown>
+    };
+    for (const listener of browserListeners) {
+      listener(parsed);
+    }
     return true;
   }
   return false;
@@ -112,12 +169,33 @@ function ensureHostSyncGlobal(): void {
   if (typeof window === 'undefined' || window.__assemblyHybridSync) return;
   window.__assemblyHybridSync = (raw: unknown) => {
     if (dispatchOAuthCallbackIfMatched(raw)) return;
+    if (dispatchBrowserSyncIfMatched(raw)) return;
     const parsed = parseHybridHostEvent(raw);
     if (!parsed) return;
     for (const listener of hostListeners) {
       listener(parsed);
     }
   };
+}
+
+/**
+ * Sends a single tagged embedded-browser command to Rust `BrowserHost` and awaits its correlated
+ * `browserResponse` frame.
+ */
+export async function invokeBrowserHostCommand<T>(
+  command: Record<string, unknown>,
+  signal?: AbortSignal
+): Promise<T> {
+  if (!hasNativeHostIpc()) {
+    throw new NativeBrowserIpcError(
+      'unsupported',
+      'Embedded browser tabs require the native Assembly desktop window.'
+    );
+  }
+  ensureHostSyncGlobal();
+  return await browserRequests.request<T>((requestId) => {
+    postHybridIpc({ t: 'browser_command', request_id: requestId, command });
+  }, signal);
 }
 
 /**
@@ -128,5 +206,17 @@ export function subscribeHybridHostEvents(listener: HybridHostListener): () => v
   hostListeners.add(listener);
   return () => {
     hostListeners.delete(listener);
+  };
+}
+
+/**
+ * Subscribes to native embedded-browser events (`browserNavigation`, `browserElementSelected`,
+ * `browserTabClosed`) pushed by Rust `BrowserHost`.
+ */
+export function subscribeBrowserHostEvents(listener: BrowserHostListener): () => void {
+  ensureHostSyncGlobal();
+  browserListeners.add(listener);
+  return () => {
+    browserListeners.delete(listener);
   };
 }
