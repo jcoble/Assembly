@@ -285,7 +285,7 @@
   {/if}
 
   <div class="scroll-host">
-    <ScrollArea class="h-full min-h-0 flex-1" bind:viewportRef={viewportEl}>
+    <ScrollArea class="h-full min-h-0 min-w-0 w-full flex-1" bind:viewportRef={viewportEl}>
       <div class="timeline" data-testid="agent-transcript-preview">
         {#if hasOlder}
           <div class="load-older">
@@ -388,24 +388,27 @@
 </div>
 
 <style>
-  .transcript-shell { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }
-  .meta-strip { display: flex; align-items: center; gap: 8px; padding: 0 10px 8px; border-bottom: 1px solid var(--color-border); font-size: 11.5px; color: var(--color-text-3); }
+  .transcript-shell { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; width: 100%; max-width: 100%; }
+  .meta-strip { display: flex; align-items: center; gap: 8px; padding: 0 10px 8px; border-bottom: 1px solid var(--color-border); font-size: 11.5px; color: var(--color-text-3); min-width: 0; }
   .meta-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .error-strip { display: flex; align-items: center; gap: 6px; padding: 6px 10px; font-size: 12px; color: var(--color-bad); border-bottom: 1px solid var(--color-border); }
-  .scroll-host { position: relative; display: flex; flex: 1; min-height: 0; min-width: 0; }
-  .timeline { display: flex; flex-direction: column; gap: 10px; padding: 10px 10px 24px; min-width: 0; }
+  .error-strip { display: flex; align-items: center; gap: 6px; padding: 6px 10px; font-size: 12px; color: var(--color-bad); border-bottom: 1px solid var(--color-border); min-width: 0; }
+  .scroll-host { position: relative; display: flex; flex: 1; min-height: 0; min-width: 0; width: 100%; max-width: 100%; overflow: hidden; }
+  .scroll-host :global([data-slot="scroll-area"]) { width: 100%; min-width: 0; max-width: 100%; }
+  .scroll-host :global([data-scroll-area-viewport]) { width: 100%; min-width: 0; max-width: 100%; }
+  .scroll-host :global([data-scroll-area-content]) { width: 100%; min-width: 0; max-width: 100%; }
+  .timeline { display: flex; flex-direction: column; gap: 10px; padding: 10px 10px 24px; width: 100%; min-width: 0; max-width: 100%; box-sizing: border-box; }
   .load-older { display: flex; justify-content: center; }
   .truncated-note { margin: 0; text-align: center; font-size: 11.5px; color: var(--color-text-3); }
   .empty-state { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 28px 12px; font-size: 12.5px; color: var(--color-text-3); text-align: center; }
-  .prompt-bubble { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border-radius: 12px; border: 1px solid var(--color-border); background: var(--color-elevated); min-width: 0; }
-  .prompt-header { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--color-text-3); }
+  .prompt-bubble { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border-radius: 12px; border: 1px solid var(--color-border); background: var(--color-elevated); min-width: 0; max-width: 100%; box-sizing: border-box; }
+  .prompt-header { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--color-text-3); min-width: 0; }
   .prompt-label { font-weight: 600; color: var(--color-text-2); }
   .timestamp { margin-left: auto; font-variant-numeric: tabular-nums; }
   .prompt-body { margin: 0; font-size: 13px; line-height: 1.45; color: var(--color-text); white-space: pre-wrap; overflow-wrap: anywhere; }
-  .assistant-turn { padding: 2px; min-width: 0; }
-  .error-banner { display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--color-bad) 35%, transparent); background: color-mix(in srgb, var(--color-bad) 10%, transparent); color: var(--color-bad); font-size: 12.5px; line-height: 1.45; }
-  .error-banner p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-  .status-note { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 8px; background: var(--color-elevated); font-size: 12px; color: var(--color-text-2); }
+  .assistant-turn { padding: 2px; min-width: 0; max-width: 100%; overflow: hidden; box-sizing: border-box; }
+  .error-banner { display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--color-bad) 35%, transparent); background: color-mix(in srgb, var(--color-bad) 10%, transparent); color: var(--color-bad); font-size: 12.5px; line-height: 1.45; min-width: 0; max-width: 100%; box-sizing: border-box; }
+  .error-banner p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
+  .status-note { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 8px; background: var(--color-elevated); font-size: 12px; color: var(--color-text-2); min-width: 0; max-width: 100%; box-sizing: border-box; overflow-wrap: anywhere; }
   .working-footer { display: flex; align-items: center; gap: 6px; padding: 2px 4px; font-size: 12px; color: var(--color-text-3); }
   .jump-bottom-btn { position: absolute; right: 14px; bottom: 14px; z-index: 10; display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; border-radius: 999px; border: 1px solid var(--color-border); background: var(--color-elevated); color: var(--color-text); box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35); cursor: pointer; }
   .jump-bottom-btn:hover { background: var(--color-hover); }

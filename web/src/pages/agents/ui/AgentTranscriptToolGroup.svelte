@@ -89,18 +89,26 @@
     border: 1px solid var(--color-border);
     background: color-mix(in srgb, var(--color-elevated) 55%, transparent);
     min-width: 0;
+    width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
+    overflow: hidden;
   }
 
   .tool-group-summary {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: 6px;
     padding: 6px 8px;
     cursor: pointer;
     list-style: none;
     font-size: 12px;
+    line-height: 1.35;
     color: var(--color-text-2);
     user-select: none;
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
   }
 
   .tool-group-summary::-webkit-details-marker {
@@ -113,6 +121,7 @@
 
   .tool-group :global(.tool-chevron) {
     flex-shrink: 0;
+    margin-top: 2px;
     transition: transform 140ms ease;
     color: var(--color-text-3);
   }
@@ -124,9 +133,7 @@
   .tool-group-label {
     flex: 1;
     min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
   }
 
   .tool-list {
@@ -137,16 +144,23 @@
     flex-direction: column;
     gap: 5px;
     border-top: 1px solid var(--color-border);
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
   }
 
   .tool-row {
     display: flex;
     align-items: baseline;
-    gap: 6px;
+    flex-wrap: wrap;
+    gap: 4px 6px;
     font-size: 12px;
     line-height: 1.4;
     color: var(--color-text-2);
     min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+    overflow-wrap: anywhere;
   }
 
   .tool-row.failed {
@@ -166,20 +180,25 @@
   }
 
   .tool-command {
-    flex: 1;
+    flex: 1 1 120px;
     min-width: 0;
+    max-width: 100%;
     padding: 1px 5px;
     border-radius: 4px;
     background: var(--color-bg);
     font: 11.5px/1.4 var(--font-mono);
     color: var(--color-text-2);
     overflow-wrap: anywhere;
+    word-break: break-word;
+    box-sizing: border-box;
   }
 
   .tool-summary {
-    flex: 1;
+    flex: 1 1 120px;
     min-width: 0;
+    max-width: 100%;
     overflow-wrap: anywhere;
+    word-break: break-word;
   }
 
   .tool-meta {

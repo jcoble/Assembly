@@ -223,7 +223,7 @@
   }
 </script>
 
-<section class="agents-panel flex h-full min-h-0 flex-col" data-testid="agents-panel">
+<section class="agents-panel flex h-full min-h-0 min-w-0 w-full flex-col" data-testid="agents-panel">
   <PanelHeader title="Agents" count={view === 'session' && rows.length > 0 ? rows.length : null} />
   <div class="px-2 pb-2">
     <SegmentedControl
@@ -259,17 +259,18 @@
       }
     })}
   {:else if visible && selectedRow && ownedId}
-    <div class="flex min-w-0 items-center gap-2 px-2 pb-2" data-testid="agent-transcript-header">
-      <Button variant="ghost" size="sm" iconPosition="start" onclick={() => { selectedChildId = null; }}>
+    <div class="flex min-w-0 items-center gap-1.5 px-2 pb-1.5" data-testid="agent-transcript-header">
+      <Button variant="ghost" size="sm" iconPosition="start" class="px-1.5" onclick={() => { selectedChildId = null; }}>
         <ArrowLeft data-icon="inline-start" />Back
       </Button>
-      <span class="min-w-0 flex-1 truncate">{selectedRow.label}</span>
+      <span class="min-w-0 flex-1 truncate text-[13px] font-medium" title={selectedRow.label}>{selectedRow.label}</span>
       <Chip tone={AGENT_STATUS_TONE[selectedRow.status]}>{AGENT_STATUS_WORD[selectedRow.status]}</Chip>
       {#if selectedRow.isHelper}
         <Button
           variant="ghost"
           size="sm"
           iconPosition="start"
+          class="px-1.5"
           onclick={() => openHelperChat(selectedRow.childId, selectedRow.machine, selectedRow.label)}
         >
           <MessageSquare data-icon="inline-start" />Open chat
