@@ -205,8 +205,17 @@ public sealed class WorkflowTransitions(IAppDatabase db, TimeProvider time)
         var normalized = item with { MachineId = machine, Task = task, Questions = questions };
         PutTask(scope, task);
         foreach (var q in questions) PutQuestion(scope, q);
+        BoardOwnerStore.ApplyReplayedEvent(scope, normalized);
         PutEvent(scope, normalized);
         return 1;
+    });
+
+    public void PublishRemoteInvalidation(string machine, string target, long seq) => db.Writer.Write("board.remote.invalidation", scope =>
+    {
+        if (machine == "local") throw new CallFailed("invalid_argument");
+        var key = JsonSerializer.Serialize(new[] { machine, target }, WorkflowSchema.Default.StringArray);
+        scope.Publish("board", key, new BoardChange(machine, target, 0, seq), WorkflowSchema.Default.BoardChange);
+        return 0;
     });
 
     private static BoardTask? ReadTask(IWriteScope scope, string machine, string key) => scope.QueryFirst(

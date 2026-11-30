@@ -4,6 +4,10 @@ using Assembly.Application.Common.Database;
 using Assembly.Application.Common.Machines;
 using Assembly.Application.Features.Workflows;
 using Assembly.Application.Features.Workflows.Contracts;
+using Assembly.Engine;
+using Assembly.Engine.Board;
+using Assembly.Engine.Contracts;
+using Assembly.Infrastructure.Engine;
 using Assembly.Infrastructure.Remote;
 
 namespace Assembly.Infrastructure.Workflows;
@@ -16,6 +20,9 @@ public sealed class WorkflowCalls : IFeature
     private readonly RemoteWorkflowMirror? _mirror;
     private readonly BoardOwnerStore? _ownerStore;
     private readonly RemoteConnections? _connections;
+    private readonly EngineCommands? _engineCommands;
+    private readonly string? _engineMachine;
+    private readonly TimeProvider _time;
     private readonly Func<IReadOnlyList<(string Name, RemoteMachine Machine)>>? _activeRemotes;
 
     public WorkflowCalls(
@@ -23,7 +30,7 @@ public sealed class WorkflowCalls : IFeature
         Func<BoardAnswerArgs, CancellationToken, Task<BoardAnswerResult>> answer,
         RemoteWorkflowMirror? mirror = null,
         BoardOwnerStore? ownerStore = null)
-        : this(queries, answer, mirror, ownerStore, null, null)
+        : this(queries, answer, mirror, ownerStore, null, null, null, null, null, null)
     {
     }
 
@@ -33,6 +40,10 @@ public sealed class WorkflowCalls : IFeature
         RemoteWorkflowMirror? mirror,
         BoardOwnerStore? ownerStore,
         RemoteConnections? connections,
+        EngineRuntime? engine = null,
+        TimeProvider? time = null,
+        EngineCommands? engineCommands = null,
+        string? engineMachine = null,
         Func<IReadOnlyList<(string Name, RemoteMachine Machine)>>? activeRemotes = null)
     {
         _queries = queries;
@@ -40,6 +51,9 @@ public sealed class WorkflowCalls : IFeature
         _mirror = mirror;
         _ownerStore = ownerStore;
         _connections = connections;
+        _engineCommands = engineCommands ?? engine?.Commands;
+        _engineMachine = engineMachine ?? engine?.Machine;
+        _time = time ?? TimeProvider.System;
         _activeRemotes = activeRemotes;
     }
 
@@ -92,9 +106,34 @@ public sealed class WorkflowCalls : IFeature
             throw new CallFailed("Owner access is required.", "forbidden");
 
         call.Cancellation.ThrowIfCancellationRequested();
-        var machine = string.IsNullOrWhiteSpace(args.MachineId) ? "local" : args.MachineId.Trim();
+        var machine = NormalizeMachine(args.MachineId);
         if (machine == "local")
-            return scope => _ownerStore!.ChangeCard(scope, args with { MachineId = "local" });
+        {
+            if (_engineCommands is null || string.IsNullOrWhiteSpace(_engineMachine))
+                throw new CallFailed("An owning Engine is required.", "configuration_unavailable");
+
+            var action = (args.Action ?? "").Trim();
+            var key = (args.Key ?? "").Trim();
+            var now = _time.GetUtcNow().ToUnixTimeMilliseconds();
+            var at = args.At > 0 ? args.At : now;
+            var entityId = action == "clear_done" ? "clear_done" : key;
+            var command = new ChangeBoardCard(key, action, at, args.Title, args.Summary, args.State);
+
+            return scope =>
+            {
+                var context = new CommandContext(
+                    Guid.NewGuid(),
+                    _engineMachine,
+                    new EngineActor(ActorKind.Window, "owner"),
+                    entityId,
+                    0,
+                    0,
+                    now);
+                var result = _engineCommands.ApplyBoardChangeCard(scope, context, command);
+                ThrowIfRefused(result);
+                return new BoardChangeCardResult(result.Seq > 0, "local", action == "clear_done" ? "" : key, action);
+            };
+        }
 
         if (_mirror is not null && machine == _mirror.Name)
         {
@@ -123,9 +162,34 @@ public sealed class WorkflowCalls : IFeature
             throw new CallFailed("Owner access is required.", "forbidden");
 
         call.Cancellation.ThrowIfCancellationRequested();
-        var machine = string.IsNullOrWhiteSpace(args.MachineId) ? "local" : args.MachineId.Trim();
+        var machine = NormalizeMachine(args.MachineId);
         if (machine == "local")
-            return scope => _ownerStore!.AddNote(scope, args with { MachineId = "local" });
+        {
+            if (_engineCommands is null || string.IsNullOrWhiteSpace(_engineMachine))
+                throw new CallFailed("An owning Engine is required.", "configuration_unavailable");
+
+            var target = (args.Target ?? "").Trim();
+            var body = (args.Body ?? "").Trim();
+            var now = _time.GetUtcNow().ToUnixTimeMilliseconds();
+            var createdAt = args.NowMs > 0 ? args.NowMs : now;
+            var noteId = Guid.NewGuid().ToString("D");
+            var command = new AddBoardNote(noteId, target, body, createdAt);
+
+            return scope =>
+            {
+                var context = new CommandContext(
+                    Guid.NewGuid(),
+                    _engineMachine,
+                    new EngineActor(ActorKind.Window, "owner"),
+                    target,
+                    0,
+                    0,
+                    now);
+                var result = _engineCommands.ApplyBoardAddNote(scope, context, command);
+                ThrowIfRefused(result);
+                return new BoardAddNoteResult(result.Seq > 0, new BoardOwnerNote(noteId, "local", target, body, createdAt));
+            };
+        }
 
         if (_mirror is not null && machine == _mirror.Name)
         {
@@ -162,14 +226,21 @@ public sealed class WorkflowCalls : IFeature
         var notes = new List<BoardOwnerNote>(local.Notes);
         var queried = new HashSet<string>(StringComparer.Ordinal);
 
+        void ReplaceMachineState(string machineName, IReadOnlyList<BoardCardOverride> freshOverrides, IReadOnlyList<BoardOwnerNote> freshNotes)
+        {
+            overrides.RemoveAll(o => string.Equals(o.MachineId, machineName, StringComparison.Ordinal));
+            notes.RemoveAll(n => string.Equals(n.MachineId, machineName, StringComparison.Ordinal));
+            overrides.AddRange(freshOverrides);
+            notes.AddRange(freshNotes);
+        }
+
         if (_mirror is not null && (filterMachine is null || filterMachine == _mirror.Name))
         {
             queried.Add(_mirror.Name);
             try
             {
                 var remoteState = await _mirror.OwnerStateAsync(call.Cancellation).ConfigureAwait(false);
-                overrides.AddRange(remoteState.CardOverrides);
-                notes.AddRange(remoteState.Notes);
+                ReplaceMachineState(_mirror.Name, remoteState.CardOverrides, remoteState.Notes);
             }
             catch (Exception error) when (error is MachineUnreachable or CallFailed)
             {
@@ -200,8 +271,10 @@ public sealed class WorkflowCalls : IFeature
                 var raw = await remote.CallAsync("board", "ownerState", remoteArgs, false, call.Cancellation).ConfigureAwait(false);
                 var remoteState = raw.Deserialize(WorkflowJson.Default.BoardOwnerStateResult);
                 if (remoteState is null) continue;
-                overrides.AddRange(remoteState.CardOverrides.Select(o => o with { MachineId = name }));
-                notes.AddRange(remoteState.Notes.Select(n => n with { MachineId = name }));
+                ReplaceMachineState(
+                    name,
+                    remoteState.CardOverrides.Select(o => o with { MachineId = name }).ToArray(),
+                    remoteState.Notes.Select(n => n with { MachineId = name }).ToArray());
             }
             catch (Exception error) when (error is MachineUnreachable or CallFailed)
             {
@@ -210,5 +283,21 @@ public sealed class WorkflowCalls : IFeature
         }
 
         return new BoardOwnerStateResult(overrides, notes);
+    }
+
+    private static string NormalizeMachine(string? machineId)
+    {
+        var trimmed = string.IsNullOrWhiteSpace(machineId) ? "local" : machineId.Trim();
+        return trimmed.Length <= 120 ? trimmed : throw new CallBadArguments("Invalid machine identifier.");
+    }
+
+    private static void ThrowIfRefused(CommandResult result)
+    {
+        if (result.Applied) return;
+        if (result.Error == "bad_args")
+            throw new CallBadArguments("Invalid build board mutation arguments.");
+        if (result.Error == "forbidden")
+            throw new CallFailed("Owner access is required.", "forbidden");
+        throw new CallFailed($"Build board mutation was refused: {result.Error ?? "unknown"}.", result.Error);
     }
 }

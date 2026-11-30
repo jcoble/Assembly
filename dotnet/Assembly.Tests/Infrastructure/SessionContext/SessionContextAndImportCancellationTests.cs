@@ -12,6 +12,7 @@ using Assembly.Infrastructure.Chat.Attachments;
 using Assembly.Infrastructure.Chat.Files;
 using Assembly.Infrastructure.Engine;
 using Assembly.Infrastructure.Persistence;
+using Assembly.Infrastructure.Projects;
 using Assembly.Infrastructure.SessionContext;
 using Assembly.Infrastructure.Transcript;
 using Assembly.Tests.Features.Chat.Sessions;
@@ -71,7 +72,7 @@ public sealed class SessionContextAndImportCancellationTests
 
             var contextFeature = new SessionContextFeature(
                 db, engine, rows, sessions, attachments, new DiskPathProbe(), temp.FullName, attachmentsRoot);
-            var importFeature = new ProviderImportFeature(db, engine, sessions, launcher, time, owningHome: temp.FullName);
+            var importFeature = new ProviderImportFeature(db, engine, sessions, launcher, time);
 
             using var cancelled = new CancellationTokenSource();
             await cancelled.CancelAsync();
@@ -239,6 +240,174 @@ public sealed class SessionContextAndImportCancellationTests
             Assert.True(parsed.Truncated);
             Assert.Equal("gpt-5.4-codex", parsed.DerivedModel);
             Assert.NotEmpty(parsed.Entries);
+        }
+        finally
+        {
+            temp.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ImportProviderConversation_preserves_exact_validated_cwd_in_Engine_location_for_outside_and_subdirectory_cwds()
+    {
+        var temp = Directory.CreateTempSubdirectory("assembly-import-cwd-");
+        try
+        {
+            var providerHome = Path.Combine(temp.FullName, "provider-home");
+            var projectRoot = Path.Combine(temp.FullName, "added-project");
+            var projectSubdir = Path.Combine(projectRoot, "packages", "subapp");
+            var outsideCwd = Path.Combine(temp.FullName, "standalone-outside-repo");
+            var checkoutsDir = Path.Combine(temp.FullName, "checkouts");
+            Directory.CreateDirectory(providerHome);
+            Directory.CreateDirectory(projectSubdir);
+            Directory.CreateDirectory(outsideCwd);
+            Directory.CreateDirectory(checkoutsDir);
+
+            var canonicalSubdir = Assembly.Infrastructure.Engine.Workflows.WorkflowPaths.Canonical(projectSubdir, "cwd");
+            var canonicalOutside = Assembly.Infrastructure.Engine.Workflows.WorkflowPaths.Canonical(outsideCwd, "cwd");
+
+            var transcriptOutside = Path.Combine(providerHome, "outside.jsonl");
+            var transcriptSubdir = Path.Combine(providerHome, "subdir.jsonl");
+            const string sampleTranscript = """
+                {"type":"user","timestamp":"2026-11-29T10:00:00Z","message":{"role":"user","content":"Check directory"}}
+                {"type":"assistant","timestamp":"2026-11-29T10:00:01Z","message":{"role":"assistant","content":[{"type":"text","text":"Checked."}]}}
+                """;
+            await File.WriteAllTextAsync(transcriptOutside, sampleTranscript);
+            await File.WriteAllTextAsync(transcriptSubdir, sampleTranscript);
+
+            var topics = new TopicSet();
+            var time = new FakeTimeProvider(DateTimeOffset.FromUnixTimeMilliseconds(10_000));
+            using var db = AppDatabase.Open(Path.Combine(temp.FullName, "app.db"), time, topics);
+            var sessions = SessionStore.Open(db, time, checkoutsDir);
+            _ = RowStore.Open(db);
+            var projects = new ProjectStore(db, time);
+            var addedProject = db.Writer.Write("test.add.project",
+                scope => projects.AddOrRestore(scope, "local", projectRoot, "Added Project", null).Project);
+            var launcher = new FakeLauncher
+            {
+                Agents =
+                [
+                    new AgentDescriptor(
+                        "claude",
+                        "Claude Code",
+                        "claude-agent-acp",
+                        [],
+                        new Dictionary<string, string> { ["CLAUDE_CONFIG_DIR"] = providerHome },
+                        VendorFamily: "claude")
+                ]
+            };
+            var projectRoots = new ProjectRoots(projects);
+            var cutover = new SessionCutover(db, sessions, launcher, checkoutsDir, time,
+                projectRoots: projectRoots, projectUse: projectRoots, owningHome: temp.FullName);
+            await using var engine = EngineRuntime.Start(db, topics, time, new SessionLimits(() => 4, () => 8), cutover: cutover);
+
+            var importFeature = new ProviderImportFeature(db, engine, sessions, launcher, time);
+            var ownerCall = new CallContext(default, "t", Peer: new OwnerPeer());
+
+            // 1. Conversation whose cwd is completely outside any added project.
+            var applyOutside = await importFeature.PrepareImportAsync(
+                new("claude", "native-outside", transcriptOutside, outsideCwd, "Outside chat"), ownerCall);
+            var importedOutside = db.Writer.Write("test.import.outside", applyOutside);
+            var outsideSession = sessions.Get(importedOutside.SessionId)!;
+            var outsideEngineFolder = db.QueryFirst(
+                "SELECT folder FROM engine_session WHERE id=$id",
+                r => r.Text(0), CancellationToken.None, new SqlArg("$id", importedOutside.SessionId));
+            var outsideLocation = sessions.Location(outsideSession);
+
+            Assert.Equal(canonicalOutside, outsideEngineFolder);
+            Assert.NotNull(outsideLocation);
+            Assert.Equal(canonicalOutside, outsideLocation!.Folder);
+            Assert.True(outsideLocation.Ready);
+            Assert.Equal(canonicalOutside, sessions.Root(outsideSession));
+            Assert.Equal(canonicalOutside, outsideSession.CheckoutRoot);
+            Assert.Equal(canonicalOutside, outsideSession.WorkingFolder);
+            Assert.Null(outsideSession.ProjectId);
+
+            // 2. Conversation whose cwd is a subdirectory of an added project (must keep subdir, not project root).
+            var applySubdir = await importFeature.PrepareImportAsync(
+                new("claude", "native-subdir", transcriptSubdir, projectSubdir, "Subdir chat"), ownerCall);
+            var importedSubdir = db.Writer.Write("test.import.subdir", applySubdir);
+            var subdirSession = sessions.Get(importedSubdir.SessionId)!;
+            var subdirEngineFolder = db.QueryFirst(
+                "SELECT folder FROM engine_session WHERE id=$id",
+                r => r.Text(0), CancellationToken.None, new SqlArg("$id", importedSubdir.SessionId));
+            var subdirLocation = sessions.Location(subdirSession);
+
+            Assert.Equal(canonicalSubdir, subdirEngineFolder);
+            Assert.NotNull(subdirLocation);
+            Assert.Equal(canonicalSubdir, subdirLocation!.Folder);
+            Assert.True(subdirLocation.Ready);
+            Assert.Equal(canonicalSubdir, sessions.Root(subdirSession));
+            Assert.Equal(canonicalSubdir, subdirSession.CheckoutRoot);
+            Assert.Equal(canonicalSubdir, subdirSession.WorkingFolder);
+            Assert.Equal(addedProject.Id, subdirSession.ProjectId);
+        }
+        finally
+        {
+            temp.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task SessionContext_parses_attached_image_line_with_trailing_thumbnail_suffix()
+    {
+        var temp = Directory.CreateTempSubdirectory("assembly-attach-thumb-");
+        try
+        {
+            var workspaceDir = Path.Combine(temp.FullName, "workspace");
+            var attachmentsRoot = Path.Combine(temp.FullName, "attachments");
+            Directory.CreateDirectory(workspaceDir);
+            Directory.CreateDirectory(attachmentsRoot);
+
+            var topics = new TopicSet();
+            var time = new FakeTimeProvider(DateTimeOffset.FromUnixTimeMilliseconds(10_000));
+            using var db = AppDatabase.Open(Path.Combine(temp.FullName, "app.db"), time, topics);
+            var sessions = SessionStore.Open(db, time, workspaceDir);
+            var rows = RowStore.Open(db);
+            var attachments = new AttachmentStore(attachmentsRoot);
+            var launcher = new FakeLauncher();
+            var cutover = new SessionCutover(db, sessions, launcher, workspaceDir, time, owningHome: temp.FullName);
+            await using var engine = EngineRuntime.Start(db, topics, time, new SessionLimits(() => 4, () => 8), cutover: cutover);
+
+            var contextFeature = new SessionContextFeature(
+                db, engine, rows, sessions, attachments, new DiskPathProbe(), temp.FullName, attachmentsRoot);
+            var ownerCall = new CallContext(default, "t", Peer: new OwnerPeer());
+
+            byte[] tinyPng =
+            [
+                0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+                0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+                0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00,
+                0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D, 0xB0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E,
+                0x44, 0xAE, 0x42, 0x60, 0x82
+            ];
+            var sessionId = "s-thumb-attach";
+            var savedPath = await attachments.SaveAsync(
+                sessionId, Assembly.Application.Common.Images.ImageType.ForExtension("png")!, tinyPng, CancellationToken.None);
+
+            db.Writer.Write("test.seed.thumb", scope =>
+            {
+                scope.Execute("""
+                    INSERT INTO sessions(session_id, next_seq) VALUES($s, 2);
+                    INSERT INTO session_info(session_id, agent, repo_url, title, created_at, updated_at, working_folder)
+                    VALUES($s, 'claude', $w, 'Thumb test', 1000, 2000, $w);
+                    """, new SqlArg("$s", sessionId), new("$w", workspaceDir));
+
+                var promptPayload = JsonSerializer.Serialize(
+                    new UserPayload($"See legacy markup\nAttached image: {savedPath} (legacy-shot.png) thumbnail: /tmp/legacy-thumb.png"),
+                    RowJsonContext.Rows.UserPayload);
+                return scope.Execute("""
+                    INSERT INTO rows(session_id, seq, run_id, item_id, kind, payload, created_at)
+                    VALUES($s, 1, NULL, NULL, 'user', $p, 2000)
+                    """, new SqlArg("$s", sessionId), new("$p", promptPayload));
+            });
+
+            var result = await contextFeature.AttachmentsAsync(new(sessionId), ownerCall);
+            var item = Assert.Single(result.Attachments);
+            Assert.Equal("legacy-shot.png", item.Name);
+            Assert.Equal(savedPath, item.Path);
+            Assert.Equal(tinyPng.Length, item.ByteLength);
+            Assert.StartsWith("data:image/png;base64,", item.PreviewDataUrl);
         }
         finally
         {

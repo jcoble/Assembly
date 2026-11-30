@@ -12,6 +12,9 @@ public sealed record StartSession(string Provider, string? Model, string Folder,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? ManagedCheckout = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ProjectId = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CheckoutIntent? Checkout = null) : SessionCommand;
+public sealed record ImportProviderSession(string Provider, string? Model, string Folder, string Title,
+    string ProviderSessionId,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ProjectId = null) : SessionCommand;
 public sealed record RegisterForeignSession(string Machine, string Provider, string Title) : SessionCommand;
 public sealed record SetSessionState(string State, string? ProviderSessionId, string? Reason) : SessionCommand;
 public sealed record StopSession() : SessionCommand;

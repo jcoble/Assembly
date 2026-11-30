@@ -5,13 +5,12 @@ using System.Text.Json.Serialization;
 using Assembly.Application.Common.Agents;
 using Assembly.Application.Common.Calls;
 using Assembly.Application.Common.Database;
-using Assembly.Application.Common.Engine;
 using Assembly.Application.Common.Machines;
-using Assembly.Application.Common.Projects;
 using Assembly.Application.Features.Chat.Rows;
 using Assembly.Application.Features.Chat.Rows.Markdown;
 using Assembly.Application.Features.Chat.Sessions;
 using Assembly.Domain.Rows;
+using Assembly.Domain.Sessions;
 using Assembly.Engine.Contracts;
 using Assembly.Engine.Sessions;
 using Assembly.Infrastructure.Engine;
@@ -51,8 +50,7 @@ internal sealed class ProviderImportFeature(
     IAgentLauncher launcher,
     TimeProvider time,
     RemoteConnections? connections = null,
-    IReadOnlyList<string>? extraAllowedTranscriptRoots = null,
-    string? owningHome = null) : IFeature
+    IReadOnlyList<string>? extraAllowedTranscriptRoots = null) : IFeature
 {
     internal const long MaxTranscriptFileBytes = 64L * 1024 * 1024;
     internal const long MaxReadTailBytes = 4L * 1024 * 1024;
@@ -89,6 +87,7 @@ internal sealed class ProviderImportFeature(
         var descriptor = ResolveConfiguredProvider(args.Provider);
         ProviderTranscriptRegistry.ValidateSafeSessionId(args.NativeSessionId, "nativeSessionId");
         var cwd = ValidateExistingDirectory(args.Cwd);
+        launcher.ValidateFolder(cwd);
         var transcriptPath = ValidateContainedTranscriptFile(args.TranscriptPath, descriptor);
 
         var fileInfo = new FileInfo(transcriptPath);
@@ -132,56 +131,67 @@ internal sealed class ProviderImportFeature(
         if (existing.Id is not null)
             return new ImportProviderConversationResult(existing.Id, 0, AlreadyExisted: true, existing.Title, "local");
 
-        var matchedProject = FindMatchingLocalProject(scope, cwd);
-        var effectiveHome = string.IsNullOrWhiteSpace(owningHome)
-            ? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
-            : owningHome;
-        var sessionFolder = matchedProject?.RootPath ?? BareSessionFolder.ForHome(effectiveHome) ?? cwd;
-        var checkout = matchedProject is null ? null : new CheckoutIntent("current", null, null);
-        var created = sessions.Create(
-            scope,
-            descriptor.Id,
-            clientId,
-            sessionFolder,
-            matchedProject?.Id,
-            checkout,
-            parentSessionId: null,
-            title: title);
+        if (sessions.ByClient(scope, clientId, engine.Machine) is { } byClient)
+            return new ImportProviderConversationResult(byClient.SessionId, 0, AlreadyExisted: true, byClient.Title, "local");
 
+        var matchedProject = FindMatchingLocalProject(scope, cwd);
         var nowMs = time.GetUtcNow().ToUnixTimeMilliseconds();
         var updatedAt = latestActivityMs > 0 ? latestActivityMs : nowMs;
+        var sessionId = Guid.NewGuid().ToString();
+
+        var importContext = new CommandContext(
+            Guid.NewGuid(),
+            engine.Machine,
+            new EngineActor(ActorKind.Window, "owner"),
+            sessionId,
+            0,
+            0,
+            nowMs);
+        var importResult = engine.Commands.Apply(
+            scope,
+            importContext,
+            new ImportProviderSession(
+                descriptor.Id,
+                parsed.DerivedModel,
+                cwd,
+                title ?? "",
+                nativeSessionId,
+                matchedProject?.Id));
+        if (!importResult.Applied)
+            throw new CallFailed($"The imported session was refused: {importResult.Error ?? "unknown"}.", importResult.Error);
+
+        // Project session_info and session_config atomically from the Engine session while preserving exact cwd.
+        sessions.ProjectEngineSession(
+            scope,
+            new SessionInfo(
+                sessionId,
+                descriptor.Id,
+                cwd,
+                title,
+                nativeSessionId,
+                updatedAt,
+                WorkingFolder: cwd,
+                ProjectId: matchedProject?.Id,
+                CheckoutRoot: cwd),
+            parsed.DerivedModel,
+            cwd);
+
         scope.Execute("""
             UPDATE session_info
-            SET acp_session_id=$native, updated_at=$updated, checkout_root=$cwd
+            SET working_folder=$cwd, checkout_root=$cwd, client_id=$client, updated_at=$updated
             WHERE session_id=$id
-            """, new SqlArg("$native", nativeSessionId), new("$updated", updatedAt), new("$cwd", cwd), new("$id", created.SessionId));
+            """, new SqlArg("$cwd", cwd), new("$client", clientId), new("$updated", updatedAt), new("$id", sessionId));
 
-        if (!string.IsNullOrWhiteSpace(parsed.DerivedModel))
-        {
-            scope.Execute("""
-                INSERT INTO session_config(session_id, pending_model) VALUES($id, $model)
-                ON CONFLICT(session_id) DO UPDATE SET pending_model=COALESCE(session_config.pending_model, excluded.pending_model)
-                """, new SqlArg("$id", created.SessionId), new("$model", parsed.DerivedModel));
-        }
+        if (matchedProject is { } project)
+            sessions.Assigned(scope, sessionId, project.Id);
+        else
+            sessions.ProjectBare(scope, sessionId);
+        sessions.SetCheckout(scope, sessionId, cwd, null);
 
-        // Transition Engine session from starting -> idle and attach the provider session identity atomically.
-        var engineRow = scope.QueryFirst("""
-            SELECT version, epoch FROM engine_session
-            WHERE id=$id AND machine=$machine AND holder='local'
-            """, r => (Version: r.Long(0), Epoch: r.Long(1)),
-            new SqlArg("$id", created.SessionId), new("$machine", engine.Machine));
-        if (engineRow.Version > 0)
-        {
-            var context = new CommandContext(
-                Guid.NewGuid(), engine.Machine, new(ActorKind.System, "session.import"),
-                created.SessionId, engineRow.Version, engineRow.Epoch, nowMs);
-            engine.Commands.Apply(scope, context, new SetSessionState("idle", nativeSessionId, null));
-        }
-
-        var insertedRows = InsertImportedRows(scope, created.SessionId, parsed.Entries, updatedAt, ct);
-        scope.Publish(SessionsFeature.RailTopic, created.SessionId,
-            new SessionsFeature.RailChange(created.SessionId), SessionsJson.Default.RailChange);
-        return new ImportProviderConversationResult(created.SessionId, insertedRows, AlreadyExisted: false, title, "local");
+        var insertedRows = InsertImportedRows(scope, sessionId, parsed.Entries, updatedAt, ct);
+        scope.Publish(SessionsFeature.RailTopic, sessionId,
+            new SessionsFeature.RailChange(sessionId), SessionsJson.Default.RailChange);
+        return new ImportProviderConversationResult(sessionId, insertedRows, AlreadyExisted: false, title, "local");
     }
 
     private static int InsertImportedRows(
@@ -362,14 +372,17 @@ internal sealed class ProviderImportFeature(
         foreach (var (id, root) in projects)
         {
             if (string.IsNullOrWhiteSpace(root)) continue;
-            var trimmedRoot = Path.TrimEndingDirectorySeparator(root);
+            string canonicalRoot;
+            try { canonicalRoot = WorkflowPaths.Canonical(root, "projectRoot"); }
+            catch (Assembly.Engine.Workflows.Definitions.WorkflowFieldException) { canonicalRoot = root; }
+            var trimmedRoot = Path.TrimEndingDirectorySeparator(canonicalRoot);
             if (string.Equals(cwd, trimmedRoot, StringComparison.Ordinal) ||
                 cwd.StartsWith(trimmedRoot + Path.DirectorySeparatorChar, StringComparison.Ordinal))
             {
                 if (trimmedRoot.Length > bestLength)
                 {
                     bestLength = trimmedRoot.Length;
-                    best = (id, root);
+                    best = (id, canonicalRoot);
                 }
             }
         }

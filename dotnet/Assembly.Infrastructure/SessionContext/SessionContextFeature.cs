@@ -311,6 +311,17 @@ internal sealed class SessionContextFeature(
     {
         var trimmed = raw.Trim();
         if (string.IsNullOrEmpty(trimmed)) return ("", null);
+
+        var (_, parsed) = PromptPaths.Split("Attached image: " + trimmed);
+        if (parsed.Count == 1)
+            return (parsed[0].Image.Path, parsed[0].Image.Name);
+
+        // Fallback for bare paths (no label) or paths containing spaces, with optional ") thumbnail: <path>".
+        const string thumbnailMarker = ") thumbnail: ";
+        var thumbIdx = trimmed.LastIndexOf(thumbnailMarker, StringComparison.Ordinal);
+        if (thumbIdx > 0)
+            trimmed = trimmed[..(thumbIdx + 1)].TrimEnd();
+
         if (trimmed.EndsWith(')'))
         {
             var open = trimmed.LastIndexOf(" (", StringComparison.Ordinal);

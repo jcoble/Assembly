@@ -1,3 +1,4 @@
+using Assembly.Engine.Board;
 using Assembly.Engine.Effects;
 using Assembly.Engine.Workflows;
 using Assembly.Application.Common.Engine;
@@ -76,6 +77,7 @@ public sealed partial class EngineCommands
                 MessageCommand message => MessageTransitions.Apply(scope, context, message, _messageLimit(), _expiryPolicy),
                 NeedCommand need => NeedTransitions.Apply(scope, context, need, _expiryPolicy, _isConfiguredProvider),
                 WorkflowCommand workflow => Workflows.Runs.WorkflowControlTransitions.Apply(scope, context, workflow),
+                BoardCommand board => BoardTransitions.Apply(scope, context, board),
                 RunCommand run => RunTransitions.Apply(scope, context, run),
                 StepCommand step => StepTransitions.Apply(scope, context, step),
                 SessionCommand session => ApplySession(scope, context, session),
@@ -106,7 +108,12 @@ public sealed partial class EngineCommands
     {
         var depth = _limits.ReadDepth();
         var children = _limits.ReadChildren();
-        var accountContext = command is StartSession start ? _accountContext?.Invoke(start.Provider) ?? "" : "";
+        var accountContext = command switch
+        {
+            StartSession start => _accountContext?.Invoke(start.Provider) ?? "",
+            ImportProviderSession imported => _accountContext?.Invoke(imported.Provider) ?? "",
+            _ => ""
+        };
         var result = SessionTransitions.ApplyPreparedTitle(scope, context, command, depth, children, accountContext, titleUtf8, _expiryPolicy, startEffectPayload, _projectProjection);
         if (result.Applied && command is StartSession accepted)
             (projectStart ?? _projectStart)?.Invoke(scope, context, accepted);

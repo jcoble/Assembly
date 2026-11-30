@@ -10,16 +10,29 @@ namespace Assembly.Application.Features.Workflows;
 /// <summary>Each read is one parameterized SQL statement, including its counts and continuations.</summary>
 public sealed class WorkflowQueries(IAppDatabase db, string? remote = null)
 {
+    private volatile bool _hasOverridesTable;
+
     public BoardPageResult Page(BoardPageArgs args, CancellationToken cancel)
     {
         if (args.State is not null && !WorkflowTransitions.ValidState(args.State)) throw new CallFailed("invalid_argument");
         var c = Decode(args.Cursor, WorkflowSchema.Default.BoardCursor);
         if (c is not null && (c.AttentionGroup is < 0 or > 2 || c.MachineId is null || c.TaskKey is null))
             throw new CallFailed("invalid_argument");
-        var result = db.QueryFirst(PageSql, r => JsonSerializer.Deserialize(r.Text(0), WorkflowSchema.Default.BoardPageResult)!, cancel,
+        var sql = HasOverridesTable(cancel) ? PageSqlExcludingDropped : PageSql;
+        var result = db.QueryFirst(sql, r => JsonSerializer.Deserialize(r.Text(0), WorkflowSchema.Default.BoardPageResult)!, cancel,
             new SqlArg("$project", args.Project), new SqlArg("$state", args.State), new SqlArg("$cg", c?.AttentionGroup),
             new SqlArg("$cu", c?.UpdatedAt), new SqlArg("$cm", c?.MachineId), new SqlArg("$ck", c?.TaskKey), new SqlArg("$remote", remote))!;
         return result with { NextCursor = Encode(result.NextCursor) };
+    }
+
+    private bool HasOverridesTable(CancellationToken cancel)
+    {
+        if (_hasOverridesTable) return true;
+        var exists = db.QueryFirst(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='board_card_overrides'",
+            r => r.Long(0), cancel) > 0;
+        if (exists) _hasOverridesTable = true;
+        return exists;
     }
 
     public BoardTaskResult Task(BoardTaskArgs args, CancellationToken cancel)
@@ -59,7 +72,10 @@ public sealed class WorkflowQueries(IAppDatabase db, string? remote = null)
     private static string? Encode(string? json) => json is null ? null :
         Convert.ToBase64String(Encoding.UTF8.GetBytes(json)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
 
-    internal const string PageSql = """
+    internal static readonly string PageSql = BuildPageSql(excludeDropped: false);
+    internal static readonly string PageSqlExcludingDropped = BuildPageSql(excludeDropped: true);
+
+    private static string BuildPageSql(bool excludeDropped) => $"""
         WITH snapshots AS (
          SELECT e.machine_id,e.task_key,json_extract(e.payload_json,'$.steps') AS steps FROM board_events e
          WHERE e.seq=(SELECT MAX(seq) FROM board_events WHERE machine_id=e.machine_id AND task_key=e.task_key)
@@ -75,6 +91,7 @@ public sealed class WorkflowQueries(IAppDatabase db, string? remote = null)
          CASE WHEN EXISTS(SELECT 1 FROM board_questions q WHERE q.machine_id=t.machine_id AND q.task_key=t.task_key AND q.answer_json IS NULL)
          THEN 0 WHEN t.state IN ('completed','failed','cancelled') THEN 2 ELSE 1 END AS g
          FROM board_tasks t LEFT JOIN snapshots s ON s.machine_id=t.machine_id AND s.task_key=t.task_key WHERE ($project IS NULL OR t.project=$project) AND ($state IS NULL OR t.state=$state)
+         {(excludeDropped ? "AND NOT EXISTS(SELECT 1 FROM board_card_overrides o WHERE o.machine_id=t.machine_id AND o.task_key=t.task_key AND o.dropped_at_ms IS NOT NULL)" : "")}
         ), paged AS (
          SELECT task,metrics,questions,g,updated_at,machine_id,task_key FROM filtered WHERE $cg IS NULL OR g>$cg OR (g=$cg AND
          (updated_at<$cu OR (updated_at=$cu AND (machine_id>$cm COLLATE BINARY OR (machine_id=$cm AND task_key>$ck COLLATE BINARY)))))
