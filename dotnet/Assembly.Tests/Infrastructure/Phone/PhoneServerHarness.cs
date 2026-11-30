@@ -115,7 +115,7 @@ internal sealed class PhoneServerHarness : IAsyncDisposable
         var terminals = new TerminalHost(pty, topics, time, ("/bin/sh", null), SessionTerminalFolders.ExistingFolder(checkouts, sessions));
         var git = new GitCli();
         var checkoutWrites = new CheckoutWrites();
-        var prReader = new PullRequestReader(git, new GhCli(), root, new GitTextPatch(git));
+        var prReader = new PullRequestReader(git, Assembly.Application.Common.GitHub.UnavailableGitHubApi.Instance, new GitTextPatch(git));
         var config = new PhoneConfig("127.0.0.1:0", "https://workbox.example.ts.net", fcmServiceAccount);
         var host = await PhoneHost.StartAsync(config, db, engine, door, answers, hub, rows, sessions, summaries,
             attachments, localMachine, terminals, git, checkoutWrites, prReader, topics, time, log);

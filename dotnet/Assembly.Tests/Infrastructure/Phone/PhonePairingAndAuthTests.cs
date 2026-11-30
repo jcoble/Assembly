@@ -116,7 +116,7 @@ public sealed class PhonePairingAndAuthTests
             new Assembly.Infrastructure.Machines.LocalMachine(h.Hub, h.Sessions, h.Registry, h.Attachments),
             h.Terminals, h.Git, new Assembly.Infrastructure.Git.CheckoutWrites(),
             new Assembly.Application.Features.Chat.SourceControl.PullRequests.PullRequestReader(
-                h.Git, new Assembly.Infrastructure.Git.GhCli(), Path.GetTempPath(), new Assembly.Infrastructure.Git.GitTextPatch(h.Git)),
+                h.Git, Assembly.Application.Common.GitHub.UnavailableGitHubApi.Instance, new Assembly.Infrastructure.Git.GitTextPatch(h.Git)),
             h.Topics, h.Time, log);
 
         var busy = await PhoneServer.TryStartAsync(new PhoneConfig($"127.0.0.1:{busyPort}", "https://x.example", null), services, CancellationToken.None);
