@@ -140,13 +140,25 @@
         Explicit roots only. Protected worktrees remain visible and cannot be removed.
       </p>
     </div>
-    <button
-      type="button"
-      onclick={() => void scanWorkspaceSpaceRoots(configuredRoots)}
-      disabled={workspaceSpaceState.scanning || configuredRoots.length === 0}
-    >
-      {workspaceSpaceState.scanning ? 'Scanning…' : 'Scan space'}
-    </button>
+    <div class="header-actions">
+      <button
+        type="button"
+        data-testid="workspace-space-scan"
+        onclick={() => void scanWorkspaceSpaceRoots(configuredRoots)}
+        disabled={workspaceSpaceState.scanning || configuredRoots.length === 0}
+      >
+        {workspaceSpaceState.scanning ? 'Scanning…' : 'Scan space'}
+      </button>
+      {#if workspaceSpaceState.scanning}
+        <button
+          type="button"
+          data-testid="workspace-space-cancel"
+          onclick={() => releaseWorkspaceSpaceScan()}
+        >
+          Cancel
+        </button>
+      {/if}
+    </div>
   </header>
 
   <div class="summary">
@@ -307,6 +319,7 @@
 <style>
   .workspace { display: grid; gap: 1rem; padding: 1rem; color: var(--color-text); background: var(--color-surface); }
   .workspace-header { display: flex; justify-content: space-between; gap: 1rem; align-items: start; }
+  .header-actions { display: flex; align-items: center; gap: 0.5rem; }
   h2, h3, p { margin: 0; }
   h2 { font-size: 1.35rem; }
   h3 { font-size: 0.9rem; }

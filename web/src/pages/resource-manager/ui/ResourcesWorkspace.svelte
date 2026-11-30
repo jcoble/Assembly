@@ -51,6 +51,7 @@
 
   $effect(() =>
     untrack(() => {
+      void refreshResources();
       return () => releaseResourceRefresh();
     })
   );

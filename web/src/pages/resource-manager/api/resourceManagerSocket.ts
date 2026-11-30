@@ -1,8 +1,8 @@
 /**
- * resourceManagerSocket.ts — typed `backendGap()` endpoints for host CPU/RAM/RSS,
- * workspace disk scanners, and Playwright process management until .NET RPCs exist.
+ * resourceManagerSocket.ts — live `.NET` WebSocket RPCs (`resource-manager/*`) for host CPU/RAM/RSS
+ * sampling, owned process inventory, workspace disk scanners/reclaim, and Playwright process management.
  */
-import { backendGap } from '@/shared/api';
+import { socketClient } from '@/shared/api';
 import type {
   PlaywrightCleanupResult,
   PlaywrightSessionInfo
@@ -55,154 +55,210 @@ export function isMissingCommandError(error: unknown): boolean {
   );
 }
 
-export async function readResourceSample(
-  _signal?: AbortSignal
-): Promise<ResourceSample | null> {
-  return backendGap('resource-manager', 'readSample', 'shell/resources/resourceSampleBackend.ts');
+export async function readResourceSample(signal?: AbortSignal): Promise<ResourceSample | null> {
+  return await socketClient.call<ResourceSample>(
+    'resource-manager',
+    'readSample',
+    {},
+    { signal, key: 'resource-manager:sample' }
+  );
 }
 
 export async function readResourceTotals(
-  _signal?: AbortSignal
+  signal?: AbortSignal
 ): Promise<ResourceSampleTotals | null> {
-  return backendGap('resource-manager', 'readTotals', 'shell/resources/resourceSampleBackend.ts');
+  return await socketClient.call<ResourceSampleTotals>(
+    'resource-manager',
+    'readTotals',
+    {},
+    { signal, key: 'resource-manager:totals' }
+  );
 }
 
 export async function stopResourceProcessTree(
-  _request: ResourceStopRequestBody,
-  _signal?: AbortSignal
+  request: ResourceStopRequestBody,
+  signal?: AbortSignal
 ): Promise<ResourceStopReceipt | null> {
-  return backendGap(
+  return await socketClient.call<ResourceStopReceipt>(
     'resource-manager',
     'stopProcessTree',
-    'shell/resources/resourceSampleBackend.ts'
+    {
+      rootPid: request.rootPid,
+      ...(request.ownedId !== undefined ? { ownedId: request.ownedId } : {}),
+      expectedPids: request.expectedPids
+    },
+    { signal }
   );
 }
 
 export async function readResourceDiskUsage(
-  _refresh = false,
-  _signal?: AbortSignal
+  refresh = false,
+  signal?: AbortSignal
 ): Promise<DiskUsageReport | null> {
-  return backendGap(
+  return await socketClient.call<DiskUsageReport>(
     'resource-manager',
     'readDiskUsage',
-    'shell/resources/resourceSampleBackend.ts'
+    { refresh },
+    { signal, key: 'resource-manager:disk-usage' }
   );
 }
 
 export async function reclaimResourceDiskEntry(
-  _request: DiskReclaimRequest,
-  _signal?: AbortSignal
+  request: DiskReclaimRequest,
+  signal?: AbortSignal
 ): Promise<DiskReclaimReceipt | null> {
-  return backendGap(
+  return await socketClient.call<DiskReclaimReceipt>(
     'resource-manager',
     'reclaimDiskEntry',
-    'shell/resources/resourceSampleBackend.ts'
+    {
+      path: request.path,
+      category: request.category,
+      expectedBytes: request.expectedBytes
+    },
+    { signal }
   );
 }
 
-export async function readResourceSnapshot(
-  _signal?: AbortSignal
-): Promise<ResourceSnapshot | null> {
-  return backendGap('resource-manager', 'readSnapshot', 'shell/resources/resourceBackend.ts');
+export async function readResourceSnapshot(signal?: AbortSignal): Promise<ResourceSnapshot | null> {
+  return await socketClient.call<ResourceSnapshot>(
+    'resource-manager',
+    'readSnapshot',
+    {},
+    { signal, key: 'resource-manager:snapshot' }
+  );
 }
 
 export async function cancelResourceSnapshot(): Promise<void> {
-  return backendGap('resource-manager', 'cancelSnapshot', 'shell/resources/resourceBackend.ts');
+  await socketClient.call('resource-manager', 'cancelSnapshot', {});
 }
 
 export async function readResourceDiskScan(
-  _roots: ResourceDiskRoot[],
-  _options: { maxDepth?: number; maxEntries?: number } = {},
-  _signal?: AbortSignal
+  roots: ResourceDiskRoot[],
+  options: { maxDepth?: number; maxEntries?: number } = {},
+  signal?: AbortSignal
 ): Promise<DiskScanReport | null> {
-  return backendGap('resource-manager', 'readDiskScan', 'shell/resources/resourceBackend.ts');
+  return await socketClient.call<DiskScanReport>(
+    'resource-manager',
+    'readDiskScan',
+    {
+      roots,
+      ...(options.maxDepth !== undefined ? { maxDepth: options.maxDepth } : {}),
+      ...(options.maxEntries !== undefined ? { maxEntries: options.maxEntries } : {})
+    },
+    { signal, key: 'resource-manager:disk-scan' }
+  );
 }
 
 export async function cancelResourceDiskScan(): Promise<void> {
-  return backendGap('resource-manager', 'cancelDiskScan', 'shell/resources/resourceBackend.ts');
+  await socketClient.call('resource-manager', 'cancelDiskScan', {});
 }
 
 export async function stopOwnedResource(
-  _request: ResourceStopRequest,
-  _signal?: AbortSignal
+  request: ResourceStopRequest,
+  signal?: AbortSignal
 ): Promise<ResourceCommandReceipt | null> {
-  return backendGap('resource-manager', 'stopOwnedResource', 'shell/resources/resourceBackend.ts');
+  return await socketClient.call<ResourceCommandReceipt>(
+    'resource-manager',
+    'stopOwnedResource',
+    {
+      pid: request.pid,
+      expectedPgid: request.expectedPgid,
+      expectedGeneration: request.expectedGeneration,
+      ownerId: request.ownerId,
+      expectedRoot: request.expectedRoot
+    },
+    { signal }
+  );
 }
 
-export async function restartLanguageServerRoot(
-  _root: string
-): Promise<ResourceUnavailable | null> {
-  return backendGap(
+export async function restartLanguageServerRoot(root: string): Promise<ResourceUnavailable | null> {
+  return await socketClient.call<ResourceUnavailable>(
     'resource-manager',
     'restartLanguageServer',
-    'shell/resources/resourceBackend.ts'
+    { root }
   );
 }
 
 export async function applyResourceMemoryPressure(
-  _level: string
+  level: string
 ): Promise<ResourceUnavailable | null> {
-  return backendGap(
+  return await socketClient.call<ResourceUnavailable>(
     'resource-manager',
     'applyMemoryPressure',
-    'shell/resources/resourceBackend.ts'
+    { level }
   );
 }
 
-export async function readLanguageServerLog(_root: string): Promise<ResourceUnavailable | null> {
-  return backendGap(
+export async function readLanguageServerLog(root: string): Promise<ResourceUnavailable | null> {
+  return await socketClient.call<ResourceUnavailable>(
     'resource-manager',
     'readLanguageServerLog',
-    'shell/resources/resourceBackend.ts'
+    { root }
   );
 }
 
 export async function cleanupWorkspaceDiskEntry(
-  _request: ResourceCleanupRequest,
-  _signal?: AbortSignal
+  request: ResourceCleanupRequest,
+  signal?: AbortSignal
 ): Promise<ResourceCleanupReceipt | null> {
-  return backendGap(
+  return await socketClient.call<ResourceCleanupReceipt>(
     'resource-manager',
     'cleanupWorkspaceDisk',
-    'shell/resources/resourceBackend.ts'
+    {
+      repositoryId: request.repositoryId,
+      workspaceId: request.workspaceId,
+      ...(request.repositoryRoot !== undefined ? { repositoryRoot: request.repositoryRoot } : {}),
+      path: request.path,
+      kind: request.kind,
+      protection: request.protection,
+      expectedId: request.expectedId,
+      expectedBytes: request.expectedBytes,
+      ...(request.maxDepth !== undefined ? { maxDepth: request.maxDepth } : {}),
+      ...(request.maxEntries !== undefined ? { maxEntries: request.maxEntries } : {})
+    },
+    { signal }
   );
 }
 
-export async function setActiveSourceRoot(_root: string): Promise<string | null> {
-  return backendGap(
+export async function setActiveSourceRoot(root: string): Promise<string | null> {
+  const result = await socketClient.call<{ root: string }>(
     'resource-manager',
     'setActiveSourceRoot',
-    'shell/resources/resourceBackend.ts'
+    { root }
   );
+  return result?.root ?? null;
 }
 
 export async function listPlaywrightSessions(
-  _signal?: AbortSignal
+  signal?: AbortSignal
 ): Promise<PlaywrightSessionInfo[] | null> {
-  return backendGap(
+  return await socketClient.call<PlaywrightSessionInfo[]>(
     'resource-manager',
     'listPlaywrightSessions',
-    'shell/processes/playwrightBackend.ts'
+    {},
+    { signal, key: 'resource-manager:playwright-list' }
   );
 }
 
 export async function killAllPlaywrightSessions(
-  _signal?: AbortSignal
+  signal?: AbortSignal
 ): Promise<PlaywrightCleanupResult | null> {
-  return backendGap(
+  return await socketClient.call<PlaywrightCleanupResult>(
     'resource-manager',
     'killAllPlaywrightSessions',
-    'shell/processes/playwrightBackend.ts'
+    {},
+    { signal }
   );
 }
 
 export async function killPlaywrightSession(
-  _pgid: number,
-  _signal?: AbortSignal
+  pgid: number,
+  signal?: AbortSignal
 ): Promise<PlaywrightCleanupResult | null> {
-  return backendGap(
+  return await socketClient.call<PlaywrightCleanupResult>(
     'resource-manager',
     'killPlaywrightSession',
-    'shell/processes/playwrightBackend.ts'
+    { pgid },
+    { signal }
   );
 }
