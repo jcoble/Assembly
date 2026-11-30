@@ -36,14 +36,15 @@ const SAMPLE_PNG: &[u8] = &[
 ];
 
 #[derive(Default)]
-struct FakeSurfaceLog {
-    calls: Vec<String>,
-    closed: usize,
-    hidden: usize,
-    inspect_reply: Option<String>,
-    snapshot_reply: Option<Result<(Vec<u8>, u32, u32), String>>,
-    hold_snapshot: bool,
-    events_tx: Option<UnboundedSender<BrowserSurfaceEvent>>,
+pub(super) struct FakeSurfaceLog {
+    pub(super) calls: Vec<String>,
+    pub(super) created_bounds: Vec<Option<BrowserBounds>>,
+    pub(super) closed: usize,
+    pub(super) hidden: usize,
+    pub(super) inspect_reply: Option<String>,
+    pub(super) snapshot_reply: Option<Result<(Vec<u8>, u32, u32), String>>,
+    pub(super) hold_snapshot: bool,
+    pub(super) events_tx: Option<UnboundedSender<BrowserSurfaceEvent>>,
 }
 
 struct FakeBrowserSurface {
@@ -152,19 +153,22 @@ impl BrowserSurface for FakeBrowserSurface {
     }
 }
 
-struct FakeFactory(Rc<RefCell<FakeSurfaceLog>>);
+pub(super) struct FakeFactory(pub(super) Rc<RefCell<FakeSurfaceLog>>);
 
 impl BrowserSurfaceFactory for FakeFactory {
     fn create(
         &self,
-        _input: &BrowserTabInput,
+        input: &BrowserTabInput,
         _initial_url: Option<&str>,
         events: UnboundedSender<BrowserSurfaceEvent>,
         _window: &mut Window,
         _cx: &App,
     ) -> Result<Box<dyn BrowserSurface>, BrowserCommandError> {
-        self.0.borrow_mut().events_tx = Some(events);
-        self.0.borrow_mut().calls.push("create".into());
+        let mut log = self.0.borrow_mut();
+        log.events_tx = Some(events);
+        log.created_bounds.push(input.bounds);
+        log.calls.push("create".into());
+        drop(log);
         Ok(Box::new(FakeBrowserSurface {
             log: self.0.clone(),
             held_snapshots: Vec::new(),
@@ -173,13 +177,13 @@ impl BrowserSurfaceFactory for FakeFactory {
 }
 
 #[derive(Default)]
-struct FakeEmitterState {
-    events: Vec<Value>,
-    holes: Vec<Option<LogicalRect>>,
-    external_urls: Vec<String>,
+pub(super) struct FakeEmitterState {
+    pub(super) events: Vec<Value>,
+    pub(super) holes: Vec<Option<LogicalRect>>,
+    pub(super) external_urls: Vec<String>,
 }
 
-struct FakeEmitter(Rc<RefCell<FakeEmitterState>>);
+pub(super) struct FakeEmitter(pub(super) Rc<RefCell<FakeEmitterState>>);
 
 impl BrowserEventEmitter for FakeEmitter {
     fn push_event(&self, payload: Value, _cx: &App) {

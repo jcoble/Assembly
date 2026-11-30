@@ -240,10 +240,62 @@ public sealed class BrowserMarkupFeatureTests : IAsyncLifetime
         Assert.Equal("failed", ErrorCode(await ReadAsync(control)));
     }
 
-    private async Task<ClientWebSocket> OpenSocketAsync(string path)
+    [Fact]
+    public async Task Save_and_send_markup_accepts_attachment_paths_containing_spaces()
+    {
+        var spacedRoot = Path.Combine(_work, "Application Support", "Assembly", "attachments");
+        var spacedStaging = Path.Combine(_work, "Application Support", "Assembly", "staging");
+        var spacedAttachments = new AttachmentStore(spacedRoot);
+        var spacedMachines = new MachineSet(new LocalMachine(_hub, _sessionStore, _sessions, spacedAttachments));
+        var spacedDoor = new EngineDoor(_engine, _sessionStore, spacedMachines, spacedAttachments, TimeProvider.System, _answers, _hub);
+        await using var app = ApiServer.Build(new ApiServices(_hub, _sessionStore, spacedMachines, spacedAttachments, Token,
+            Writer: _database.Writer, Topics: _topics,
+            Features: [new BrowserMarkupFeature(_sessionStore, spacedMachines, spacedDoor, spacedStaging)]), port: 0, out _);
+        await app.StartAsync();
+        try
+        {
+            var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
+            var spacedBase = new Uri(address);
+            var session = _sessionStore.Create("claude", _work);
+            using var bulk = await OpenSocketAsync(spacedBase, "/socket/bulk");
+            using var control = await OpenSocketAsync(spacedBase, "/socket");
+
+            await CallAsync(bulk, 1, "browser", "markupBegin", $$"""
+                {"session":"{{session.SessionId}}","mimeType":"image/png","size":{{ValidPng.Length}},"name":"macos-markup.png"}
+                """);
+            var uploadId = Result(await ReadAsync(bulk)).GetProperty("uploadId").GetString()!;
+            await CallAsync(bulk, 2, "browser", "markupChunk", $$"""
+                {"uploadId":"{{uploadId}}","offset":0,"data":"{{Convert.ToBase64String(ValidPng)}}"}
+                """);
+            Assert.Equal(ValidPng.Length, Result(await ReadAsync(bulk)).GetProperty("bytes").GetInt64());
+            await CallAsync(bulk, 3, "browser", "markupCommit", $$"""{"uploadId":"{{uploadId}}"}""");
+            var savedPath = Result(await ReadAsync(bulk)).GetProperty("path").GetString()!;
+            Assert.Contains("Application Support", savedPath);
+
+            await CallAsync(control, 4, "browser", "sendMarkup", JsonSerializer.Serialize(new
+            {
+                session = session.SessionId,
+                text = "Check macOS attachment path with spaces.",
+                attachmentPath = savedPath,
+                attachmentName = "macos-markup.png",
+                clientId = "markup-macos-space-1"
+            }));
+            var accepted = Result(await ReadAsync(control));
+            Assert.Equal("queued", accepted.GetProperty("state").GetString());
+            Assert.Equal("markup-macos-space-1", accepted.GetProperty("clientId").GetString());
+        }
+        finally
+        {
+            await app.StopAsync();
+        }
+    }
+
+    private Task<ClientWebSocket> OpenSocketAsync(string path) => OpenSocketAsync(_base, path);
+
+    private static async Task<ClientWebSocket> OpenSocketAsync(Uri baseUri, string path)
     {
         var socket = new ClientWebSocket();
-        var uri = new UriBuilder(_base) { Scheme = "ws", Path = path }.Uri;
+        var uri = new UriBuilder(baseUri) { Scheme = "ws", Path = path }.Uri;
         using var deadline = new CancellationTokenSource(Wait);
         await socket.ConnectAsync(uri, deadline.Token);
         await SendAsync(socket, $$"""{"t":"hello","protocol":1,"token":"{{Token}}"}""");

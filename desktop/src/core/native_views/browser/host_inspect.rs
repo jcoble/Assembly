@@ -289,14 +289,24 @@ impl BrowserHost {
                 else {
                     return;
                 };
-                if tab.generation != generation || phase != BrowserLoadPhase::Finished {
+                if tab.generation != generation {
                     return;
                 }
                 let Ok(normalized) = normalize_browser_url(&url, true) else {
                     return;
                 };
                 let resolved_url = normalized.unwrap_or_default();
-                tab.url = resolved_url.clone();
+                let url_changed = resolved_url != tab.url;
+                if url_changed {
+                    // Cancel any armed picker and clear stale page title immediately when the
+                    // page starts or completes navigation/redirect to a different URL.
+                    tab.cancel_picker_state();
+                    tab.url = resolved_url.clone();
+                    tab.title = title_from_url(Some(&resolved_url));
+                }
+                if phase != BrowserLoadPhase::Finished {
+                    return;
+                }
                 if tab.title.is_empty() || tab.title == "New browser tab" {
                     tab.title = title_from_url(Some(&resolved_url));
                 }

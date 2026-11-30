@@ -124,6 +124,7 @@ impl WryBrowserSurface {
         } else {
             effective_initial
         };
+        let has_initial_bounds = input.bounds.is_some();
         let bounds = input
             .bounds
             .map(clamp_browser_bounds)
@@ -174,11 +175,15 @@ impl WryBrowserSurface {
             .with_url(builder_url);
 
         let webview = surface_platform::build_child_webview(builder, window, cx)?;
+        let mut pending_initial_url = deferred_file_url;
+        if has_initial_bounds && let Some(file_url) = pending_initial_url.take() {
+            surface_platform::load_url(&webview, &file_url)?;
+        }
         Ok(Self {
             webview: Some(webview),
             navigation_generation,
-            pending_initial_url: deferred_file_url,
-            placed: false,
+            pending_initial_url,
+            placed: has_initial_bounds,
             pending_show: false,
         })
     }

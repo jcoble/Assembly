@@ -193,9 +193,7 @@ impl BrowserHost {
         validate_identity(&input.workspace_id, "workspace")?;
         validate_identity(&input.tab_id, "tab")?;
         let url = normalize_browser_url(&input.url, true)?;
-        if let Some(bounds) = input.bounds {
-            clamp_browser_bounds(bounds)?;
-        }
+        let initial_bounds = input.bounds.map(clamp_browser_bounds).transpose()?;
         if let Some(viewport) = input.viewport.as_ref() {
             validate_browser_viewport(viewport)?;
         }
@@ -241,13 +239,17 @@ impl BrowserHost {
             }
         }
 
+        let mut surface_input = input.clone();
+        surface_input.bounds =
+            initial_bounds.map(|bounds| effective_bounds(bounds, input.viewport.as_ref()));
         let mut surface = self.factory.create(
-            &input,
+            &surface_input,
             url.as_deref(),
             self.surface_events_tx.clone(),
             window,
             cx,
         )?;
+        self.hide_other_visible_tabs(None)?;
         surface.show()?;
 
         let workspace = self
@@ -269,7 +271,7 @@ impl BrowserHost {
                 title: title_from_url(url.as_deref()),
                 can_go_back: false,
                 can_go_forward: false,
-                host_bounds: None,
+                host_bounds: initial_bounds,
                 viewport: input.viewport,
                 visible: true,
                 surface,
@@ -278,6 +280,7 @@ impl BrowserHost {
                 inflight_tasks: HashMap::new(),
             },
         );
+        self.sync_browser_hole(cx);
         Ok(BrowserTabResult {
             tab_id: input.tab_id,
             generation: input.generation,
@@ -326,32 +329,50 @@ impl BrowserHost {
 
     fn show_tab(&mut self, target: BrowserTarget, cx: &App) -> Result<(), BrowserCommandError> {
         validate_target_fields(&target)?;
-        let workspace = self
-            .workspaces
-            .get_mut(&target.workspace_id)
-            .ok_or_else(unknown_workspace)?;
-        let current_gen = workspace
-            .tabs
-            .get(&target.tab_id)
-            .ok_or_else(unknown_tab)?
-            .generation;
-        if current_gen != target.generation {
-            return Err(stale_generation());
-        }
-        for other in workspace.tabs.values_mut() {
-            if other.tab_id != target.tab_id {
-                other.cancel_picker_state();
-                other.visible = false;
-                other.surface.hide()?;
+        {
+            let workspace = self
+                .workspaces
+                .get(&target.workspace_id)
+                .ok_or_else(unknown_workspace)?;
+            let current_gen = workspace
+                .tabs
+                .get(&target.tab_id)
+                .ok_or_else(unknown_tab)?
+                .generation;
+            if current_gen != target.generation {
+                return Err(stale_generation());
             }
         }
-        let tab = workspace
-            .tabs
-            .get_mut(&target.tab_id)
+        self.hide_other_visible_tabs(Some((&target.workspace_id, &target.tab_id)))?;
+        let tab = self
+            .workspaces
+            .get_mut(&target.workspace_id)
+            .and_then(|ws| ws.tabs.get_mut(&target.tab_id))
             .ok_or_else(unknown_tab)?;
         tab.visible = true;
         tab.surface.show()?;
         self.sync_browser_hole(cx);
+        Ok(())
+    }
+
+    /// Hides every visible or armed tab across all workspaces except `keep`, keeping at most one
+    /// native browser view visible so `sync_browser_hole` is always deterministic.
+    fn hide_other_visible_tabs(
+        &mut self,
+        keep: Option<(&str, &str)>,
+    ) -> Result<(), BrowserCommandError> {
+        for (ws_id, workspace) in self.workspaces.iter_mut() {
+            for (tab_id, tab) in workspace.tabs.iter_mut() {
+                if keep == Some((ws_id.as_str(), tab_id.as_str())) {
+                    continue;
+                }
+                if tab.visible || tab.picker.is_some() || tab.picker_task.is_some() {
+                    tab.cancel_picker_state();
+                    tab.visible = false;
+                    tab.surface.hide()?;
+                }
+            }
+        }
         Ok(())
     }
 
@@ -378,6 +399,14 @@ impl BrowserHost {
             .workspaces
             .get_mut(&target.workspace_id)
             .ok_or_else(unknown_workspace)?;
+        let current_gen = workspace
+            .tabs
+            .get(&target.tab_id)
+            .ok_or_else(unknown_tab)?
+            .generation;
+        if current_gen != target.generation {
+            return Err(stale_generation());
+        }
         let Some(mut tab) = workspace.tabs.remove(&target.tab_id) else {
             return Err(unknown_tab());
         };
@@ -502,6 +531,14 @@ impl BrowserHost {
             .and_then(|ws| ws.tabs.get(tab_id))
             .map_or(0, |tab| tab.inflight_tasks.len())
     }
+
+    #[cfg(test)]
+    pub(super) fn is_tab_visible(&self, workspace_id: &str, tab_id: &str) -> bool {
+        self.workspaces
+            .get(workspace_id)
+            .and_then(|ws| ws.tabs.get(tab_id))
+            .is_some_and(|tab| tab.visible)
+    }
 }
 
 fn validate_target_fields(target: &BrowserTarget) -> Result<(), BrowserCommandError> {
@@ -519,3 +556,7 @@ fn validate_target_fields(target: &BrowserTarget) -> Result<(), BrowserCommandEr
 #[cfg(test)]
 #[path = "host_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "host_regression_tests.rs"]
+mod regression_tests;

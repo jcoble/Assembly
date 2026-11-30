@@ -185,8 +185,8 @@ internal sealed class BrowserMarkupFeature : IFeature
                 if (!string.IsNullOrWhiteSpace(args.AttachmentPath))
                 {
                     var candidate = args.AttachmentPath.Trim();
-                    if (!candidate.StartsWith('/') || candidate.Any(c => char.IsWhiteSpace(c) || char.IsControl(c)))
-                        throw new CallFailed("attachment path must be an absolute path without whitespace");
+                    if (!candidate.StartsWith('/') || candidate.Any(c => char.IsControl(c) || c is '\r' or '\n' or '\t' or '\0'))
+                        throw new CallFailed("attachment path must be an absolute path without control characters");
                     attachmentPath = candidate;
                     attachmentIds = [candidate];
                 }
