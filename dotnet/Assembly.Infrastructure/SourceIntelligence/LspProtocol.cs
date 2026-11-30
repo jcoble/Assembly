@@ -296,11 +296,11 @@ internal static class LspProtocol
         w.WriteEndObject();
     }
 
-    internal static (bool IncrementalSync, IReadOnlyList<string> SemanticTokenTypes, string? DiagnosticIdentifier) ParseInitializeCapabilities(JsonElement response)
+    internal static (bool IncrementalSync, IReadOnlyList<string> SemanticTokenTypes, bool HasDiagnosticProvider, string? DiagnosticIdentifier) ParseInitializeCapabilities(JsonElement response)
     {
         if (!response.TryGetProperty("result", out var result) || result.ValueKind != JsonValueKind.Object ||
             !result.TryGetProperty("capabilities", out var caps) || caps.ValueKind != JsonValueKind.Object)
-            return (false, [], null);
+            return (false, [], false, null);
 
         var syncKind = 0;
         if (caps.TryGetProperty("textDocumentSync", out var sync))
@@ -318,12 +318,18 @@ internal static class LspProtocol
                 if (item.ValueKind == JsonValueKind.String && item.GetString() is { } s) tokenTypes.Add(s);
         }
 
+        var hasDiagnosticProvider = false;
         string? diagId = null;
-        if (caps.TryGetProperty("diagnosticProvider", out var dp) && dp.ValueKind == JsonValueKind.Object &&
-            dp.TryGetProperty("identifier", out var idEl) && idEl.ValueKind == JsonValueKind.String)
-            diagId = idEl.GetString();
+        if (caps.TryGetProperty("diagnosticProvider", out var dp) &&
+            dp.ValueKind is JsonValueKind.Object or JsonValueKind.True)
+        {
+            hasDiagnosticProvider = true;
+            if (dp.ValueKind == JsonValueKind.Object &&
+                dp.TryGetProperty("identifier", out var idEl) && idEl.ValueKind == JsonValueKind.String)
+                diagId = idEl.GetString();
+        }
 
-        return (syncKind == 2, tokenTypes, diagId);
+        return (syncKind == 2, tokenTypes, hasDiagnosticProvider, diagId);
     }
 
     internal static string RelativePath(string path, string root)

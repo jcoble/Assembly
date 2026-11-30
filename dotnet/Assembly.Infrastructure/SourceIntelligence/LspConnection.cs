@@ -42,6 +42,8 @@ internal sealed partial class LspConnection : IAsyncDisposable
     private int _reporting = 1;
     private int _disposed;
     private bool _usesIncrementalSync;
+    private bool _hasDiagnosticProvider;
+    private bool _hasReceivedPushDiagnostics;
     private IReadOnlyList<string> _semanticTokenTypes = [];
     private string? _diagnosticIdentifier;
     private readonly List<string> _dynamicDiagnosticIdentifiers = [];
@@ -102,6 +104,7 @@ internal sealed partial class LspConnection : IAsyncDisposable
     internal string Root => _root;
     internal string LanguageId => _server.Spec.LanguageId;
     internal string CanonicalLanguage => _server.Spec.CanonicalLanguage;
+    internal string ServerBucket => _server.Spec.ServerBucket;
     internal string ServerName => _server.Spec.ServerName;
     internal IReadOnlyList<string> SemanticTokenTypes => _semanticTokenTypes;
 
@@ -165,7 +168,7 @@ internal sealed partial class LspConnection : IAsyncDisposable
         if (response.TryGetProperty("error", out var error))
             throw new InvalidOperationException($"Language server initialize failed: {error}");
 
-        (_usesIncrementalSync, _semanticTokenTypes, _diagnosticIdentifier) =
+        (_usesIncrementalSync, _semanticTokenTypes, _hasDiagnosticProvider, _diagnosticIdentifier) =
             LspProtocol.ParseInitializeCapabilities(response);
 
         var initialized = LspProtocol.BuildJsonFrame(w =>
@@ -371,15 +374,24 @@ internal sealed partial class LspConnection : IAsyncDisposable
     {
         var uri = LspProtocol.PathToFileUri(preview.Path);
         long beforeCount;
-        lock (_stateGate) beforeCount = _publishCountByUri.GetValueOrDefault(uri);
+        bool supportsPull;
+        bool pushObserved;
+        lock (_stateGate)
+        {
+            beforeCount = _publishCountByUri.GetValueOrDefault(uri);
+            supportsPull = _hasDiagnosticProvider || _dynamicDiagnosticIdentifiers.Count > 0 || !string.IsNullOrEmpty(_diagnosticIdentifier);
+            pushObserved = _hasReceivedPushDiagnostics;
+        }
 
         await EnsureDocumentOpenAsync(preview, ct);
 
-        var fresh = await WaitForFreshDiagnosticsAsync(uri, beforeCount, ct);
-        if (fresh is { Count: > 0 }) return fresh;
+        var pushWait = supportsPull && !pushObserved ? TimeSpan.FromMilliseconds(150) : DiagnosticsWaitTimeout;
+        var fresh = await WaitForFreshDiagnosticsAsync(uri, beforeCount, ct, pushWait);
+        if (fresh is not null) return fresh;
 
+        lock (_stateGate) pushObserved = _hasReceivedPushDiagnostics;
         var cached = PublishedDiagnosticsForUri(uri);
-        if (cached.Count > 0) return cached;
+        if ((!supportsPull || pushObserved) && cached.Count > 0) return cached;
 
         var (pulledAny, merged) = await PullDiagnosticsForUriAsync(uri, ct);
         if (pulledAny)
@@ -395,7 +407,8 @@ internal sealed partial class LspConnection : IAsyncDisposable
         string[] uris;
         lock (_stateGate)
         {
-            if (_dynamicDiagnosticIdentifiers.Count == 0 || _documents.Count == 0) return;
+            var supportsPull = _hasDiagnosticProvider || _dynamicDiagnosticIdentifiers.Count > 0 || !string.IsNullOrEmpty(_diagnosticIdentifier);
+            if (!supportsPull || _hasReceivedPushDiagnostics || _documents.Count == 0) return;
             uris = _documents.Keys.Take(8).ToArray();
         }
         var anyChanged = false;

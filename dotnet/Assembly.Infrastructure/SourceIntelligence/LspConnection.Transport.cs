@@ -11,7 +11,8 @@ internal sealed partial class LspConnection
             return _diagnosticsByUri.TryGetValue(uri, out var items) ? items : [];
     }
 
-    private async Task<IReadOnlyList<SourceDiagnosticDto>?> WaitForFreshDiagnosticsAsync(string uri, long beforeCount, CancellationToken ct)
+    private async Task<IReadOnlyList<SourceDiagnosticDto>?> WaitForFreshDiagnosticsAsync(
+        string uri, long beforeCount, CancellationToken ct, TimeSpan? waitTimeout = null)
     {
         TaskCompletionSource<bool> waiter;
         lock (_stateGate)
@@ -25,7 +26,7 @@ internal sealed partial class LspConnection
         }
 
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _stop.Token);
-        linked.CancelAfter(DiagnosticsWaitTimeout);
+        linked.CancelAfter(waitTimeout ?? DiagnosticsWaitTimeout);
         using var reg = linked.Token.Register(() => waiter.TrySetResult(false));
         var arrived = await waiter.Task;
         ct.ThrowIfCancellationRequested();
@@ -240,6 +241,7 @@ internal sealed partial class LspConnection
         List<TaskCompletionSource<bool>>? waitersToWake = null;
         lock (_stateGate)
         {
+            _hasReceivedPushDiagnostics = true;
             _diagnosticsByUri[uri] = items;
             _publishCountByUri[uri] = _publishCountByUri.GetValueOrDefault(uri) + 1;
             if (_diagnosticWaiters.TryGetValue(uri, out var waiters))

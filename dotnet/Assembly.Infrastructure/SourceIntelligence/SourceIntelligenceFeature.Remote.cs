@@ -51,21 +51,21 @@ internal sealed partial class SourceIntelligenceFeature
         if (method == "lspStatus" && deserialized is SourceLspStatusDto status &&
             forwardedArgs is SourceLspStatusArgs statusArgs)
         {
-            _topics?.Publish(LspRuntime.LspStatusTopic, $"{status.LanguageId}:{statusArgs.Root}",
+            _topics?.Publish(LspRuntime.LspStatusTopic, LspRuntime.LspStatusKey(remoteName, status.LanguageId, statusArgs.Root),
                 JsonSerializer.Serialize(new SourceLspStatusChangeDto(statusArgs.Root, status.LanguageId, status.State, status.Detail, remoteName),
                     SourceIntelligenceJson.Default.SourceLspStatusChangeDto));
         }
         else if (method == "diagnostics" && deserialized is WorkspaceDiagnosticsResultDto diag &&
             forwardedArgs is SourceDiagnosticsArgs diagArgs)
         {
-            _topics?.Publish(LspRuntime.DiagnosticsTopic, diagArgs.Root,
+            _topics?.Publish(LspRuntime.DiagnosticsTopic, LspRuntime.DiagnosticsKey(remoteName, diagArgs.Root),
                 JsonSerializer.Serialize(new SourceDiagnosticsUpdateDto(diagArgs.Root, diag.Diagnostics, remoteName),
                     SourceIntelligenceJson.Default.SourceDiagnosticsUpdateDto));
         }
         return new ForwardResult<TResult>(true, deserialized);
     }
 
-    private async Task<int> StopRemoteServersAsync(string? language, CancellationToken ct)
+    private async Task<int> SyncRemoteServersEnabledAsync(string? language, bool enabled, CancellationToken ct)
     {
         if (_forward is null || _connections is null) return 0;
         var liveMachines = _db.Query(
@@ -81,7 +81,7 @@ internal sealed partial class SourceIntelligenceFeature
                 var owner = await _connections.CaptureProjectOwnerAsync(name, ct);
                 if (language is null)
                 {
-                    var args = JsonSerializer.SerializeToElement(new SetLanguageServersEnabledArgs(false),
+                    var args = JsonSerializer.SerializeToElement(new SetLanguageServersEnabledArgs(enabled),
                         SourceIntelligenceJson.Default.SetLanguageServersEnabledArgs);
                     var reply = await _forward.CallAsync(owner.Engine, "sourceIntelligence", "setLanguageServersEnabled",
                         args, bulk: false, ct, owner.Socket, owner.Binding);
@@ -90,7 +90,7 @@ internal sealed partial class SourceIntelligenceFeature
                 }
                 else
                 {
-                    var args = JsonSerializer.SerializeToElement(new SetLanguageServerEnabledArgs(language, false),
+                    var args = JsonSerializer.SerializeToElement(new SetLanguageServerEnabledArgs(language, enabled),
                         SourceIntelligenceJson.Default.SetLanguageServerEnabledArgs);
                     var reply = await _forward.CallAsync(owner.Engine, "sourceIntelligence", "setLanguageServerEnabled",
                         args, bulk: false, ct, owner.Socket, owner.Binding);

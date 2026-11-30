@@ -15,16 +15,23 @@ internal sealed partial class LspRuntime : ILanguageServerRuntime, IAsyncDisposa
     internal const string DiagnosticsTopic = "sourceIntelligence-diagnostics";
     private const int MaxPushedDiagnosticsPerRoot = 500;
 
+    internal static string LspStatusKey(string? machine, string languageId, string root) =>
+        $"{(string.IsNullOrWhiteSpace(machine) ? "local" : machine)}:{languageId}:{root}";
+
+    internal static string DiagnosticsKey(string? machine, string root) =>
+        $"{(string.IsNullOrWhiteSpace(machine) ? "local" : machine)}:{root}";
+
     private readonly Func<string, bool> _isLanguageAllowed;
     private readonly ITopics? _topics;
     private readonly Func<string, string?, ResolvedLspServer?> _resolveServer;
     private readonly TextWriter _log;
 
     private readonly Lock _gate = new();
-    private readonly Dictionary<(string CanonicalLanguage, string Root), LspConnection> _connections = [];
+    private readonly Dictionary<(string ServerBucket, string Root), LspConnection> _connections = [];
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _languageGates = new(StringComparer.Ordinal);
     private readonly HashSet<string> _disabledRoots = new(StringComparer.Ordinal);
     private readonly Dictionary<(string LanguageId, string Root), SourceLspStatusChangeDto> _statuses = [];
+    private readonly CancellationTokenSource _shutdown = new();
     private int _disposed;
 
     public LspRuntime(
@@ -143,7 +150,7 @@ internal sealed partial class LspRuntime : ILanguageServerRuntime, IAsyncDisposa
             ct.ThrowIfCancellationRequested();
             var conn = await EnsureConnectionAsync(normalizedRoot, lang, ct);
             if (conn is not null)
-                startedLanguages.Add(conn.CanonicalLanguage);
+                startedLanguages.Add(conn.ServerBucket);
         }
         return new WarmLspResultDto(normalizedRoot, startedLanguages.Count, startedLanguages);
     }
@@ -247,7 +254,7 @@ internal sealed partial class LspRuntime : ILanguageServerRuntime, IAsyncDisposa
         List<LspConnection> stopping;
         lock (_gate)
         {
-            var matched = _connections.Where(kv => kv.Key.CanonicalLanguage == canonicalLanguage).ToArray();
+            var matched = _connections.Where(kv => kv.Value.CanonicalLanguage == canonicalLanguage).ToArray();
             stopping = matched.Select(kv => kv.Value).ToList();
             foreach (var kv in matched) _connections.Remove(kv.Key);
         }
@@ -265,6 +272,7 @@ internal sealed partial class LspRuntime : ILanguageServerRuntime, IAsyncDisposa
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        _shutdown.Cancel();
         List<LspConnection> stopping;
         lock (_gate)
         {
@@ -273,8 +281,8 @@ internal sealed partial class LspRuntime : ILanguageServerRuntime, IAsyncDisposa
         }
         foreach (var conn in stopping)
             await conn.DisposeAsync();
-        foreach (var gate in _languageGates.Values)
-            gate.Dispose();
+        // Do not dispose SemaphoreSlim instances while concurrent EnsureConnectionAsync callers may
+        // still be unwinding their finally { langGate.Release(); }; they hold no OS wait handles.
         _languageGates.Clear();
     }
 
@@ -287,35 +295,41 @@ internal sealed partial class LspRuntime : ILanguageServerRuntime, IAsyncDisposa
         var normalizedRoot = LspServerDiscovery.NormalizeRoot(root);
         if (normalizedRoot is null || IsWorkspaceDisabled(normalizedRoot)) return null;
 
-        var key = (spec.CanonicalLanguage, normalizedRoot);
+        var key = (spec.ServerBucket, normalizedRoot);
         lock (_gate)
         {
             if (_connections.TryGetValue(key, out var existing) && existing.IsAlive)
                 return existing;
         }
 
-        var langGate = _languageGates.GetOrAdd(spec.CanonicalLanguage, _ => new SemaphoreSlim(1, 1));
-        await langGate.WaitAsync(ct);
-        LspConnection? evicted = null;
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _shutdown.Token);
+        var langGate = _languageGates.GetOrAdd(spec.ServerBucket, _ => new SemaphoreSlim(1, 1));
+        try
+        {
+            await langGate.WaitAsync(linked.Token);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return null;
+        }
+
         try
         {
             if (Volatile.Read(ref _disposed) != 0 || !_isLanguageAllowed(spec.CanonicalLanguage) || IsWorkspaceDisabled(normalizedRoot))
                 return null;
 
+            LspConnection? deadExisting = null;
             lock (_gate)
             {
                 if (_connections.TryGetValue(key, out var existing))
                 {
                     if (existing.IsAlive) return existing;
                     _connections.Remove(key);
-                    evicted = existing;
+                    deadExisting = existing;
                 }
             }
-            if (evicted is not null)
-            {
-                await evicted.DisposeAsync();
-                evicted = null;
-            }
+            if (deadExisting is not null)
+                await deadExisting.DisposeAsync();
 
             var resolved = _resolveServer(language, normalizedRoot);
             if (resolved is null) return null;
@@ -323,7 +337,11 @@ internal sealed partial class LspRuntime : ILanguageServerRuntime, IAsyncDisposa
             LspConnection started;
             try
             {
-                started = await LspConnection.StartAsync(resolved, normalizedRoot, PublishStatus, PublishDiagnostics, ct);
+                started = await LspConnection.StartAsync(resolved, normalizedRoot, PublishStatus, PublishDiagnostics, linked.Token);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                return null;
             }
             catch (OperationCanceledException) { throw; }
             catch (Exception error)
@@ -340,20 +358,21 @@ internal sealed partial class LspRuntime : ILanguageServerRuntime, IAsyncDisposa
                 return null;
             }
 
+            List<LspConnection> evicted = [];
             lock (_gate)
             {
-                foreach (var old in _connections.Where(kv => kv.Key.CanonicalLanguage == spec.CanonicalLanguage && kv.Key.Root != normalizedRoot).ToArray())
+                foreach (var old in _connections.Where(kv => kv.Key.ServerBucket == spec.ServerBucket && kv.Key.Root != normalizedRoot).ToArray())
                 {
                     _connections.Remove(old.Key);
-                    evicted = old.Value;
+                    evicted.Add(old.Value);
                 }
                 _connections[key] = started;
             }
-            if (evicted is not null)
+            foreach (var old in evicted)
             {
-                await evicted.DisposeAsync();
-                PublishStatus(evicted.Root, evicted.LanguageId, "not-running", "Released when switching to another workspace.");
-                PublishDiagnostics(evicted.Root);
+                await old.DisposeAsync();
+                PublishStatus(old.Root, old.LanguageId, "not-running", "Released when switching to another workspace.");
+                PublishDiagnostics(old.Root);
             }
             return started;
         }
@@ -373,7 +392,7 @@ internal sealed partial class LspRuntime : ILanguageServerRuntime, IAsyncDisposa
                 return;
             _statuses[(languageId, root)] = item;
         }
-        _topics?.Publish(LspStatusTopic, $"{languageId}:{root}",
+        _topics?.Publish(LspStatusTopic, LspStatusKey(machine: null, languageId, root),
             JsonSerializer.Serialize(item, SourceIntelligenceJson.Default.SourceLspStatusChangeDto));
     }
 
@@ -382,7 +401,7 @@ internal sealed partial class LspRuntime : ILanguageServerRuntime, IAsyncDisposa
         var all = CollectDiagnosticsForRoot(root);
         var bounded = all.Count > MaxPushedDiagnosticsPerRoot ? all.Take(MaxPushedDiagnosticsPerRoot).ToArray() : all;
         var update = new SourceDiagnosticsUpdateDto(root, bounded);
-        _topics?.Publish(DiagnosticsTopic, root,
+        _topics?.Publish(DiagnosticsTopic, DiagnosticsKey(machine: null, root),
             JsonSerializer.Serialize(update, SourceIntelligenceJson.Default.SourceDiagnosticsUpdateDto));
     }
 

@@ -43,7 +43,7 @@ export interface EditorSessionIoOptions {
   getDefaultTarget(): WorkbenchTarget | null;
   getActiveProjectRoot(): string;
   isFullMode(): boolean;
-  setImagePreview(preview: EditorImagePreview | null): void;
+  setImagePreview(fileKey: string, preview: EditorImagePreview | null): void;
   setBinaryImageNote(note: string | null): void;
   onSyncIntelligence(): void;
   onRefreshDiagnostics?(): void;
@@ -108,7 +108,7 @@ export function createEditorSessionIo(options: EditorSessionIoOptions): EditorSe
         if (signal.aborted || options.isDestroyed() || !codeEditorFileFor(fileKey)) return;
         const mimeType = result.mimeType || expectedMime;
         const url = base64ToBlobUrl(result.base64, mimeType);
-        options.setImagePreview({ key: fileKey, url, mimeType, size: result.size });
+        options.setImagePreview(fileKey, { key: fileKey, url, mimeType, size: result.size });
         setCodeEditorFilePreview(
           fileKey,
           { ...record, byteCount: result.size, content: '', lineCount: 0, revision: result.revision, binary: true },
@@ -119,7 +119,7 @@ export function createEditorSessionIo(options: EditorSessionIoOptions): EditorSe
       } catch (error) {
         if (signal.aborted || isSocketAbort(error)) return;
         if (!options.isDestroyed() && codeEditorFileFor(fileKey)) {
-          options.setImagePreview(null);
+          options.setImagePreview(fileKey, null);
           options.setBinaryImageNote(error instanceof Error ? error.message : String(error));
           setCodeEditorFileError(
             fileKey,
@@ -226,6 +226,8 @@ export function createEditorSessionIo(options: EditorSessionIoOptions): EditorSe
     );
     workbenchSignalsStore.bumpFileTree();
     workbenchSignalsStore.bumpGitWorkingCopy();
+    options.onSyncIntelligence();
+    if (!options.isReadOnly(file.key) && options.isFullMode()) options.onRefreshDiagnostics?.();
     return true;
   }
 
@@ -261,6 +263,8 @@ export function createEditorSessionIo(options: EditorSessionIoOptions): EditorSe
       outcome.result.owner
     );
     discardCodeEditorFileDraft(file.key);
+    options.onSyncIntelligence();
+    if (!options.isReadOnly(file.key) && options.isFullMode()) options.onRefreshDiagnostics?.();
   }
 
   async function overwriteConflictedFile(): Promise<void> {

@@ -151,14 +151,14 @@ internal sealed partial class SourceIntelligenceFeature : IFeature, IAsyncDispos
             json.SourceFileDiagnosticsArgs, json.IReadOnlyListSourceDiagnosticDto, ReadFileDiagnosticsAsync);
 
         calls.Topic(LspRuntime.LspStatusTopic, json.SourceLspStatusChangeDto,
-            item => $"{item.Language}:{item.Root}",
+            item => LspRuntime.LspStatusKey(item.Machine, item.Language, item.Root),
             (_, call) =>
             {
                 RequireOwner(call);
                 return _lsp?.SnapshotStatuses() ?? [];
             });
         calls.Topic(LspRuntime.DiagnosticsTopic, json.SourceDiagnosticsUpdateDto,
-            item => item.Root,
+            item => LspRuntime.DiagnosticsKey(item.Machine, item.Root),
             (_, call) =>
             {
                 RequireOwner(call);
@@ -181,8 +181,7 @@ internal sealed partial class SourceIntelligenceFeature : IFeature, IAsyncDispos
         try
         {
             stopped = args.Enabled ? 0 : await _runtime.StopAllAsync(call.Cancellation);
-            if (!args.Enabled)
-                stopped += await StopRemoteServersAsync(language: null, call.Cancellation);
+            stopped += await SyncRemoteServersEnabledAsync(language: null, args.Enabled, call.Cancellation);
         }
         catch
         {
@@ -224,8 +223,7 @@ internal sealed partial class SourceIntelligenceFeature : IFeature, IAsyncDispos
         try
         {
             stopped = args.Enabled ? 0 : await _runtime.StopLanguageAsync(canonical, call.Cancellation);
-            if (!args.Enabled)
-                stopped += await StopRemoteServersAsync(canonical, call.Cancellation);
+            stopped += await SyncRemoteServersEnabledAsync(canonical, args.Enabled, call.Cancellation);
         }
         catch
         {

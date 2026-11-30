@@ -5,7 +5,11 @@ internal sealed record LspServerSpec(
     string LanguageId,
     string CanonicalLanguage,
     string Command,
-    IReadOnlyList<string> Args);
+    IReadOnlyList<string> Args)
+{
+    /// <summary>Distinct server pool bucket so Svelte (`svelteserver`) and TypeScript (`typescript-language-server`) never collide while sharing the `typescript` Settings toggle.</summary>
+    internal string ServerBucket => LanguageId == "svelte" ? "svelte" : CanonicalLanguage;
+}
 
 internal sealed record ResolvedLspServer(
     LspServerSpec Spec,
@@ -77,11 +81,9 @@ internal static class LspServerDiscovery
         {
             var full = Path.GetFullPath(root.Trim());
             if (!Directory.Exists(full)) return null;
-            var info = new DirectoryInfo(full);
-            var resolved = info.ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? full;
-            return resolved.Length > 1 ? resolved.TrimEnd('/', '\\') : resolved;
+            return ResolveRealPath(full);
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
             return null;
         }
@@ -90,14 +92,85 @@ internal static class LspServerDiscovery
     internal static string KeyRoot(string root) =>
         NormalizeRoot(root) ?? (root.Trim().Length > 1 ? root.Trim().TrimEnd('/', '\\') : root.Trim());
 
-    internal static bool IsPathWithin(string path, string root)
+    /// <summary>
+    /// Resolves <paramref name="path"/> (absolute or relative to <paramref name="root"/>), follows
+    /// symlinks across all path components, and returns the canonical path only if it stays within
+    /// the canonical <paramref name="root"/>; otherwise returns <see langword="null"/>.
+    /// </summary>
+    internal static string? ResolvePathWithin(string? path, string? root)
     {
-        if (string.IsNullOrWhiteSpace(path) || string.IsNullOrWhiteSpace(root)) return false;
+        if (string.IsNullOrWhiteSpace(path) || string.IsNullOrWhiteSpace(root) || path.Contains('\0') || root.Contains('\0'))
+            return null;
+        try
+        {
+            var canonicalRoot = ResolveRealPath(Path.GetFullPath(root.Trim()));
+            if (canonicalRoot is null) return null;
+            var candidate = Path.IsPathFullyQualified(path.Trim())
+                ? Path.GetFullPath(path.Trim())
+                : Path.GetFullPath(path.Trim(), canonicalRoot);
+            if (!IsLexicalPathWithin(candidate, canonicalRoot))
+                return null;
+            var realTarget = ResolveRealPath(candidate);
+            if (realTarget is null || !IsLexicalPathWithin(realTarget, canonicalRoot))
+                return null;
+            return realTarget;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return null;
+        }
+    }
+
+    internal static bool IsPathWithin(string path, string root) => ResolvePathWithin(path, root) is not null;
+
+    private static bool IsLexicalPathWithin(string path, string root)
+    {
         var normPath = path.Length > 1 ? path.TrimEnd('/', '\\') : path;
         var normRoot = root.Length > 1 ? root.TrimEnd('/', '\\') : root;
         if (string.Equals(normPath, normRoot, StringComparison.Ordinal)) return true;
         return normPath.StartsWith(normRoot + "/", StringComparison.Ordinal) ||
             normPath.StartsWith(normRoot + "\\", StringComparison.Ordinal);
+    }
+
+    private static string? ResolveRealPath(string fullPath, int depth = 0)
+    {
+        if (depth > 32) return null;
+        var normalized = Path.GetFullPath(fullPath);
+        var pathRoot = Path.GetPathRoot(normalized);
+        if (string.IsNullOrEmpty(pathRoot)) return null;
+        var parts = normalized[pathRoot.Length..].Split(
+            [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
+            StringSplitOptions.RemoveEmptyEntries);
+
+        var current = pathRoot;
+        for (var i = 0; i < parts.Length; i++)
+        {
+            var next = Path.Combine(current, parts[i]);
+            FileSystemInfo? info = Directory.Exists(next)
+                ? new DirectoryInfo(next)
+                : File.Exists(next) ? new FileInfo(next) : null;
+            if (info is null)
+            {
+                // Refuse broken symlinks (target missing) rather than letting them bypass containment.
+                if (new FileInfo(next).LinkTarget is not null)
+                    return null;
+                for (var j = i; j < parts.Length; j++)
+                    current = Path.Combine(current, parts[j]);
+                var unresolved = Path.GetFullPath(current);
+                return unresolved.Length > 1 ? unresolved.TrimEnd('/', '\\') : unresolved;
+            }
+            if (info.LinkTarget is not null)
+            {
+                var resolvedTarget = info.ResolveLinkTarget(returnFinalTarget: true)?.FullName;
+                if (resolvedTarget is null) return null;
+                var combined = i + 1 < parts.Length
+                    ? Path.Combine(resolvedTarget, Path.Combine(parts[(i + 1)..]))
+                    : resolvedTarget;
+                return ResolveRealPath(combined, depth + 1);
+            }
+            current = next;
+        }
+        return current.Length > 1 ? current.TrimEnd('/', '\\') : current;
     }
 
     internal static bool WorkspaceHasCsharpProjectMarker(string root)

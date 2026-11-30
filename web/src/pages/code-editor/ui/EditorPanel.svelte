@@ -39,12 +39,8 @@
   import type SourceMarkdownPreview from './SourceMarkdownPreview.svelte';
 
   interface Props {
-    target?: WorkbenchTarget | null;
-    sessionRoot?: string;
-    showing?: boolean;
-    rootAvailable?: boolean;
-    onCloseTab?: (tabId: string) => void;
-    onCloseAllEditorTabs?: () => void;
+    target?: WorkbenchTarget | null; sessionRoot?: string; showing?: boolean; rootAvailable?: boolean;
+    onCloseTab?: (tabId: string) => void; onCloseAllEditorTabs?: () => void;
   }
   let { target = null, sessionRoot = '', showing = true, rootAvailable = true, onCloseTab, onCloseAllEditorTabs }: Props = $props();
 
@@ -72,17 +68,27 @@
 
   let markdownViewByKey = $state<Record<string, MarkdownView>>({});
   const markdownScrollByKey = new Map<string, number>();
-  let imagePreview = $state<EditorImagePreview | null>(null);
+  let imagePreviewsByKey = $state<Record<string, EditorImagePreview>>({});
   let binaryImageNote = $state<string | null>(null);
   let diagnosticsByKey = $state<Record<string, SourceDiagnostic[]>>({});
   let languageServerStatus = $state<unknown>(null);
   let restoredViewStates = $state<Record<string, StoredEditorViewState>>({});
   let lastHandledCloseSeq = 0;
 
+  function setImagePreview(fileKey: string, next: EditorImagePreview | null): void {
+    const prev = imagePreviewsByKey[fileKey];
+    if (prev && prev.url !== next?.url) URL.revokeObjectURL(prev.url);
+    if (next) imagePreviewsByKey = { ...imagePreviewsByKey, [fileKey]: next };
+    else if (prev) {
+      const { [fileKey]: _removed, ...rest } = imagePreviewsByKey;
+      imagePreviewsByKey = rest;
+    }
+  }
+
   function releaseImagePreview(fileKey: string | null = null): void {
-    if (!imagePreview || (fileKey && imagePreview.key !== fileKey)) return;
-    URL.revokeObjectURL(imagePreview.url);
-    imagePreview = null;
+    if (fileKey) { setImagePreview(fileKey, null); return; }
+    for (const item of Object.values(imagePreviewsByKey)) URL.revokeObjectURL(item.url);
+    imagePreviewsByKey = {};
   }
 
   function targetCheckoutRoot(value: WorkbenchTarget | null | undefined): string {
@@ -96,6 +102,7 @@
     targetCheckoutRoot(activeTarget) || codeEditorState.projectRoot || sessionRoot
   );
   const activeImageMimeType = $derived(rasterImageMimeType(activeFile?.fileName));
+  const activeImagePreview = $derived(activeFile ? (imagePreviewsByKey[activeFile.key] ?? null) : null);
   const activeFileReadOnly = $derived(Boolean(activeFile?.readOnlyReason));
   const activeFileIsMarkdown = $derived(isMarkdownFile(activeFile?.fileName));
   const activeFileIsHtml = $derived(isHtmlFile(activeFile?.fileName));
@@ -137,7 +144,7 @@
     getDefaultTarget: () => target,
     getActiveProjectRoot: () => activeProjectRoot,
     isFullMode: () => fullMode,
-    setImagePreview: (next) => { releaseImagePreview(); imagePreview = next; },
+    setImagePreview,
     setBinaryImageNote: (note) => { binaryImageNote = note; },
     onSyncIntelligence: syncIntelligenceWithActiveFile,
     onRefreshDiagnostics: () => { void loadDiagnosticsForActiveFile(); },
@@ -242,7 +249,8 @@
     }
     if (typeof args.line === 'number' && args.line > 0) revealCodeEditorLine(entry.key, args.line);
     syncIntelligenceWithActiveFile();
-    if (needsRead(entry) && effective) void sessionIo.readFile(entry.key, record, effective);
+    const missingImage = Boolean(rasterImageMimeType(entry.fileName)) && !imagePreviewsByKey[entry.key];
+    if ((needsRead(entry) || missingImage) && effective) void sessionIo.readFile(entry.key, record, effective);
     return true;
   }
 
@@ -476,8 +484,8 @@
       {:else if !rootAvailable}
         <p class="canvas-message">Checkout/Worktree deleted.</p>
       {:else if activeImageMimeType}
-        {#if imagePreview?.key === activeFile.key}
-          <div class="image-preview"><img src={imagePreview.url} alt={activeFile.fileName} /></div>
+        {#if activeImagePreview}
+          <div class="image-preview"><img src={activeImagePreview.url} alt={activeFile.fileName} /></div>
         {:else}
           <p class="canvas-message">{binaryImageNote ?? `Reading ${activeFile.fileName}…`}</p>
         {/if}
