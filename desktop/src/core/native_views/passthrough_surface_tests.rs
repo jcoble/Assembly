@@ -64,7 +64,19 @@ fn parses_slot_and_select_session_ipc_messages() {
     );
 
     let new_session: HybridIpcMessage = serde_json::from_str(r#"{"t":"new_session"}"#).unwrap();
-    assert_eq!(new_session, HybridIpcMessage::NewSession);
+    assert_eq!(
+        new_session,
+        HybridIpcMessage::NewSession { project_id: None }
+    );
+
+    let new_session_for_project: HybridIpcMessage =
+        serde_json::from_str(r#"{"t":"new_session","project_id":"proj-1"}"#).unwrap();
+    assert_eq!(
+        new_session_for_project,
+        HybridIpcMessage::NewSession {
+            project_id: Some("proj-1".into()),
+        }
+    );
 
     let ready: HybridIpcMessage = serde_json::from_str(r#"{"t":"ready"}"#).unwrap();
     assert_eq!(ready, HybridIpcMessage::Ready);

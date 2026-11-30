@@ -25,36 +25,46 @@ export interface ActiveGitHubOAuthAttempt {
   operationId: string;
   authorizationUrl: string;
   state: string;
+  userCode: string;
 }
 
 export function openExternalGitHubUrl(url: string): void {
   openExternalUrl(url);
 }
 
+export async function copyGitHubUserCode(code: string): Promise<boolean> {
+  if (!code || typeof navigator === 'undefined' || !navigator.clipboard?.writeText) return false;
+  try {
+    await navigator.clipboard.writeText(code);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function startGitHubOAuth(signal?: AbortSignal): Promise<ActiveGitHubOAuthAttempt> {
   const started: GitHubOAuthStartDto = await beginGitHubOAuth({ signal });
+  const userCode = started.userCode || started.state;
+  void copyGitHubUserCode(userCode);
   openExternalGitHubUrl(started.authorizationUrl);
   return {
     operationId: started.operationId,
     authorizationUrl: started.authorizationUrl,
-    state: started.state
+    state: started.state,
+    userCode
   };
 }
 
 export async function finishGitHubOAuth(
   attempt: ActiveGitHubOAuthAttempt,
-  claimCode: string,
+  claimCode = '',
   signal?: AbortSignal
 ): Promise<GitHubSettingsViewDto> {
-  const trimmed = claimCode.trim();
-  if (!trimmed) {
-    throw new Error('GitHub sign-in did not include a confirmation code.');
-  }
   return await claimGitHubOAuth(
     {
       operationId: attempt.operationId,
       state: attempt.state,
-      claimCode: trimmed
+      claimCode: claimCode.trim()
     },
     { signal }
   );

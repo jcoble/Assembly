@@ -1,3 +1,4 @@
+using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -5,29 +6,41 @@ using Assembly.Application.Features.GitHub;
 
 namespace Assembly.Infrastructure.GitHub;
 
-/// <summary>One owned OAuth attempt; callbacks never receive or supply the PKCE verifier.</summary>
-public sealed class GitHubOAuth(HttpClient client, GitHubSettings settings, TimeProvider time, string? brokerBaseUrl = null) : IAsyncDisposable
+/// <summary>One owned GitHub Device Flow attempt (RFC 8628); runs directly from this machine with no client secret.</summary>
+public sealed class GitHubOAuth(
+    HttpClient client,
+    GitHubSettings settings,
+    TimeProvider time,
+    string? baseUrl = null,
+    string? clientId = null) : IAsyncDisposable
 {
-    public const string DefaultBrokerBaseUrl = "https://auth.coblesolutions.com";
-    private readonly string _brokerBaseUrl = ResolveBrokerBaseUrl(brokerBaseUrl);
+    public const string DefaultGitHubBaseUrl = "https://github.com";
+    public const string DefaultClientId = "Ov23liQCYM2kahz2H5KH";
+    public const string DefaultScope = "repo read:user";
+
+    private readonly string _baseUrl = ResolveBaseUrl(baseUrl);
+    private readonly string _clientId = ResolveClientId(clientId);
     private readonly SemaphoreSlim _gate = new(1);
     private Attempt? _attempt;
     private bool _disposed;
 
-    // Visible to Assembly.Tests for verifying PKCE verifier zeroing on dispose.
-    internal byte[]? ActiveVerifier => _attempt?.Verifier;
+    // Visible to Assembly.Tests for verifying device-code memory zeroing on dispose/replace/claim.
+    internal byte[]? ActiveVerifier => _attempt?.DeviceCode;
 
-    private sealed class Attempt(TimeProvider time) : IDisposable
+    private sealed class Attempt(string userCode, string deviceCode, TimeSpan interval, TimeSpan lifetime, TimeProvider time) : IDisposable
     {
         public string Id { get; } = Guid.NewGuid().ToString("D");
-        public string State { get; } = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
-        public byte[] Verifier { get; } = Encoding.ASCII.GetBytes(Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32)));
-        public CancellationTokenSource Stop { get; } = new(TimeSpan.FromSeconds(300), time);
+        public string UserCode { get; } = userCode;
+        public byte[] DeviceCode { get; } = Encoding.ASCII.GetBytes(deviceCode);
+        public TimeSpan Interval { get; } = interval;
+        public CancellationTokenSource Stop { get; } = new(lifetime, time);
+        public bool Polling { get; set; }
+
         public void Dispose()
         {
             Stop.Cancel();
             Stop.Dispose();
-            CryptographicOperations.ZeroMemory(Verifier);
+            CryptographicOperations.ZeroMemory(DeviceCode);
         }
     }
 
@@ -38,32 +51,28 @@ public sealed class GitHubOAuth(HttpClient client, GitHubSettings settings, Time
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             _attempt?.Dispose();
-            var a = _attempt = new Attempt(time);
-            using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, a.Stop.Token);
-            var body = JsonSerializer.SerializeToElement(
-                new Dictionary<string, string>
-                {
-                    ["state"] = a.State,
-                    ["verifierHash"] = Convert.ToHexStringLower(SHA256.HashData(a.Verifier))
-                },
-                GitHubJson.Default.DictionaryStringString);
-            var result = await PostAsync("start", body, linked.Token);
-            if (!result.TryGetProperty("authorizationUrl", out var urlElement) || urlElement.ValueKind != JsonValueKind.String)
-                throw new GitHubException("invalid_authorization_url");
-            var url = urlElement.GetString()!;
-            if (!Uri.TryCreate(url, UriKind.Absolute, out var parsed)
-                || parsed.Scheme != "https"
-                || parsed.Host != "github.com"
-                || parsed.AbsolutePath != "/login/oauth/authorize"
-                || !string.IsNullOrEmpty(parsed.UserInfo))
-                throw new GitHubException("invalid_authorization_url");
-            return new(a.Id, url, a.State);
-        }
-        catch
-        {
-            _attempt?.Dispose();
             _attempt = null;
-            throw;
+
+            var result = await PostFormAsync(
+                "/login/device/code",
+                [new("client_id", _clientId), new("scope", DefaultScope)],
+                ct);
+
+            var deviceCode = ReadString(result, "device_code");
+            var userCode = ReadString(result, "user_code");
+            var verificationUri = ReadString(result, "verification_uri");
+            if (string.IsNullOrWhiteSpace(deviceCode) || string.IsNullOrWhiteSpace(userCode))
+                throw new GitHubException("oauth_invalid_response");
+            if (string.IsNullOrWhiteSpace(verificationUri) || !IsAllowedVerificationUri(verificationUri))
+                throw new GitHubException("invalid_authorization_url");
+
+            var expiresSeconds = ReadInt(result, "expires_in", fallback: 900);
+            var intervalSeconds = ReadInt(result, "interval", fallback: 5);
+            var lifetime = TimeSpan.FromSeconds(Math.Clamp(expiresSeconds, 30, 900));
+            var interval = TimeSpan.FromSeconds(Math.Clamp(intervalSeconds, 0, 60));
+
+            var attempt = _attempt = new Attempt(userCode, deviceCode, interval, lifetime, time);
+            return new(attempt.Id, verificationUri, userCode, userCode, (int)interval.TotalSeconds);
         }
         finally { _gate.Release(); }
     }
@@ -77,46 +86,125 @@ public sealed class GitHubOAuth(HttpClient client, GitHubSettings settings, Time
 
     public async Task<GitHubSettings.Change> StageClaimAsync(string operationId, string state, string claimCode, CancellationToken ct)
     {
+        _ = claimCode;
+        Attempt attempt;
+        byte[] deviceCodeCopy;
+        TimeSpan interval;
+
         await _gate.WaitAsync(ct);
         try
         {
-            var a = _attempt;
-            if (a is null || a.Id != operationId || a.State != state || a.Stop.IsCancellationRequested)
+            var current = _attempt;
+            if (current is null || current.Id != operationId || current.UserCode != state || current.Stop.IsCancellationRequested || current.Polling)
                 throw new GitHubException("stale_oauth");
-            using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, a.Stop.Token);
-            var body = JsonSerializer.SerializeToElement(
-                new Dictionary<string, string>
-                {
-                    ["state"] = state,
-                    ["verifier"] = Encoding.ASCII.GetString(a.Verifier),
-                    ["claimCode"] = claimCode
-                },
-                GitHubJson.Default.DictionaryStringString);
-            var result = await PostAsync("claim", body, linked.Token);
-            if (!result.TryGetProperty("accessToken", out var tokenElement) || tokenElement.ValueKind != JsonValueKind.String)
-                throw new GitHubException("oauth_invalid_response");
-            var token = tokenElement.GetString();
-            var view = await settings.StageAsync(token, linked.Token);
-            a.Dispose();
-            _attempt = null;
-            return view;
+            current.Polling = true;
+            attempt = current;
+            deviceCodeCopy = current.DeviceCode.ToArray();
+            interval = current.Interval;
         }
         finally { _gate.Release(); }
+
+        string? token = null;
+        try
+        {
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, attempt.Stop.Token);
+            while (true)
+            {
+                if (interval > TimeSpan.Zero)
+                    await Task.Delay(interval, time, linked.Token);
+
+                var deviceCodeText = Encoding.ASCII.GetString(deviceCodeCopy);
+                var result = await PostFormAsync(
+                    "/login/oauth/access_token",
+                    [
+                        new("client_id", _clientId),
+                        new("device_code", deviceCodeText),
+                        new("grant_type", "urn:ietf:params:oauth:grant-type:device_code")
+                    ],
+                    linked.Token);
+
+                var accessToken = ReadString(result, "access_token");
+                if (!string.IsNullOrWhiteSpace(accessToken))
+                {
+                    token = accessToken;
+                    break;
+                }
+
+                var error = ReadString(result, "error");
+                if (error == "authorization_pending")
+                    continue;
+                if (error == "slow_down")
+                {
+                    var nextSeconds = ReadInt(result, "interval", fallback: (int)interval.TotalSeconds + 5);
+                    interval = TimeSpan.FromSeconds(Math.Clamp(nextSeconds, 1, 60));
+                    continue;
+                }
+                if (error == "expired_token")
+                    throw new GitHubException("oauth_expired");
+                if (error == "access_denied")
+                    throw new GitHubException("oauth_denied");
+                throw new GitHubException("oauth_failed");
+            }
+
+            await _gate.WaitAsync(linked.Token);
+            try
+            {
+                if (!ReferenceEquals(_attempt, attempt) || attempt.Stop.IsCancellationRequested)
+                    throw new GitHubException("stale_oauth");
+                var staged = await settings.StageAsync(token, linked.Token);
+                attempt.Dispose();
+                _attempt = null;
+                return staged;
+            }
+            finally { _gate.Release(); }
+        }
+        catch (OperationCanceledException) when (attempt.Stop.IsCancellationRequested && !ct.IsCancellationRequested)
+        {
+            throw new GitHubException("stale_oauth");
+        }
+        catch
+        {
+            await ClearIfCurrentAsync(attempt);
+            throw;
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(deviceCodeCopy);
+        }
     }
 
     public void Cancel(string operationId)
     {
-        // Cancellation is synchronous and interrupts an in-flight claim before it may commit.
+        // Cancellation is synchronous and interrupts an in-flight device poll before it may commit.
         var a = _attempt;
         if (a?.Id == operationId) a.Stop.Cancel();
     }
 
-    private async Task<JsonElement> PostAsync(string action, JsonElement body, CancellationToken ct)
+    private async Task ClearIfCurrentAsync(Attempt attempt)
+    {
+        await _gate.WaitAsync(CancellationToken.None);
+        try
+        {
+            if (ReferenceEquals(_attempt, attempt))
+            {
+                attempt.Dispose();
+                _attempt = null;
+            }
+        }
+        finally { _gate.Release(); }
+    }
+
+    private async Task<JsonElement> PostFormAsync(string path, KeyValuePair<string, string>[] fields, CancellationToken ct)
     {
         try
         {
-            using var content = new StringContent(body.GetRawText(), Encoding.UTF8, "application/json");
-            using var response = await client.PostAsync($"{_brokerBaseUrl}/github/{action}", content, ct);
+            using var request = new HttpRequestMessage(HttpMethod.Post, $"{_baseUrl}{path}")
+            {
+                Content = new FormUrlEncodedContent(fields)
+            };
+            request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+            request.Headers.UserAgent.ParseAdd("Assembly");
+            using var response = await client.SendAsync(request, ct);
             if (!response.IsSuccessStatusCode) throw new GitHubException("oauth_failed");
             var bytes = await response.Content.ReadAsByteArrayAsync(ct);
             if (bytes.Length > 65536) throw new GitHubException("oauth_invalid_response");
@@ -127,20 +215,45 @@ public sealed class GitHubOAuth(HttpClient client, GitHubSettings settings, Time
         catch (JsonException) { throw new GitHubException("oauth_invalid_response"); }
     }
 
-    private static string ResolveBrokerBaseUrl(string? explicitBaseUrl)
+    private static bool IsAllowedVerificationUri(string url) =>
+        Uri.TryCreate(url, UriKind.Absolute, out var parsed)
+        && parsed.Scheme == "https"
+        && parsed.Host == "github.com"
+        && (parsed.AbsolutePath == "/login/device" || parsed.AbsolutePath.StartsWith("/login/device/", StringComparison.Ordinal))
+        && string.IsNullOrEmpty(parsed.UserInfo);
+
+    private static string? ReadString(JsonElement element, string name) =>
+        element.TryGetProperty(name, out var prop) && prop.ValueKind == JsonValueKind.String
+            ? prop.GetString()
+            : null;
+
+    private static int ReadInt(JsonElement element, string name, int fallback) =>
+        element.TryGetProperty(name, out var prop) && prop.ValueKind == JsonValueKind.Number && prop.TryGetInt32(out var value)
+            ? value
+            : fallback;
+
+    private static string ResolveBaseUrl(string? explicitBaseUrl)
     {
         var raw = string.IsNullOrWhiteSpace(explicitBaseUrl)
-            ? Environment.GetEnvironmentVariable("ASSEMBLY_OAUTH_BROKER_URL")
+            ? Environment.GetEnvironmentVariable("ASSEMBLY_GITHUB_OAUTH_BASE_URL")
             : explicitBaseUrl;
-        if (string.IsNullOrWhiteSpace(raw)) return DefaultBrokerBaseUrl;
+        if (string.IsNullOrWhiteSpace(raw)) return DefaultGitHubBaseUrl;
         var trimmed = raw.Trim().TrimEnd('/');
         if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var uri))
-            throw new ArgumentException("Invalid OAuth broker URL.", nameof(explicitBaseUrl));
+            throw new ArgumentException("Invalid GitHub OAuth base URL.", nameof(explicitBaseUrl));
         var isHttps = uri.Scheme == "https";
         var isLoopbackHttp = uri.Scheme == "http" && uri.IsLoopback;
         if (!isHttps && !isLoopbackHttp)
-            throw new ArgumentException("OAuth broker URL must use https (or loopback http for local tests).", nameof(explicitBaseUrl));
+            throw new ArgumentException("GitHub OAuth base URL must use https (or loopback http for local tests).", nameof(explicitBaseUrl));
         return trimmed;
+    }
+
+    private static string ResolveClientId(string? explicitClientId)
+    {
+        var raw = string.IsNullOrWhiteSpace(explicitClientId)
+            ? Environment.GetEnvironmentVariable("ASSEMBLY_GITHUB_CLIENT_ID")
+            : explicitClientId;
+        return string.IsNullOrWhiteSpace(raw) ? DefaultClientId : raw.Trim();
     }
 
     public async ValueTask DisposeAsync()

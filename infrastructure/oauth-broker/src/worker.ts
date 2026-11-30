@@ -40,6 +40,8 @@ interface ClaimRequest {
 
 interface OAuthTokenResponse {
   access_token?: string;
+  error?: string;
+  error_description?: string;
 }
 
 const NOTION_CALLBACK_URL = 'https://auth.coblesolutions.com/notion/callback';
@@ -212,11 +214,26 @@ async function startGitHub(request: Request, env: Environment): Promise<Response
   if (inserted instanceof Response) return inserted;
 
   const authorizeUrl = new URL('https://github.com/login/oauth/authorize');
-  authorizeUrl.searchParams.set('client_id', env.GITHUB_CLIENT_ID);
+  authorizeUrl.searchParams.set('client_id', env.GITHUB_CLIENT_ID.trim());
   authorizeUrl.searchParams.set('redirect_uri', GITHUB_CALLBACK_URL);
   authorizeUrl.searchParams.set('scope', GITHUB_SCOPES);
   authorizeUrl.searchParams.set('state', inserted.state);
   return json({ authorizationUrl: authorizeUrl.toString() });
+}
+
+async function readGitHubTokenResponse(response: Response): Promise<OAuthTokenResponse | null> {
+  const raw = await response.text();
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as OAuthTokenResponse;
+  } catch {
+    const params = new URLSearchParams(raw);
+    const accessToken = params.get('access_token') ?? undefined;
+    const error = params.get('error') ?? undefined;
+    const errorDescription = params.get('error_description') ?? undefined;
+    if (!accessToken && !error) return null;
+    return { access_token: accessToken, error, error_description: errorDescription };
+  }
 }
 
 async function githubCallback(request: Request, env: Environment): Promise<Response> {
@@ -231,25 +248,35 @@ async function githubCallback(request: Request, env: Environment): Promise<Respo
     );
   }
 
+  const form = new URLSearchParams({
+    client_id: env.GITHUB_CLIENT_ID.trim(),
+    client_secret: env.GITHUB_CLIENT_SECRET.trim(),
+    code,
+    redirect_uri: GITHUB_CALLBACK_URL
+  });
   const tokenResponse = await fetch('https://github.com/login/oauth/access_token', {
     method: 'POST',
     headers: {
       Accept: 'application/json',
-      'Content-Type': 'application/json',
+      'Content-Type': 'application/x-www-form-urlencoded',
       'User-Agent': 'Assembly-OAuth-Broker'
     },
-    body: JSON.stringify({
-      client_id: env.GITHUB_CLIENT_ID,
-      client_secret: env.GITHUB_CLIENT_SECRET,
-      code,
-      redirect_uri: GITHUB_CALLBACK_URL
-    })
+    body: form.toString()
   });
-  const tokenPayload = await readResponseJson<OAuthTokenResponse>(tokenResponse);
+  const tokenPayload = await readGitHubTokenResponse(tokenResponse);
   if (!tokenResponse.ok || !tokenPayload?.access_token) {
+    const safeError =
+      tokenPayload?.error && /^[a-z0-9_.-]{1,64}$/i.test(tokenPayload.error)
+        ? tokenPayload.error
+        : `http_${tokenResponse.status}`;
+    console.error('github token exchange failed', {
+      status: tokenResponse.status,
+      error: safeError,
+      description: tokenPayload?.error_description ?? null
+    });
     return callbackPage(
       'GitHub was not connected',
-      'GitHub rejected the login. Return to Assembly and try again.',
+      `GitHub rejected the login (${safeError}). Return to Assembly and try again.`,
       false
     );
   }

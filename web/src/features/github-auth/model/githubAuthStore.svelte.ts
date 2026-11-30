@@ -13,6 +13,7 @@ import {
 import { createAbortScope } from '@/shared/lib';
 import {
   abortGitHubOAuth,
+  copyGitHubUserCode,
   finishGitHubOAuth,
   formatGitHubError,
   isGitHubConnected,
@@ -26,6 +27,7 @@ import {
 class GitHubAuthStore {
   settings = $state<GitHubSettingsViewDto | null>(null);
   oauthAttempt = $state<ActiveGitHubOAuthAttempt | null>(null);
+  codeCopied = $state(false);
   busy = $state(false);
   error = $state<string | null>(null);
 
@@ -116,6 +118,7 @@ class GitHubAuthStore {
   async beginSignIn(): Promise<void> {
     if (this.busy) return;
     this.busy = true;
+    this.codeCopied = false;
     this.error = null;
     const signal = this.scope.next();
     try {
@@ -125,13 +128,40 @@ class GitHubAuthStore {
         return;
       }
       this.oauthAttempt = attempt;
+      this.busy = false;
+      void this.awaitDeviceApproval(attempt, signal);
     } catch (reason) {
       if (!signal.aborted && !isSocketAbort(reason)) {
         this.error = formatGitHubError(reason);
       }
-    } finally {
       this.busy = false;
     }
+  }
+
+  private async awaitDeviceApproval(
+    attempt: ActiveGitHubOAuthAttempt,
+    signal: AbortSignal
+  ): Promise<void> {
+    try {
+      const connected = await finishGitHubOAuth(attempt, '', signal);
+      if (signal.aborted || this.oauthAttempt?.operationId !== attempt.operationId) return;
+      this.oauthAttempt = null;
+      this.codeCopied = false;
+      this.applySettings(connected);
+    } catch (reason) {
+      if (signal.aborted || isSocketAbort(reason)) return;
+      if (this.oauthAttempt?.operationId === attempt.operationId) {
+        this.oauthAttempt = null;
+        this.codeCopied = false;
+        this.error = formatGitHubError(reason);
+      }
+    }
+  }
+
+  async copyCode(): Promise<void> {
+    const code = this.oauthAttempt?.userCode;
+    if (!code) return;
+    this.codeCopied = await copyGitHubUserCode(code);
   }
 
   openAuthorizationAgain(): void {
@@ -142,6 +172,7 @@ class GitHubAuthStore {
   async cancelSignIn(): Promise<void> {
     const attempt = this.oauthAttempt;
     this.oauthAttempt = null;
+    this.codeCopied = false;
     this.error = null;
     this.scope.next();
     await abortGitHubOAuth(attempt);

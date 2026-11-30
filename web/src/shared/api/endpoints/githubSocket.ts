@@ -20,6 +20,8 @@ export interface GitHubOAuthStartDto {
   operationId: string;
   authorizationUrl: string;
   state: string;
+  userCode?: string | null;
+  intervalSeconds?: number;
 }
 
 export interface GitHubClaimDto {

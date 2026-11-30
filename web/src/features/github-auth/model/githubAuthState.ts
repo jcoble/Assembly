@@ -44,6 +44,10 @@ export function formatGitHubError(error: unknown): string {
       return 'Sign in to GitHub to view and manage pull requests.';
     case 'stale_oauth':
       return 'That GitHub sign-in expired or was replaced. Start sign-in again.';
+    case 'oauth_expired':
+      return 'That GitHub device code expired. Start sign-in again.';
+    case 'oauth_denied':
+      return 'GitHub sign-in was cancelled in your browser.';
     case 'oauth_failed':
       return 'GitHub sign-in could not be completed. Try again.';
     case 'oauth_transport':

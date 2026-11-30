@@ -79,6 +79,16 @@ test('an entry that is no ACP adapter never reaches the installer when its file 
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test('an empty agents file is installed before the app opens', () => {
+  const { root, result, after, launched, asked } = launch(() => '[]');
+  try {
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(after, 'installed');
+    assert.equal(asked, '1');
+    assert.ok(existsSync(launched), 'the app was not launched');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test('agents whose adapter is in place are left as they are', () => {
   const { root, result, before, after, launched } = launch(root => agentAt(process.execPath, installedAdapter(root)));
   try {

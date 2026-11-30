@@ -7,12 +7,12 @@
     workbenchNavigationStore.openFullFrame(null);
   }
 
-  function handleOpenProject(_projectId: string): void {
+  function handleOpenProject(projectId: string): void {
     workbenchNavigationStore.openFullFrame(null);
     if (workbenchNavigationStore.secondaryExpanded) {
       workbenchNavigationStore.toggleSecondaryExpanded();
     }
-    openNativeNewSession();
+    openNativeNewSession(projectId);
   }
 </script>
 

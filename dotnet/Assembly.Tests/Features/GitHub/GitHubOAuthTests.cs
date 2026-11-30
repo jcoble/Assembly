@@ -23,8 +23,8 @@ public sealed class GitHubOAuthTests
     public async Task Verifier_memory_is_zeroed_when_attempt_is_replaced_claimed_or_disposed()
     {
         await using var f = new GitHubFixture();
-        f.Enqueue("/github/start", """{"authorizationUrl":"https://github.com/login/oauth/authorize?client_id=abc&state=s"}""");
-        f.Enqueue("/github/start", """{"authorizationUrl":"https://github.com/login/oauth/authorize?client_id=abc&state=s2"}""");
+        f.Enqueue("/login/device/code", """{"device_code":"dev-1","user_code":"ABCD-1111","verification_uri":"https://github.com/login/device","expires_in":900,"interval":0}""");
+        f.Enqueue("/login/device/code", """{"device_code":"dev-2","user_code":"ABCD-2222","verification_uri":"https://github.com/login/device","expires_in":900,"interval":0}""");
         await f.OAuth.BeginAsync(default);
         var firstVerifier = f.OAuth.ActiveVerifier!;
         Assert.Contains(firstVerifier, b => b != 0);
@@ -42,31 +42,31 @@ public sealed class GitHubOAuthTests
     public async Task Stale_mismatched_or_cancelled_oauth_claim_is_rejected_without_storing_token()
     {
         await using var f = new GitHubFixture();
-        f.Enqueue("/github/start", """{"authorizationUrl":"https://github.com/login/oauth/authorize?client_id=abc"}""");
-        f.Enqueue("/github/start", """{"authorizationUrl":"https://github.com/login/oauth/authorize?client_id=abc"}""");
+        f.Enqueue("/login/device/code", """{"device_code":"dev-1","user_code":"ABCD-1111","verification_uri":"https://github.com/login/device","expires_in":900,"interval":0}""");
+        f.Enqueue("/login/device/code", """{"device_code":"dev-2","user_code":"ABCD-2222","verification_uri":"https://github.com/login/device","expires_in":900,"interval":0}""");
         var first = await f.OAuth.BeginAsync(default);
         var second = await f.OAuth.BeginAsync(default);
 
-        Assert.Equal("stale_oauth", (await Assert.ThrowsAsync<GitHubException>(() => f.OAuth.ClaimAsync(first.OperationId, first.State, "claim1", default))).Code);
-        Assert.Equal("stale_oauth", (await Assert.ThrowsAsync<GitHubException>(() => f.OAuth.ClaimAsync(second.OperationId, "wrong-state", "claim1", default))).Code);
-        Assert.Equal("stale_oauth", (await Assert.ThrowsAsync<GitHubException>(() => f.OAuth.ClaimAsync("wrong-op", second.State, "claim1", default))).Code);
+        Assert.Equal("stale_oauth", (await Assert.ThrowsAsync<GitHubException>(() => f.OAuth.ClaimAsync(first.OperationId, first.State, "", default))).Code);
+        Assert.Equal("stale_oauth", (await Assert.ThrowsAsync<GitHubException>(() => f.OAuth.ClaimAsync(second.OperationId, "wrong-state", "", default))).Code);
+        Assert.Equal("stale_oauth", (await Assert.ThrowsAsync<GitHubException>(() => f.OAuth.ClaimAsync("wrong-op", second.State, "", default))).Code);
 
         f.OAuth.Cancel(second.OperationId);
-        Assert.Equal("stale_oauth", (await Assert.ThrowsAsync<GitHubException>(() => f.OAuth.ClaimAsync(second.OperationId, second.State, "claim1", default))).Code);
+        Assert.Equal("stale_oauth", (await Assert.ThrowsAsync<GitHubException>(() => f.OAuth.ClaimAsync(second.OperationId, second.State, "", default))).Code);
         Assert.False(f.Settings.Read().HasToken);
         Assert.Empty(f.Secrets.Items);
     }
 
     [Theory]
-    [InlineData("http://github.com/login/oauth/authorize")]
-    [InlineData("https://evil.example/login/oauth/authorize")]
+    [InlineData("http://github.com/login/device")]
+    [InlineData("https://evil.example/login/device")]
     [InlineData("https://github.com/other/path")]
-    [InlineData("https://user:pass@github.com/login/oauth/authorize")]
+    [InlineData("https://user:pass@github.com/login/device")]
     [InlineData("javascript:alert(1)")]
     public async Task Non_github_or_non_https_authorization_urls_are_refused(string badUrl)
     {
         await using var f = new GitHubFixture();
-        f.Enqueue("/github/start", JsonSerializer.Serialize(new { authorizationUrl = badUrl }));
+        f.Enqueue("/login/device/code", JsonSerializer.Serialize(new { device_code = "dev-1", user_code = "ABCD-1111", verification_uri = badUrl }));
         var error = await Assert.ThrowsAsync<GitHubException>(() => f.OAuth.BeginAsync(default));
         Assert.Equal("invalid_authorization_url", error.Code);
         Assert.Null(f.OAuth.ActiveVerifier);
@@ -81,16 +81,18 @@ public sealed class GitHubOAuthTests
             published.Add(JsonSerializer.Deserialize(json, GitHubJson.Default.GitHubSettingsView)!));
         try
         {
-            f.Enqueue("/github/start", """{"authorizationUrl":"https://github.com/login/oauth/authorize?client_id=abc"}""");
-            f.Enqueue("/github/claim", """{"accessToken":"gho_live_secret_token"}""");
+            f.Enqueue("/login/device/code", """{"device_code":"dev-live","user_code":"WXYZ-9876","verification_uri":"https://github.com/login/device","expires_in":900,"interval":0}""");
+            f.Enqueue("/login/oauth/access_token", """{"error":"authorization_pending"}""");
+            f.Enqueue("/login/oauth/access_token", """{"access_token":"gho_live_secret_token"}""");
             f.Enqueue("/user", """{"login":"jesse"}""");
 
             var started = await f.RequestAsync("oauthBegin", new { });
             var opId = started.GetProperty("operationId").GetString()!;
             var state = started.GetProperty("state").GetString()!;
-            Assert.StartsWith("http://127.0.0.1:8787/github/start", f.Handler.Requests[0].FullUri);
+            Assert.Equal("WXYZ-9876", started.GetProperty("userCode").GetString());
+            Assert.StartsWith("http://127.0.0.1:8787/login/device/code", f.Handler.Requests[0].FullUri);
 
-            var claimed = await f.RequestAsync("oauthClaim", new { operationId = opId, state, claimCode = "claim-code-123" });
+            var claimed = await f.RequestAsync("oauthClaim", new { operationId = opId, state, claimCode = "" });
             Assert.Equal("jesse", claimed.GetProperty("login").GetString());
             Assert.True(claimed.GetProperty("hasToken").GetBoolean());
             Assert.Equal("connected", claimed.GetProperty("state").GetString());

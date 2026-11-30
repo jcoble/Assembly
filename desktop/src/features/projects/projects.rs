@@ -135,6 +135,53 @@ impl Projects {
     pub fn rows(&self) -> &[ProjectRecord] {
         &self.rows
     }
+    /// Finds a non-removed project already cached in the desktop registry.
+    pub fn by_id(&self, id: &str) -> Option<ProjectRecord> {
+        self.rows
+            .iter()
+            .find(|project| project.id == id && project.removed_at.is_none())
+            .cloned()
+    }
+    /// Resolves a project by ID from the cache, falling back to a bounded `projects/list` walk
+    /// when the live subscription has not populated that page yet.
+    pub fn fetch_by_id(&self, id: String, cx: &mut Context<Self>) -> Task<Option<ProjectRecord>> {
+        if let Some(project) = self.by_id(&id) {
+            return Task::ready(Some(project));
+        }
+        let Some(socket) = SocketClient::try_global(cx) else {
+            return Task::ready(None);
+        };
+        cx.spawn(async move |_, cx| {
+            let mut after: Option<Value> = None;
+            for _ in 0..10 {
+                let call = cx.update(|cx| {
+                    socket.read(cx).call::<ProjectPage>(
+                        "projects",
+                        "list",
+                        json!({"limit": 100, "after": after}),
+                        None,
+                    )
+                });
+                match call.await {
+                    Outcome::Ok(page) => {
+                        if let Some(project) = page
+                            .projects
+                            .into_iter()
+                            .find(|project| project.id == id && project.removed_at.is_none())
+                        {
+                            return Some(project);
+                        }
+                        if page.next.is_none() {
+                            return None;
+                        }
+                        after = page.next;
+                    }
+                    Outcome::Failed(_) | Outcome::Aborted => return None,
+                }
+            }
+            None
+        })
+    }
     /// Whether a list read has answered, with rows or a failure; before then an empty list says nothing.
     pub fn answered(&self) -> bool {
         self.answered

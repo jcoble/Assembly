@@ -20,8 +20,11 @@ export function selectNativeSession(id: string, machine?: string | null): void {
   });
 }
 
-export function openNativeNewSession(): void {
-  postHybridIpc({ t: 'new_session' });
+export function openNativeNewSession(projectId?: string | null): void {
+  postHybridIpc({
+    t: 'new_session',
+    project_id: projectId ?? null
+  });
 }
 
 export function focusNativeWebView(): void {
