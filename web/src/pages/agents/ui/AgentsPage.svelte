@@ -100,18 +100,6 @@
     });
   });
 
-  // Also watch the active remote machine's Engine `sessions` stream so remote sub-agent transcripts refresh live.
-  $effect(() => {
-    const targetMachine = machine;
-    if (!visible || !targetMachine || targetMachine === 'local' || targetMachine === localMachine) return;
-    return untrack(() => {
-      const stopRemoteSessions = engineStreamStore.watchScope({ machine: targetMachine, topic: 'sessions', key: null });
-      return () => {
-        stopRemoteSessions();
-      };
-    });
-  });
-
   // Track unread Agent Mail for the active session and reset child selection on session switch.
   $effect(() => {
     const id = ownedId;
@@ -209,6 +197,26 @@
       ? needsForSession({ machine: selectedRow.machine ?? resolvedSessionMachine, id: selectedRow.childId })
       : []
   );
+
+  // Also watch remote Engine `sessions` streams for the parent's machine and any selected remote child.
+  $effect(() => {
+    if (!visible) return;
+    const remotes = new Set<string>();
+    for (const candidate of [machine, selectedRow?.machine ?? null]) {
+      if (candidate && candidate !== 'local' && candidate !== localMachine) {
+        remotes.add(candidate);
+      }
+    }
+    if (remotes.size === 0) return;
+    return untrack(() => {
+      const stops = [...remotes].map((targetMachine) =>
+        engineStreamStore.watchScope({ machine: targetMachine, topic: 'sessions', key: null })
+      );
+      return () => {
+        for (const stop of stops) stop();
+      };
+    });
+  });
 
   function openHelperChat(childId: string, childMachine: string | null, title: string): void {
     workbenchNavigationStore.jumpToSession({ id: childId, machine: childMachine, title });

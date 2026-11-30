@@ -172,6 +172,53 @@ public sealed class AgentsTranscriptFeatureTests : IAsyncLifetime
         Assert.All(older.Entries, e => Assert.True(e.Seq < reply.Seq));
     }
 
+    [Fact]
+    public async Task ReadChildTranscript_excludes_committed_delta_rows_outside_limit_and_keeps_live_streaming_tail()
+    {
+        const string parentId = "parent-delta-1";
+        const string childId = "child-delta-1";
+        SeedParentAndChild(parentId, childId);
+
+        // Insert a surviving delta row alongside a committed message for old-turn-1 (e.g. legacy DB before cleanup),
+        // then push enough newer rows that old-turn-1 falls outside the small Limit=2 window, plus an open live delta.
+        _database.Writer.Write("test.seed_old_deltas", scope =>
+        {
+            var oldDelta = JsonSerializer.Serialize(new DeltaPayload(0, [], "ANCIENT STALE DELTA"), RowJsonContext.Rows.DeltaPayload);
+            var oldMessage = JsonSerializer.Serialize(new MessagePayload([], "Ancient final message"), RowJsonContext.Rows.MessagePayload);
+            var turn2 = JsonSerializer.Serialize(new UserPayload("Follow-up 1"), RowJsonContext.Rows.UserPayload);
+            var turn3 = JsonSerializer.Serialize(new MessagePayload([], "Recent reply"), RowJsonContext.Rows.MessagePayload);
+            var liveDelta1 = JsonSerializer.Serialize(new DeltaPayload(0, [], "Live part 1 "), RowJsonContext.Rows.DeltaPayload);
+            var liveDelta2 = JsonSerializer.Serialize(new DeltaPayload(0, [], "and part 2"), RowJsonContext.Rows.DeltaPayload);
+
+            scope.Execute("""
+                INSERT INTO rows(session_id, seq, run_id, item_id, kind, payload, created_at)
+                VALUES ($child, 1, 'r1', 'old-msg', 'delta', $oldDelta, 1000),
+                       ($child, 2, 'r1', 'old-msg', 'message', $oldMsg, 1100),
+                       ($child, 3, 'r2', NULL, 'user', $turn2, 2000),
+                       ($child, 4, 'r2', 'm2', 'message', $turn3, 2100),
+                       ($child, 5, 'r3', 'live-msg', 'delta', $live1, 3000),
+                       ($child, 6, 'r3', 'live-msg', 'delta', $live2, 3100);
+                UPDATE sessions SET next_seq = 7 WHERE session_id = $child;
+                """,
+                new SqlArg("$child", childId),
+                new("$oldDelta", oldDelta),
+                new("$oldMsg", oldMessage),
+                new("$turn2", turn2),
+                new("$turn3", turn3),
+                new("$live1", liveDelta1),
+                new("$live2", liveDelta2));
+            return 0;
+        });
+
+        var ownerCall = new CallContext(CancellationToken.None, "conn-1", Peer: new OwnerPeer());
+        var snapshot = await _feature.ReadChildTranscriptAsync(
+            new ReadChildTranscriptArgs(parentId, childId, Limit: 2), ownerCall);
+
+        Assert.DoesNotContain(snapshot.Entries, e => e.Text.Contains("ANCIENT STALE DELTA", StringComparison.Ordinal));
+        Assert.Contains(snapshot.Entries, e => e.Role == "assistant" && e.Text == "Live part 1 and part 2");
+        Assert.Contains(snapshot.Entries, e => e.Role == "assistant" && e.Text == "Recent reply");
+    }
+
     private void SeedParentAndChild(string parentId, string childId)
     {
         _database.Writer.Write("test.seed_child", scope =>

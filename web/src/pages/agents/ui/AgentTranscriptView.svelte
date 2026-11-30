@@ -59,6 +59,7 @@
   let activeKey = '';
   let refreshInFlight = false;
   let refreshQueued = false;
+  let loadedAllOlder = false;
 
   const targetMachine = $derived(row.machine ?? machine);
   const items = $derived(groupAgentTranscriptEntries(entries));
@@ -112,11 +113,12 @@
           );
           if (signal.aborted || activeKey !== key) return;
           const hadEntries = entries.length > 0;
-          snapshot = next;
+          const preservedOlder = hadEntries && next.entries.length > 0 && entries[0].seq < next.entries[0].seq;
           // Preserve any manually loaded older pages while updating the live tail.
-          entries = hadEntries && next.entries.length > 0 && entries[0].seq < next.entries[0].seq
+          entries = preservedOlder
             ? mergeTranscriptEntries(entries.filter((e) => e.seq < next.entries[0].seq), next.entries)
             : next.entries;
+          snapshot = loadedAllOlder ? { ...next, truncated: false } : next;
         } catch (cause) {
           if (signal.aborted || isSocketAbort(cause) || activeKey !== key) return;
           loadError = cause instanceof Error ? cause.message : String(cause);
@@ -154,11 +156,14 @@
       );
       if (signal.aborted || activeKey !== key) return;
       entries = mergeTranscriptEntries(older.entries, entries);
+      if (!older.truncated || older.entries.length === 0) {
+        loadedAllOlder = true;
+      }
       if (snapshot) {
         snapshot = {
           ...snapshot,
           totalEntries: Math.max(snapshot.totalEntries, older.totalEntries),
-          truncated: older.truncated
+          truncated: loadedAllOlder ? false : older.truncated
         };
       }
       await tick();
@@ -192,6 +197,7 @@
       copiedSeq = null;
       refreshInFlight = false;
       refreshQueued = false;
+      loadedAllOlder = false;
 
       void runRefresh(parentId, childId, childMachine);
       const unsubscribe = subscribeChildTranscriptUpdates(childId, () => {
@@ -213,7 +219,7 @@
   let lastSeenRevision = '';
   $effect(() => {
     if (!visible) return;
-    const rev = `${parentSessionId}:${row.childId}:${row.updatedAtMs}:${row.status}`;
+    const rev = `${parentSessionId}:${row.childId}:${row.updatedAtMs}:${row.status}:${row.activity ?? ''}`;
     const parentId = parentSessionId;
     const childId = row.childId;
     const childMachine = targetMachine;

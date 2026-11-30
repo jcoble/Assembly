@@ -42,9 +42,12 @@ function validSize(size: Size2D | null | undefined): size is Size2D {
   );
 }
 
+const ASPECT_MISMATCH_TOLERANCE = 0.05;
+
 /**
  * Resolves the pre-annotation live WebView CSS viewport dimensions.
- * Falls back to `captureSize / dpr` if the live DOM host size is unavailable.
+ * Falls back to `captureSize / dpr` when the live host size is unavailable or when
+ * its aspect ratio disagrees with `captureSize` by more than 5% (e.g. preset clamp or resize race).
  */
 export function resolveViewportSize(
   hostSize: Size2D | null | undefined,
@@ -52,7 +55,15 @@ export function resolveViewportSize(
   devicePixelRatio = 1
 ): Size2D {
   if (validSize(hostSize)) {
-    return { width: hostSize.width, height: hostSize.height };
+    if (!validSize(captureSize)) {
+      return { width: hostSize.width, height: hostSize.height };
+    }
+    const hostAspect = hostSize.width / hostSize.height;
+    const captureAspect = captureSize.width / captureSize.height;
+    const divergence = Math.abs(hostAspect - captureAspect) / Math.max(hostAspect, captureAspect);
+    if (divergence <= ASPECT_MISMATCH_TOLERANCE) {
+      return { width: hostSize.width, height: hostSize.height };
+    }
   }
   const dpr = Number.isFinite(devicePixelRatio) && devicePixelRatio > 0 ? devicePixelRatio : 1;
   return {

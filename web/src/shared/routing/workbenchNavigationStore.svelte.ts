@@ -173,6 +173,7 @@ class WorkbenchNavigationStore {
 
   jumpToSession(args: { id: string; machine?: string | null; title?: string | null }): void {
     this.fullFrameScreen = null;
+    this.secondaryExpanded = false;
     this.selectSessionRequest = { seq: ++this.#jumpSeq, ...args };
   }
 }

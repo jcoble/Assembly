@@ -87,8 +87,19 @@
     getOwnedId: () => ownedId,
     getRoot: () => root,
     getViewportSize: () => {
-      const rect = hostRect();
-      return rect ? { width: rect.width, height: rect.height } : null;
+      const placement = wantedPlacement(true);
+      const base = placement.kind === 'bounds' ? placement.bounds : hostRect();
+      if (!base) return null;
+      const preset = activeTab?.viewport;
+      const width =
+        preset && typeof preset.width === 'number' && preset.width > 0
+          ? Math.min(base.width, preset.width)
+          : base.width;
+      const height =
+        preset && typeof preset.height === 'number' && preset.height > 0
+          ? Math.min(base.height, preset.height)
+          : base.height;
+      return { width, height };
     }
   });
 
@@ -258,17 +269,18 @@
     });
   });
 
-  async function bumpLayoutAfterTick(): Promise<void> {
+  async function bumpLayoutAfterTick(isCancelled: () => boolean): Promise<void> {
     await tick();
-    layoutTick += 1;
+    if (!isCancelled()) layoutTick += 1;
   }
 
   $effect(() => {
     void workbenchNavigationStore.secondaryExpanded;
     void workbenchNavigationStore.rightPanelOpen;
     if (!pageHost) return;
+    let cancelled = false;
     const observer = new ResizeObserver(() => {
-      layoutTick += 1;
+      if (!cancelled) layoutTick += 1;
     });
     observer.observe(pageHost);
     if (chromeHost) observer.observe(chromeHost);
@@ -279,8 +291,11 @@
         observer.observe(el);
       }
     }
-    void bumpLayoutAfterTick();
-    return () => observer.disconnect();
+    void bumpLayoutAfterTick(() => cancelled);
+    return () => {
+      cancelled = true;
+      observer.disconnect();
+    };
   });
 
   $effect(() => {

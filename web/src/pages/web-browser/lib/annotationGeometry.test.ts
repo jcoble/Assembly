@@ -133,3 +133,13 @@ test('horizontal resize or expand mid-annotation preserves exact pin and box ali
   assertClose(repicked.x, domPin.x, 'repicked x after expand');
   assertClose(repicked.y, domPin.y, 'repicked y after expand');
 });
+
+test('resolveViewportSize falls back to captureSize / dpr when host aspect ratio disagrees by >5%', () => {
+  // Matching aspect ratio (within 5%): keeps exact host CSS dimensions even if capture is rounded.
+  const matched = resolveViewportSize({ width: 1000, height: 800 }, { width: 2000, height: 1600 }, 2);
+  assert.deepEqual(matched, { width: 1000, height: 800 });
+
+  // Aspect mismatch >5% (e.g. mobile preset clamp or stale pre-resize measurement): falls back to capture / dpr.
+  const mismatched = resolveViewportSize({ width: 1200, height: 900 }, { width: 780, height: 1688 }, 2);
+  assert.deepEqual(mismatched, { width: 390, height: 844 });
+});

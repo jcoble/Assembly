@@ -64,16 +64,10 @@ internal static class AgentsTranscriptRows
         if (queryTruncated) rawRows.RemoveAt(rawRows.Count - 1);
 
         var candidatesNewestFirst = new List<ChildTranscriptEntry>(rawRows.Count + 1);
-        var committedMessageItems = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var row in rawRows)
-        {
-            if (row.Kind == "message" && row.ItemId is not null)
-                committedMessageItems.Add(row.ItemId);
-        }
 
         if (beforeSeq is null)
         {
-            foreach (var streaming in ReadOpenStreamingDeltas(scope, table, remoteMachine, sessionId, committedMessageItems, ct))
+            foreach (var streaming in ReadOpenStreamingDeltas(scope, table, remoteMachine, sessionId, ct))
                 candidatesNewestFirst.Add(streaming);
         }
 
@@ -222,31 +216,35 @@ internal static class AgentsTranscriptRows
         string table,
         string? remoteMachine,
         string sessionId,
-        HashSet<string> committedMessageItems,
         CancellationToken ct)
     {
-        var whereMachine = remoteMachine is null ? "" : "machine=$machine AND ";
+        var whereMachine = remoteMachine is null ? "" : "d.machine=$machine AND ";
+        var mWhereMachine = remoteMachine is null ? "" : "m.machine=d.machine AND ";
         var args = remoteMachine is null
             ? new SqlArg[] { new("$session", sessionId), new("$limit", MaxOpenDeltaRows) }
             : [new("$machine", remoteMachine), new("$session", sessionId), new("$limit", MaxOpenDeltaRows)];
 
         var deltas = scope.Query($"""
-            SELECT seq, item_id, payload, created_at FROM {table}
-            WHERE {whereMachine}session_id=$session AND kind='delta'
-            ORDER BY seq ASC
+            SELECT d.seq, d.item_id, d.payload, d.created_at FROM {table} d
+            WHERE {whereMachine}d.session_id=$session AND d.kind='delta'
+              AND (d.item_id IS NULL OR NOT EXISTS (
+                    SELECT 1 FROM {table} m
+                    WHERE {mWhereMachine}m.session_id = d.session_id
+                      AND m.item_id = d.item_id
+                      AND m.kind = 'message'))
+            ORDER BY d.seq DESC
             LIMIT $limit
             """,
             r => (Seq: r.Long(0), ItemId: r.IsNull(1) ? "" : r.Text(1), Payload: r.Text(2), CreatedAt: r.Long(3)),
             args);
 
         if (deltas.Count == 0) return [];
+        deltas.Reverse();
 
         var byItem = new Dictionary<string, (long MaxSeq, long CreatedAt, StringBuilder Text)>(StringComparer.Ordinal);
         foreach (var delta in deltas)
         {
             ct.ThrowIfCancellationRequested();
-            if (delta.ItemId.Length > 0 && committedMessageItems.Contains(delta.ItemId))
-                continue;
             var chunk = ExtractDeltaText(delta.Payload);
             if (string.IsNullOrEmpty(chunk)) continue;
             if (!byItem.TryGetValue(delta.ItemId, out var acc))
