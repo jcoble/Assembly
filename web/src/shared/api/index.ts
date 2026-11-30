@@ -54,3 +54,4 @@ export * from './endpoints/agentMailSocket';
 export * from './endpoints/sourceIntelligenceSocket';
 export * from './endpoints/notionSocket';
 export * from './endpoints/githubSocket';
+export * from './endpoints/phoneSocket';

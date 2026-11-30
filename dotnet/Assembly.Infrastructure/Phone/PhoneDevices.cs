@@ -84,6 +84,21 @@ public sealed class PhoneDevices(IAppDatabase database, TopicSet topics, TimePro
         "SELECT fcm_token FROM phone_devices WHERE revoked_at IS NULL AND fcm_token IS NOT NULL ORDER BY id",
         row => row.Text(0), CancellationToken.None);
 
+    public bool ClearPushToken(string token) => !string.IsNullOrEmpty(token) && database.Writer.Write("phone clear push token", scope =>
+        scope.Execute("UPDATE phone_devices SET fcm_token=NULL WHERE fcm_token=$token", new SqlArg("$token", token)) != 0);
+
+    public bool IsActive(string deviceId) => !string.IsNullOrEmpty(deviceId) && database.QueryFirst(
+        "SELECT id FROM phone_devices WHERE id=$id AND revoked_at IS NULL",
+        row => row.Text(0), CancellationToken.None, new SqlArg("$id", deviceId)) is not null;
+
+    public static void EnsureCurrentPeer(IWriteScope scope, Application.Common.Calls.PhonePeer peer)
+    {
+        if (string.IsNullOrWhiteSpace(peer.DeviceId) || scope.QueryFirst(
+            "SELECT id FROM phone_devices WHERE id=$id AND revoked_at IS NULL",
+            row => row.Text(0), new SqlArg("$id", peer.DeviceId)) is null)
+            throw new UnauthorizedAccessException();
+    }
+
     private long Now() => time.GetUtcNow().ToUnixTimeMilliseconds();
     private static string Hash(string token) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(token)));
     private static PhoneMachine MachineOf(IRow row) => new(row.Text(0), row.Text(1));
