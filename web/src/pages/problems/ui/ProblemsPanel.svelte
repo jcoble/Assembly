@@ -4,6 +4,7 @@
    * clicking any row opens its file at that line via `workbenchNavigationStore.openFile`.
    * Ported 1:1 from `mac-command-bar/tauri-svelte-preview/src/lib/shell/components/problems/ProblemsPanel.svelte`.
    */
+  import { onDestroy } from 'svelte';
   import type { Snippet } from 'svelte';
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
@@ -19,7 +20,7 @@
   import { Badge } from '@/shared/ui/badge';
   import * as Collapsible from '@/shared/ui/collapsible';
   import { Input } from '@/shared/ui/input';
-  import { refreshProblems } from '../model/problemsService';
+  import { activateProblems, refreshProblems, resetProblemsActivation } from '../model/problemsService';
   import {
     countProblems,
     describeProblemCounts,
@@ -102,15 +103,25 @@
     });
   }
 
-  function handleRefresh(): void {
+  function inspectedWorkspace(): { root: string | null; machine: string | null } {
     const inspected = sessionInspectedTargetStore.target;
-    const inspectedRoot = inspected
-      ? inspected.kind === 'folder-view'
-        ? inspected.folder
-        : inspected.checkoutRoot
-      : null;
-    const root = inspectedRoot ?? problemsState.root;
-    void refreshProblems(root);
+    if (!inspected) return { root: null, machine: null };
+    const root = inspected.kind === 'folder-view' ? inspected.folder : inspected.checkoutRoot;
+    return { root, machine: inspected.machine ?? null };
+  }
+
+  $effect(() => {
+    const { root, machine } = inspectedWorkspace();
+    activateProblems(root, machine);
+  });
+
+  onDestroy(() => {
+    resetProblemsActivation();
+  });
+
+  function handleRefresh(): void {
+    const { root, machine } = inspectedWorkspace();
+    void refreshProblems(root ?? problemsState.root, machine);
   }
 </script>
 

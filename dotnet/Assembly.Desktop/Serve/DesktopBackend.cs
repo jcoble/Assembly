@@ -463,6 +463,7 @@ public sealed partial class DesktopBackend : IAsyncDisposable
                 () => ReadPreferenceString(preferences, "defaultAgent"),
                 sessionId => sessionStore.Get(sessionId)?.ProjectId, sessionId => sessionStore.Get(sessionId)?.Agent, cutover, db);
             var workflowRecovery = new WorkflowCommandRecovery(db, Path.Combine(home, "workflow-proof"));
+            settingsFeatures.BindSourceIntelligence(topics, sessionStore, machineForward, connections);
             phone = await PhoneHost.StartAsync(PhoneConfig.Load(), db, engine, door, answers, hub, store, sessionStore, summaries,
                 attachments, localMachine, terminals, git, checkoutWrites, prReader, topics, TimeProvider.System, log, branches, workflowRecovery, connections);
             app = ApiServer.Build(new ApiServices(hub, sessionStore, machines, attachments, token, mcp, db.Writer, topics,
@@ -513,7 +514,7 @@ public sealed partial class DesktopBackend : IAsyncDisposable
             }
             if (notion is not null) await notion.DisposeAsync();
             if (github is not null) await github.DisposeAsync();
-            settingsFeatures?.Dispose();
+            if (settingsFeatures is not null) await settingsFeatures.DisposeAsync();
             if (remoteReleases is not null) await remoteReleases.DisposeAsync();
             releaseHttp?.Dispose();
             if (answers is not null) await answers.DisposeAsync();

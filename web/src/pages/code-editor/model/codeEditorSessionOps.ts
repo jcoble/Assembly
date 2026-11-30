@@ -3,14 +3,16 @@
  * Split out to keep `EditorPanel.svelte` focused and well under the 600-line file cap.
  */
 
-import { BackendGapError } from '@/shared/api';
+import { isSocketAbort } from '@/shared/api';
+import { createAbortScope } from '@/shared/lib';
 import { workbenchSignalsStore, type WorkbenchTarget } from '@/shared/routing';
 import {
+  connectNativeCsharpLanguageServer,
   readSourceLspStatus,
   setWorkspaceLanguageIntelligence,
   warmSourceLspForRoot
 } from '../api/codeEditorLspSocket';
-import { readEditorBinaryImage } from '../api/codeEditorSocket';
+import { base64ToBlobUrl, readEditorBinaryImage } from '../api/codeEditorSocket';
 import { createCodeEditorFileIo, type CodeEditorFileIo } from './codeEditorFileIo';
 import { rasterImageMimeType } from './codeEditorMarkdownPreview';
 import {
@@ -26,6 +28,13 @@ import {
 } from './codeEditorStore.svelte';
 import type { SourceRecord } from './codeEditorTypes';
 
+export interface EditorImagePreview {
+  key: string;
+  url: string;
+  mimeType: string;
+  size: number;
+}
+
 export interface EditorSessionIoOptions {
   isDestroyed(): boolean;
   isBusy(): boolean;
@@ -34,12 +43,16 @@ export interface EditorSessionIoOptions {
   getDefaultTarget(): WorkbenchTarget | null;
   getActiveProjectRoot(): string;
   isFullMode(): boolean;
+  setImagePreview(preview: EditorImagePreview | null): void;
   setBinaryImageNote(note: string | null): void;
   onSyncIntelligence(): void;
+  onRefreshDiagnostics?(): void;
+  onLspStatus?(status: unknown): void;
 }
 
 export interface EditorSessionIo {
   readonly fileIo: CodeEditorFileIo;
+  cancelBinaryRead(): void;
   readFile(
     fileKey: string,
     record: SourceRecord,
@@ -53,14 +66,20 @@ export interface EditorSessionIo {
 
 export function createEditorSessionIo(options: EditorSessionIoOptions): EditorSessionIo {
   const fileIo = createCodeEditorFileIo();
+  const binaryReadScope = createAbortScope();
 
-  async function warmLspQuietly(root: string, language: string): Promise<void> {
+  async function warmLspQuietly(root: string, language: string, fileTarget: WorkbenchTarget): Promise<void> {
+    const machine = fileTarget.machine && fileTarget.machine !== 'local' ? fileTarget.machine : undefined;
     try {
-      await setWorkspaceLanguageIntelligence(root, true, language);
-      await warmSourceLspForRoot(root);
-      await readSourceLspStatus(root, language);
-    } catch (error) {
-      if (error instanceof BackendGapError) return;
+      await setWorkspaceLanguageIntelligence(root, true, language, { machine });
+      if (language.toLowerCase() === 'csharp' || language.toLowerCase() === 'c#') {
+        await connectNativeCsharpLanguageServer(root, { machine });
+      }
+      await warmSourceLspForRoot(root, { machine, language });
+      const status = await readSourceLspStatus(root, language, { machine });
+      if (!options.isDestroyed()) options.onLspStatus?.(status);
+    } catch {
+      // Non-fatal: editing works without a warm server.
     }
   }
 
@@ -76,29 +95,42 @@ export function createEditorSessionIo(options: EditorSessionIoOptions): EditorSe
     const readOnly = options.isReadOnly(fileKey);
     markCodeEditorFileLoading(fileKey);
 
-    if (rasterImageMimeType(record.fileName)) {
+    const expectedMime = rasterImageMimeType(record.fileName);
+    if (expectedMime) {
+      const signal = binaryReadScope.next();
+      options.setBinaryImageNote(null);
       try {
-        await readEditorBinaryImage(record.path);
+        const result = await readEditorBinaryImage({
+          target: fileTarget,
+          relativePath: record.relativePath,
+          signal
+        });
+        if (signal.aborted || options.isDestroyed() || !codeEditorFileFor(fileKey)) return;
+        const mimeType = result.mimeType || expectedMime;
+        const url = base64ToBlobUrl(result.base64, mimeType);
+        options.setImagePreview({ key: fileKey, url, mimeType, size: result.size });
+        setCodeEditorFilePreview(
+          fileKey,
+          { ...record, byteCount: result.size, content: '', lineCount: 0, revision: result.revision, binary: true },
+          null,
+          true,
+          result.owner
+        );
       } catch (error) {
+        if (signal.aborted || isSocketAbort(error)) return;
         if (!options.isDestroyed() && codeEditorFileFor(fileKey)) {
-          options.setBinaryImageNote(
-            error instanceof BackendGapError
-              ? 'Binary image preview is not yet available over the .NET file socket.'
-              : error instanceof Error
-                ? error.message
-                : String(error)
-          );
-          setCodeEditorFilePreview(
+          options.setImagePreview(null);
+          options.setBinaryImageNote(error instanceof Error ? error.message : String(error));
+          setCodeEditorFileError(
             fileKey,
-            { ...record, content: '', lineCount: 0, revision: '' },
-            null,
-            true
+            `Could not read this image: ${error instanceof Error ? error.message : String(error)}`
           );
         }
       }
       return;
     }
 
+    binaryReadScope.dispose();
     options.setBinaryImageNote(null);
     const outcome = await fileIo.readFile({
       key: fileKey,
@@ -138,7 +170,8 @@ export function createEditorSessionIo(options: EditorSessionIoOptions): EditorSe
     options.onSyncIntelligence();
     const root = options.getActiveProjectRoot();
     if (!readOnly && options.isFullMode() && root) {
-      void warmLspQuietly(root, record.language);
+      void warmLspQuietly(root, record.language, fileTarget);
+      options.onRefreshDiagnostics?.();
     }
   }
 
@@ -245,5 +278,12 @@ export function createEditorSessionIo(options: EditorSessionIoOptions): EditorSe
     await saveFile(file.key, latest.result.revision);
   }
 
-  return { fileIo, readFile, saveFile, reloadConflictedFile, overwriteConflictedFile };
+  return {
+    fileIo,
+    cancelBinaryRead: () => binaryReadScope.dispose(),
+    readFile,
+    saveFile,
+    reloadConflictedFile,
+    overwriteConflictedFile
+  };
 }

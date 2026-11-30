@@ -62,6 +62,13 @@ internal sealed partial class FilesFeature(SessionStore sessions, FileOwner owne
             return reads.ReadAsync(root, path, args.Offset, args.Revision, call.Connection, call.Cancellation, args.Session,
                 args.Target is { } target ? () => RequireSameFile(target, root, path, call.Cancellation) : null);
         }, bulk: true);
+        calls.Read(Feature, "readBinary", FilesJson.Default.ReadBinaryArgs, FilesJson.Default.FileBinaryPayload, (args, call) =>
+        {
+            RequireOwner(args.Target, call);
+            var (root, path) = LocalTarget(args.Session, args.Target, args.Path, call.Cancellation, args.ExpectedOwner);
+            return FileRead.ReadBinaryAsync(root, path, call.Cancellation,
+                args.Target is { } target ? () => RequireSameFile(target, root, path, call.Cancellation) : null);
+        }, bulk: true);
         calls.Read(Feature, "release", FilesJson.Default.ReleaseArgs, FilesJson.Default.ReleasedRead, (args, call) =>
         {
             RequireOwner(args.Target, call);
@@ -145,6 +152,9 @@ internal sealed partial class FilesFeature(SessionStore sessions, FileOwner owne
     internal sealed record ReadArgs(string? Session = null, string? Path = null, long Offset = 0,
         string? Revision = null, string? RelayScope = null, ExpectedSource? ExpectedSource = null, FileOwnership? ExpectedOwner = null, PathTarget? Target = null);
 
+    internal sealed record ReadBinaryArgs(string? Session = null, string? Path = null,
+        string? RelayScope = null, ExpectedSource? ExpectedSource = null, FileOwnership? ExpectedOwner = null, PathTarget? Target = null);
+
     internal sealed record ReleaseArgs(string? Session, string? Path,
         [property: JsonRequired] string Revision, string? RelayScope = null, ExpectedSource? ExpectedSource = null, FileOwnership? ExpectedOwner = null, PathTarget? Target = null);
     internal sealed record ReleasedRead(bool Released);
@@ -161,6 +171,8 @@ internal sealed partial class FilesFeature(SessionStore sessions, FileOwner owne
 [JsonSerializable(typeof(SearchArgs))]
 [JsonSerializable(typeof(ReleaseSearch))]
 [JsonSerializable(typeof(FilesFeature.ReadArgs))]
+[JsonSerializable(typeof(FilesFeature.ReadBinaryArgs))]
+[JsonSerializable(typeof(FileBinaryPayload))]
 [JsonSerializable(typeof(FilesFeature.ReleaseArgs))]
 [JsonSerializable(typeof(FilesFeature.ReleasedRead))]
 [JsonSerializable(typeof(BeginSave))]
