@@ -1,7 +1,8 @@
 <!--
   AgentsPage.svelte — Right-panel Agents tab with Session, Workflows, Messages, and Inbox subviews.
   Composes Workflows & Inbox via Strategy C snippet props from app/layout/WorkbenchRightPanel.
-  Helper transcripts open directly in native GPUIKit Chat (web/ never touches Chat rows/*).
+  Sub-agent transcripts stream live via `agents/readChildTranscript` + `agents-childTranscript`
+  (web/ never touches Chat `rows/*`) and can jump directly into native GPUIKit Chat via Open chat.
 -->
 <script lang="ts">
   import { untrack, type Snippet } from 'svelte';
@@ -22,31 +23,22 @@
     countAgentMailUnread,
     createAgentMailUnreadTracker
   } from '@/features/agent-mail';
-  import { engineStreamStore, isSocketAbort, socketConnectionStore } from '@/shared/api';
-  import {
-    backendClockStore,
-    createAbortScope,
-    formatRelativeAge,
-    parseRemoteWorkspacePath
-  } from '@/shared/lib';
+  import { engineStreamStore, socketConnectionStore } from '@/shared/api';
+  import { parseRemoteWorkspacePath } from '@/shared/lib';
   import { workbenchNavigationStore } from '@/shared/routing';
   import { Button } from '@/shared/ui/button';
-  import * as Card from '@/shared/ui/card';
   import { Chip } from '@/shared/ui/chip';
   import { EmptyState } from '@/shared/ui/empty-state';
   import { PanelHeader } from '@/shared/ui/panel-header';
   import { ScrollArea } from '@/shared/ui/scroll-area';
   import { SegmentedControl } from '@/shared/ui/segmented-control';
   import {
-    readChildAgentTranscript,
-    type ChildTranscriptSnapshotDto
-  } from '../api/agentsSocket';
-  import {
     AGENT_STATUS_TONE,
     AGENT_STATUS_WORD,
     agentActivityRowsFromSources
   } from '../model/agentActivityModel';
   import AgentRow from './AgentRow.svelte';
+  import AgentTranscriptView from './AgentTranscriptView.svelte';
 
   interface WorkflowsTabContext {
     visible: boolean;
@@ -82,10 +74,6 @@
   let view = $state<'session' | 'workflows' | 'messages' | 'inbox'>('session');
   let selectedChildId = $state<string | null>(null);
   let inboxStepCountOverride = $state<number | null>(null);
-  let detailError = $state('');
-  let transcript = $state<ChildTranscriptSnapshotDto | null>(null);
-  let transcriptLoading = $state(false);
-  const transcriptScope = createAbortScope();
 
   const localMachine = $derived(socketConnectionStore.localEngineMachine);
   const selectedSession = $derived(sessionSelectionStore.selected);
@@ -112,16 +100,24 @@
     });
   });
 
-  // Track unread Agent Mail for the active session.
+  // Also watch the active remote machine's Engine `sessions` stream so remote sub-agent transcripts refresh live.
+  $effect(() => {
+    const targetMachine = machine;
+    if (!visible || !targetMachine || targetMachine === 'local' || targetMachine === localMachine) return;
+    return untrack(() => {
+      const stopRemoteSessions = engineStreamStore.watchScope({ machine: targetMachine, topic: 'sessions', key: null });
+      return () => {
+        stopRemoteSessions();
+      };
+    });
+  });
+
+  // Track unread Agent Mail for the active session and reset child selection on session switch.
   $effect(() => {
     const id = ownedId;
     const mach = resolvedSessionMachine;
     untrack(() => {
       selectedChildId = null;
-      detailError = '';
-      transcript = null;
-      transcriptLoading = false;
-      transcriptScope.next();
       unreadTracker.select(id && mach ? { machine: mach, id } : null);
     });
   });
@@ -130,7 +126,6 @@
     untrack(() => {
       return () => {
         unreadTracker.dispose();
-        transcriptScope.dispose();
       };
     })
   );
@@ -215,61 +210,8 @@
       : []
   );
 
-  $effect(() => {
-    const isShown = visible && view === 'session';
-    const parentId = ownedId;
-    const row = selectedRow;
-    if (!isShown || !parentId || !row) {
-      untrack(() => {
-        transcriptScope.next();
-        transcript = null;
-        transcriptLoading = false;
-      });
-      return;
-    }
-    const childId = row.childId;
-    const childMachine = row.machine ?? machine;
-    untrack(() => {
-      void loadChildTranscript(parentId, childId, childMachine);
-    });
-  });
-
   function openHelperChat(childId: string, childMachine: string | null, title: string): void {
-    detailError = '';
     workbenchNavigationStore.jumpToSession({ id: childId, machine: childMachine, title });
-  }
-
-  async function loadChildTranscript(
-    parentSessionId: string,
-    childId: string,
-    childMachine: string | null
-  ): Promise<void> {
-    const signal = transcriptScope.next();
-    detailError = '';
-    transcriptLoading = true;
-    try {
-      const snapshot = await readChildAgentTranscript(
-        { parentSessionId, childId, machine: childMachine, limit: 40 },
-        { signal, key: `agents:childTranscript:${parentSessionId}:${childId}` }
-      );
-      if (signal.aborted || ownedId !== parentSessionId || selectedChildId !== childId) return;
-      transcript = snapshot;
-    } catch (cause) {
-      if (signal.aborted || isSocketAbort(cause)) return;
-      detailError = cause instanceof Error ? cause.message : String(cause);
-    } finally {
-      if (!signal.aborted && ownedId === parentSessionId && selectedChildId === childId) {
-        transcriptLoading = false;
-      }
-    }
-  }
-
-  function transcriptRoleLabel(role: string, toolName: string | null | undefined = null): string {
-    if (role === 'tool') return toolName ? `Tool · ${toolName}` : 'Tool';
-    if (role === 'user') return 'Prompt';
-    if (role === 'assistant') return 'Agent';
-    if (role === 'system') return 'System';
-    return role || 'Entry';
   }
 </script>
 
@@ -310,7 +252,7 @@
     })}
   {:else if visible && selectedRow && ownedId}
     <div class="flex min-w-0 items-center gap-2 px-2 pb-2" data-testid="agent-transcript-header">
-      <Button variant="ghost" size="sm" iconPosition="start" onclick={() => { selectedChildId = null; detailError = ''; }}>
+      <Button variant="ghost" size="sm" iconPosition="start" onclick={() => { selectedChildId = null; }}>
         <ArrowLeft data-icon="inline-start" />Back
       </Button>
       <span class="min-w-0 flex-1 truncate">{selectedRow.label}</span>
@@ -326,108 +268,13 @@
         </Button>
       {/if}
     </div>
-    {#if detailError}
-      <p role="alert" class="px-3 pb-2 text-sm text-destructive">{detailError}</p>
-    {/if}
-    <ScrollArea class="min-h-0 flex-1">
-      <div class="flex flex-col gap-2 px-2 pb-3">
-        <Card.Root size="sm" class="gap-2 bg-foreground/8">
-          <Card.Content class="flex flex-col gap-2 text-[13px]">
-            {#if selectedRow.activity}
-              <p class="text-muted-foreground">{selectedRow.activity}</p>
-            {/if}
-            <dl class="flex flex-col">
-              {#if selectedRow.provider}
-                <div class="flex min-h-7 items-center gap-3 border-b py-1">
-                  <dt class="w-20 shrink-0 text-sm text-muted-foreground">Provider</dt>
-                  <dd class="min-w-0 flex-1 text-right">{selectedRow.provider}</dd>
-                </div>
-              {/if}
-              {#if selectedRow.branch}
-                <div class="flex min-h-7 items-center gap-3 border-b py-1">
-                  <dt class="w-20 shrink-0 text-sm text-muted-foreground">Branch</dt>
-                  <dd class="min-w-0 flex-1 truncate text-right font-mono text-xs">{selectedRow.branch}</dd>
-                </div>
-              {/if}
-              {#if selectedRow.updatedAtMs > 0}
-                <div class="flex min-h-7 items-center gap-3 py-1">
-                  <dt class="w-20 shrink-0 text-sm text-muted-foreground">Updated</dt>
-                  <dd class="min-w-0 flex-1 text-right tabular-nums">{formatRelativeAge(selectedRow.updatedAtMs, backendClockStore.nowMs)}</dd>
-                </div>
-              {/if}
-            </dl>
-            {#if selectedChildNeeds.length > 0}
-              <p class="rounded-md bg-(--color-attention-bg) px-2.5 py-1.5 text-xs text-(--color-attention)">
-                {selectedChildNeeds.length} {selectedChildNeeds.length === 1 ? 'item needs' : 'items need'} your attention in this helper session.
-              </p>
-            {/if}
-            <div class="flex flex-wrap gap-2 pt-1">
-              {#if selectedRow.isHelper}
-                <Button size="sm" onclick={() => openHelperChat(selectedRow.childId, selectedRow.machine, selectedRow.label)}>
-                  <MessageSquare />Open transcript in Chat
-                </Button>
-              {/if}
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={transcriptLoading}
-                onclick={() => void loadChildTranscript(ownedId, selectedRow.childId, selectedRow.machine ?? machine)}
-              >
-                {transcriptLoading ? 'Loading preview…' : 'Refresh preview'}
-              </Button>
-            </div>
-          </Card.Content>
-        </Card.Root>
-
-        <Card.Root size="sm" class="gap-2 bg-foreground/8" data-testid="agent-transcript-preview">
-          <Card.Header>
-            <div class="flex min-w-0 items-center gap-2">
-              <h3 class="min-w-0 flex-1 truncate text-[13px] leading-tight font-semibold text-foreground">
-                Transcript preview
-              </h3>
-              {#if transcript && transcript.entries.length > 0}
-                <Chip tone="count">{transcript.entries.length}</Chip>
-              {/if}
-            </div>
-          </Card.Header>
-          <Card.Content class="flex flex-col gap-2 text-[13px]">
-            {#if transcriptLoading && !transcript}
-              <p class="text-sm text-muted-foreground">Reading bounded child transcript…</p>
-            {:else if !transcript || transcript.entries.length === 0}
-              <p class="text-sm text-muted-foreground">No transcript entries recorded for this sub-agent yet.</p>
-            {:else}
-              {#if transcript.truncated}
-                <p class="text-xs text-muted-foreground">
-                  Showing latest {transcript.entries.length} of {transcript.totalEntries} entries.
-                </p>
-              {/if}
-              <ol class="m-0 flex list-none flex-col gap-2 p-0">
-                {#each transcript.entries as entry (entry.seq)}
-                  <li class="flex min-w-0 flex-col gap-1 rounded-md bg-background/60 px-2.5 py-2">
-                    <div class="flex min-w-0 items-center gap-2">
-                      <Chip tone={entry.role === 'tool' ? 'neutral' : entry.role === 'user' ? 'live' : 'good'}>
-                        {transcriptRoleLabel(entry.role, entry.toolName)}
-                      </Chip>
-                      {#if entry.toolState}
-                        <span class="truncate text-xs text-muted-foreground">{entry.toolState}</span>
-                      {/if}
-                      {#if entry.createdAtMs > 0}
-                        <span class="ml-auto shrink-0 text-xs text-muted-foreground tabular-nums">
-                          {formatRelativeAge(entry.createdAtMs, backendClockStore.nowMs)}
-                        </span>
-                      {/if}
-                    </div>
-                    {#if entry.text}
-                      <p class="leading-snug whitespace-pre-wrap [overflow-wrap:anywhere]">{entry.text}</p>
-                    {/if}
-                  </li>
-                {/each}
-              </ol>
-            {/if}
-          </Card.Content>
-        </Card.Root>
-      </div>
-    </ScrollArea>
+    <AgentTranscriptView
+      visible={visible && view === 'session'}
+      parentSessionId={ownedId}
+      row={selectedRow}
+      {machine}
+      attentionCount={selectedChildNeeds.length}
+    />
   {:else if rows.length === 0}
     <EmptyState
       title="No session agents yet"

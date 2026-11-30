@@ -10,6 +10,10 @@
   import { IconButton } from '@/shared/ui/icon-button';
 
   import {
+    thumbnailCropStyle,
+    type RenderedImageBox
+  } from '../lib/annotationGeometry.ts';
+  import {
     annotationCountLabel,
     annotationKind,
     type NumberedAnnotation
@@ -21,6 +25,7 @@
     inkCount?: number;
     backdrop: string | null;
     surface: { width: number; height: number };
+    renderedBox?: RenderedImageBox;
     busy: boolean;
     disabled: boolean;
     listOpen: boolean;
@@ -37,6 +42,7 @@
     inkCount = 0,
     backdrop,
     surface,
+    renderedBox,
     busy,
     disabled,
     listOpen,
@@ -52,18 +58,20 @@
 
   const marked = $derived(annotations.length > 0 || inkCount > 0);
   const canSend = $derived(!disabled && !busy && (description.trim().length > 0 || marked));
+  const imageBox = $derived<RenderedImageBox>(
+    renderedBox && renderedBox.width > 0 && renderedBox.height > 0
+      ? renderedBox
+      : { offsetX: 0, offsetY: 0, width: surface.width, height: surface.height }
+  );
 
   function crop(item: NumberedAnnotation): string {
-    const width = Math.max(1, Math.abs(item.box.width));
-    const height = Math.max(1, Math.abs(item.box.height));
-    const scale = Math.min(THUMB_WIDTH / width, THUMB_HEIGHT / height);
-    const x = Math.min(item.box.x, item.box.x + item.box.width) * scale;
-    const y = Math.min(item.box.y, item.box.y + item.box.height) * scale;
-    const offsetX = (THUMB_WIDTH - width * scale) / 2;
-    const offsetY = (THUMB_HEIGHT - height * scale) / 2;
+    const geom = thumbnailCropStyle(item.box, imageBox, {
+      width: THUMB_WIDTH,
+      height: THUMB_HEIGHT
+    });
     return [
-      `background-size:${surface.width * scale}px ${surface.height * scale}px`,
-      `background-position:${offsetX - x}px ${offsetY - y}px`
+      `background-size:${geom.backgroundWidth}px ${geom.backgroundHeight}px`,
+      `background-position:${geom.backgroundX}px ${geom.backgroundY}px`
     ].join(';');
   }
 

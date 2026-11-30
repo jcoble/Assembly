@@ -114,11 +114,18 @@
 
   $effect(() => {
     if (!host) return;
+    const syncSize = (width: number, height: number): void => {
+      if (width <= 0 || height <= 0) return;
+      if (size.width === width && size.height === height) return;
+      size = { width, height };
+      onResize({ width, height });
+    };
+    const initial = host.getBoundingClientRect();
+    syncSize(initial.width, initial.height);
     const observer = new ResizeObserver((entries) => {
       const box = entries[0]?.contentRect;
       if (!box) return;
-      size = { width: box.width, height: box.height };
-      onResize({ width: box.width, height: box.height });
+      syncSize(box.width, box.height);
     });
     observer.observe(host);
     return () => observer.disconnect();
@@ -183,7 +190,7 @@
     height: 100%;
     width: 100%;
     object-fit: contain;
-    object-position: top left;
+    object-position: top center;
     user-select: none;
   }
 

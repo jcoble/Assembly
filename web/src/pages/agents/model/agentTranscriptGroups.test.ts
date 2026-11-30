@@ -1,0 +1,144 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import type { ChildTranscriptEntryDto } from '../api/agentsSocket.ts';
+import {
+  classifyToolCategory,
+  formatTranscriptDuration,
+  groupAgentTranscriptEntries,
+  mergeTranscriptEntries
+} from './agentTranscriptGroups.ts';
+
+test('groupAgentTranscriptEntries collapses consecutive tools with duration and category summary', () => {
+  const entries: ChildTranscriptEntryDto[] = [
+    { seq: 1, role: 'user', text: 'Check the build and fix lint issues', createdAtMs: 100_000 },
+    {
+      seq: 2,
+      role: 'tool',
+      text: 'pnpm --dir web check',
+      toolName: 'Bash',
+      toolKind: 'execute',
+      toolState: 'completed',
+      command: 'pnpm --dir web check',
+      durationMs: 4_000,
+      createdAtMs: 105_000
+    },
+    {
+      seq: 3,
+      role: 'tool',
+      text: 'web/src/pages/agents/ui/AgentsPage.svelte',
+      toolName: 'Read',
+      toolKind: 'read',
+      toolState: 'completed',
+      createdAtMs: 120_000
+    },
+    {
+      seq: 4,
+      role: 'tool',
+      text: 'Edited AgentsPage.svelte',
+      toolName: 'Edit',
+      toolKind: 'edit',
+      toolState: 'completed',
+      createdAtMs: 250_000
+    },
+    {
+      seq: 5,
+      role: 'tool',
+      text: 'bash scripts/lint.sh',
+      toolName: 'Bash',
+      toolKind: 'execute',
+      toolState: 'completed',
+      command: 'bash scripts/lint.sh',
+      durationMs: 12_000,
+      createdAtMs: 423_000 // span from 105_000 -> 423_000 = 318s = 5m 18s
+    },
+    {
+      seq: 6,
+      role: 'assistant',
+      text: '## Done\n\nAll lint gates pass.',
+      createdAtMs: 425_000
+    },
+    {
+      seq: 7,
+      role: 'error',
+      text: 'Remote host disconnected',
+      createdAtMs: 426_000
+    }
+  ];
+
+  const grouped = groupAgentTranscriptEntries(entries);
+  assert.equal(grouped.length, 4);
+  assert.equal(grouped[0].kind, 'user');
+  assert.equal(grouped[1].kind, 'tool-group');
+  assert.equal(grouped[2].kind, 'assistant');
+  assert.equal(grouped[3].kind, 'error');
+
+  if (grouped[1].kind !== 'tool-group') throw new Error('expected tool-group');
+  assert.equal(grouped[1].items.length, 4);
+  assert.equal(grouped[1].durationLabel, '5m 18s');
+  assert.equal(
+    grouped[1].summaryLabel,
+    'Worked for 5m 18s · Ran 2 commands · Edited 1 file · Read 1 file'
+  );
+  assert.equal(grouped[1].running, false);
+  assert.equal(grouped[1].failedCount, 0);
+  assert.equal(grouped[1].items[0].command, 'pnpm --dir web check');
+});
+
+test('running and failed tool groups surface live working state and fallback tool-name categories', () => {
+  assert.equal(classifyToolCategory(null, 'run_command'), 'command');
+  assert.equal(classifyToolCategory(null, 'Grep'), 'search');
+  assert.equal(classifyToolCategory(null, 'Write'), 'edit');
+  assert.equal(formatTranscriptDuration(500), null);
+  assert.equal(formatTranscriptDuration(65_000), '1m 5s');
+  assert.equal(formatTranscriptDuration(3_720_000), '1h 2m');
+
+  const grouped = groupAgentTranscriptEntries([
+    {
+      seq: 10,
+      role: 'tool',
+      text: 'rg "foo" web/src',
+      toolName: 'Grep',
+      toolState: 'failed',
+      createdAtMs: 1_000
+    },
+    {
+      seq: 11,
+      role: 'tool',
+      text: 'dotnet test',
+      toolName: 'Bash',
+      toolState: 'started',
+      createdAtMs: 5_000
+    }
+  ]);
+
+  assert.equal(grouped.length, 1);
+  const group = grouped[0];
+  assert.equal(group.kind, 'tool-group');
+  if (group.kind !== 'tool-group') return;
+  assert.equal(group.running, true);
+  assert.equal(group.failedCount, 1);
+  assert.equal(group.summaryLabel, 'Working for 4s · Ran 1 command · 1 search');
+});
+
+test('mergeTranscriptEntries prepends older pages deduplicated in ascending seq order', () => {
+  const merged = mergeTranscriptEntries(
+    [
+      { seq: 1, role: 'user', text: 'first', createdAtMs: 10 },
+      { seq: 2, role: 'assistant', text: 'stale-2', createdAtMs: 20 }
+    ],
+    [
+      { seq: 2, role: 'assistant', text: 'fresh-2', createdAtMs: 21 },
+      { seq: 3, role: 'assistant', text: 'third', createdAtMs: 30 }
+    ]
+  );
+
+  assert.deepEqual(
+    merged.map((e) => ({ seq: e.seq, text: e.text })),
+    [
+      { seq: 1, text: 'first' },
+      { seq: 2, text: 'fresh-2' },
+      { seq: 3, text: 'third' }
+    ]
+  );
+});

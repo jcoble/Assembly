@@ -3,12 +3,13 @@
    * BrowserPanel.svelte — embedded browser tab pane with toolbar, URL bar,
    * native bounds coordination, and interactive annotation & mini-composer layer.
    */
-  import { untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import ArrowUp from '@lucide/svelte/icons/arrow-up';
   import Globe from '@lucide/svelte/icons/globe';
   import X from '@lucide/svelte/icons/x';
 
   import { hasNativeHostIpc } from '@/shared/native-host';
+  import { workbenchNavigationStore } from '@/shared/routing';
   import { Button } from '@/shared/ui/button';
   import { EmptyState } from '@/shared/ui/empty-state';
   import { IconButton } from '@/shared/ui/icon-button';
@@ -84,7 +85,11 @@
   const markup = createWebBrowserMarkupState({
     getActiveTab: () => activeTab,
     getOwnedId: () => ownedId,
-    getRoot: () => root
+    getRoot: () => root,
+    getViewportSize: () => {
+      const rect = hostRect();
+      return rect ? { width: rect.width, height: rect.height } : null;
+    }
   });
 
   const addressValue = $derived(addressEdited ? address : browser.inputUrl || browser.url);
@@ -253,7 +258,14 @@
     });
   });
 
+  async function bumpLayoutAfterTick(): Promise<void> {
+    await tick();
+    layoutTick += 1;
+  }
+
   $effect(() => {
+    void workbenchNavigationStore.secondaryExpanded;
+    void workbenchNavigationStore.rightPanelOpen;
     if (!pageHost) return;
     const observer = new ResizeObserver(() => {
       layoutTick += 1;
@@ -267,6 +279,7 @@
         observer.observe(el);
       }
     }
+    void bumpLayoutAfterTick();
     return () => observer.disconnect();
   });
 
@@ -404,6 +417,7 @@
         highlight={markup.hovered}
         editingId={markup.editingId}
         layerSize={markup.layerSize}
+        renderedBox={markup.renderedBox}
         description={markup.description}
         busy={markup.busy}
         listOpen={markup.listOpen}
