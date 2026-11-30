@@ -122,6 +122,14 @@ internal sealed partial class ResourceDiskService
         if (!IsContainedOrExactWorktree(canonical, args.Kind!, authorizedRoots))
             throw new CallFailed("Cleanup path is outside authorized workspace roots.", "path_outside_workspace");
 
+        if (!string.Equals(args.Kind, "worktree", StringComparison.Ordinal) &&
+            !IsAllowedCleanupFolder(canonical, args.Kind!))
+        {
+            throw new CallFailed(
+                $"Folder '{Path.GetFileName(canonical)}' is not an allowed '{args.Kind}' cleanup target.",
+                "protected_entry");
+        }
+
         var expectedId = StableEntryId(args.RepositoryId, args.WorkspaceId, canonical);
         if (!string.Equals(expectedId, args.ExpectedId, StringComparison.Ordinal))
             throw new CallFailed("Cleanup target identity does not match expectedId.", "id_mismatch");
@@ -139,16 +147,20 @@ internal sealed partial class ResourceDiskService
         {
             var repoRoot = await ResolveWorktreeRepoRootAsync(canonical, args.RepositoryRoot, ct)
                 ?? throw new CallFailed("Could not verify owning Git repository for worktree removal.", "worktree_repo_unknown");
-            if (string.Equals(NormalizeDirPath(repoRoot), canonical, StringComparison.Ordinal))
+            var canonicalRepoRoot = ResolveRealPath(repoRoot, rejectNonSystemSymlinks: false, "");
+            if (string.Equals(canonicalRepoRoot, canonical, StringComparison.Ordinal))
                 throw new CallFailed("Refusing to remove the primary repository checkout.", "protected_entry");
 
-            var removed = await _system.RunGitAsync(repoRoot, ["worktree", "remove", canonical], ct);
+            if (!await IsLinkedWorktreeAsync(canonicalRepoRoot, canonical, ct))
+                throw new CallFailed("Directory is not a linked Git worktree of this repository.", "protected_entry");
+
+            var removed = await _system.RunGitAsync(canonicalRepoRoot, ["worktree", "remove", canonical], ct);
             if (removed is null)
                 throw new CallFailed("Git refused to remove the worktree (it may be dirty, locked, or unmerged).", "worktree_remove_failed");
         }
         else
         {
-            EnsureNotSymlinkDirectory(canonical);
+            EnsureNoSymlinkPath(canonical, "Symlink directories are never removed.");
             Directory.Delete(canonical, recursive: true);
         }
 
@@ -267,10 +279,8 @@ internal sealed partial class ResourceDiskService
             throw new CallBadArguments("Disk scan root must be an absolute path.");
         if (!Directory.Exists(rawPath))
             throw new CallFailed($"Disk scan root does not exist: {rawPath}", "not_found");
-        if (IsSymlink(rawPath))
-            throw new CallFailed("Symlink scan roots are refused.", "symlink_refused");
 
-        var canonical = NormalizeDirPath(rawPath);
+        var canonical = EnsureNoSymlinkPath(rawPath, "Symlink scan roots are refused.");
         if (IsForbiddenRoot(canonical))
             throw new CallFailed($"Refusing to scan protected root path: {canonical}", "protected_root");
         return canonical;
@@ -285,8 +295,7 @@ internal sealed partial class ResourceDiskService
         if (!Directory.Exists(rawPath))
             throw new CallFailed($"Directory does not exist: {rawPath}", "not_found");
 
-        EnsureNotSymlinkDirectory(rawPath);
-        var canonical = NormalizeDirPath(rawPath);
+        var canonical = EnsureNoSymlinkPath(rawPath, "Symlink directories are never removed.");
         if (IsForbiddenRoot(canonical))
             throw new CallFailed($"Refusing to delete protected directory: {canonical}", "protected_root");
         if (IsPathWithin(canonical, _appHome))
@@ -294,12 +303,153 @@ internal sealed partial class ResourceDiskService
         return canonical;
     }
 
-    private static void EnsureNotSymlinkDirectory(string path)
+    private static string EnsureNoSymlinkPath(string path, string refusalMessage)
     {
-        if (IsSymlink(path))
-            throw new CallFailed("Symlink directories are never removed.", "symlink_refused");
-        if (Directory.ResolveLinkTarget(path, returnFinalTarget: true) is not null)
-            throw new CallFailed("Symlink directories are never removed.", "symlink_refused");
+        var canonical = ResolveRealPath(path, rejectNonSystemSymlinks: true, refusalMessage);
+        if (string.IsNullOrEmpty(canonical) || IsSymlink(canonical) ||
+            Directory.ResolveLinkTarget(canonical, returnFinalTarget: true) is not null)
+        {
+            throw new CallFailed(refusalMessage, "symlink_refused");
+        }
+        return canonical;
+    }
+
+    private static string ResolveRealPath(string rawPath, bool rejectNonSystemSymlinks, string refusalMessage)
+    {
+        var normalized = NormalizeDirPath(rawPath);
+        if (string.IsNullOrEmpty(normalized) || !normalized.StartsWith('/'))
+            return normalized;
+
+        var candidate = normalized;
+        for (var pass = 0; pass < 8; pass++)
+        {
+            var segments = candidate.Split('/', StringSplitOptions.RemoveEmptyEntries);
+            var current = "/";
+            var resolvedAny = false;
+
+            for (var i = 0; i < segments.Length; i++)
+            {
+                var next = current == "/" ? "/" + segments[i] : current + "/" + segments[i];
+                var (isLink, target) = InspectSegmentSymlink(next, rejectNonSystemSymlinks);
+                if (!isLink)
+                {
+                    current = next;
+                    continue;
+                }
+
+                var resolvedTarget = NormalizeDirPath(target ?? "");
+                if (rejectNonSystemSymlinks &&
+                    !(OperatingSystem.IsMacOS() && current == "/" && IsMacSystemRootAlias(next, resolvedTarget)))
+                {
+                    throw new CallFailed(refusalMessage, "symlink_refused");
+                }
+
+                if (string.IsNullOrEmpty(resolvedTarget))
+                    return "";
+
+                var remainder = i + 1 < segments.Length
+                    ? string.Join('/', segments[(i + 1)..])
+                    : "";
+                candidate = remainder.Length == 0
+                    ? resolvedTarget
+                    : resolvedTarget == "/"
+                        ? "/" + remainder
+                        : resolvedTarget + "/" + remainder;
+                resolvedAny = true;
+                break;
+            }
+
+            if (!resolvedAny)
+                return current;
+        }
+
+        if (rejectNonSystemSymlinks)
+            throw new CallFailed(refusalMessage, "symlink_refused");
+        return candidate;
+    }
+
+    private static (bool IsLink, string? Target) InspectSegmentSymlink(string path, bool failClosedOnError)
+    {
+        try
+        {
+            var info = new DirectoryInfo(path);
+            if (info.LinkTarget is not null)
+            {
+                var finalTarget = Directory.ResolveLinkTarget(path, returnFinalTarget: true)?.FullName
+                    ?? File.ResolveLinkTarget(path, returnFinalTarget: true)?.FullName;
+                if (string.IsNullOrWhiteSpace(finalTarget))
+                {
+                    var parent = Path.GetDirectoryName(path) ?? "/";
+                    finalTarget = Path.IsPathFullyQualified(info.LinkTarget)
+                        ? info.LinkTarget
+                        : Path.GetFullPath(Path.Combine(parent, info.LinkTarget));
+                }
+                return (true, finalTarget);
+            }
+            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+            {
+                var finalTarget = Directory.ResolveLinkTarget(path, returnFinalTarget: true)?.FullName
+                    ?? File.ResolveLinkTarget(path, returnFinalTarget: true)?.FullName;
+                return (true, finalTarget);
+            }
+            return (false, null);
+        }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return (false, null);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return failClosedOnError ? (true, null) : (false, null);
+        }
+    }
+
+    private static bool IsMacSystemRootAlias(string aliasPath, string resolvedTarget) =>
+        (aliasPath == "/var" && resolvedTarget == "/private/var") ||
+        (aliasPath == "/tmp" && resolvedTarget == "/private/tmp") ||
+        (aliasPath == "/etc" && resolvedTarget == "/private/etc");
+
+    private static bool IsAllowedCleanupFolder(string canonicalPath, string kind)
+    {
+        var leaf = Path.GetFileName(canonicalPath);
+        if (string.IsNullOrWhiteSpace(leaf)) return false;
+        var parent = Path.GetDirectoryName(canonicalPath);
+        return kind switch
+        {
+            "build-output" =>
+                (string.Equals(leaf, "target", StringComparison.Ordinal) &&
+                 !string.IsNullOrWhiteSpace(parent) &&
+                 File.Exists(Path.Combine(parent, "Cargo.toml"))) ||
+                SafeBuildOutputFolders.Contains(leaf),
+            "dependency-cache" => SafeDependencyCacheFolders.Contains(leaf),
+            "agent-data" => SafeAgentDataFolders.Contains(leaf),
+            _ => false
+        };
+    }
+
+    private async Task<bool> IsLinkedWorktreeAsync(string canonicalRepoRoot, string canonicalWorktree, CancellationToken ct)
+    {
+        var porcelain = await _system.RunGitAsync(canonicalRepoRoot, ["worktree", "list", "--porcelain"], ct);
+        if (string.IsNullOrWhiteSpace(porcelain)) return false;
+
+        var index = 0;
+        foreach (var line in porcelain.Split('\n'))
+        {
+            if (!line.StartsWith("worktree ", StringComparison.Ordinal)) continue;
+            var wt = ResolveRealPath(line["worktree ".Length..].Trim(), rejectNonSystemSymlinks: false, "");
+            if (index == 0)
+            {
+                // First entry in porcelain output is always the primary repository checkout.
+                if (string.Equals(wt, canonicalWorktree, StringComparison.Ordinal))
+                    return false;
+            }
+            else if (string.Equals(wt, canonicalWorktree, StringComparison.Ordinal))
+            {
+                return true;
+            }
+            index++;
+        }
+        return false;
     }
 
     private bool IsForbiddenRoot(string normalizedPath) =>

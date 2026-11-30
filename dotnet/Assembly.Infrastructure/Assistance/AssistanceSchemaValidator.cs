@@ -97,8 +97,11 @@ internal static partial class AssistanceSchemaValidator
             throw new CallBadArguments("Assistance context generation must be non-negative.");
         if (string.IsNullOrWhiteSpace(ctx.Surface) || !SurfaceAllowedFields.ContainsKey(ctx.Surface))
             throw new CallBadArguments($"Unknown assistance surface: {ctx.Surface}");
+        if (!string.Equals(ctx.Surface, recipe.Surface, StringComparison.Ordinal))
+            throw new CallBadArguments($"Assistance surface '{ctx.Surface}' does not match recipe '{recipe.Id}' surface '{recipe.Surface}'.");
         if (ctx.Target is null || string.IsNullOrWhiteSpace(ctx.Target.Surface) ||
             !SurfaceAllowedFields.ContainsKey(ctx.Target.Surface) ||
+            !string.Equals(ctx.Target.Surface, ctx.Surface, StringComparison.Ordinal) ||
             string.IsNullOrWhiteSpace(ctx.Target.Id) || ctx.Target.Id.Length > 256)
             throw new CallBadArguments("Assistance target is invalid.");
         if (ctx.Target.Kind is { Length: > 0 } kind && (kind.Length > 128 || ContainsShellFragment(kind)))

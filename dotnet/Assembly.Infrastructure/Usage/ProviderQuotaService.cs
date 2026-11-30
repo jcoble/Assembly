@@ -35,6 +35,9 @@ internal sealed partial class ProviderQuotaService : IDisposable
     private readonly string _userHome;
     private readonly Func<string, string?> _env;
     private readonly SemaphoreSlim _oauthGate = new(1, 1);
+    private readonly CancellationTokenSource _disposeCts = new();
+    private int _disposed;
+    private int _activeRefs = 1;
     private ProviderUsageSnapshotDto? _cachedOAuth;
     private DateTimeOffset _cachedOAuthUntil;
     private DateTimeOffset _retryAfterUntil;
@@ -317,5 +320,32 @@ internal sealed partial class ProviderQuotaService : IDisposable
         return fallbackMicros;
     }
 
-    public void Dispose() => _oauthGate.Dispose();
+    private bool TryEnterOAuthScope()
+    {
+        while (true)
+        {
+            if (Volatile.Read(ref _disposed) != 0) return false;
+            var current = Volatile.Read(ref _activeRefs);
+            if (current <= 0) return false;
+            if (Interlocked.CompareExchange(ref _activeRefs, current + 1, current) == current)
+                return true;
+        }
+    }
+
+    private void ExitOAuthScope()
+    {
+        if (Interlocked.Decrement(ref _activeRefs) == 0)
+        {
+            _oauthGate.Dispose();
+            _disposeCts.Dispose();
+        }
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        try { _disposeCts.Cancel(); }
+        catch (ObjectDisposedException) { }
+        ExitOAuthScope();
+    }
 }

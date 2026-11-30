@@ -110,6 +110,43 @@ public sealed class AssistanceFeatureTests
         };
         await Assert.ThrowsAsync<CallBadArguments>(() =>
             readOnlyFeature.RequestStructuredOutputAsync(missingSurfaceReq, new(default, "c1", Peer: new OwnerPeer())));
+
+        // 7. Mismatched context.Surface != recipe.Surface and target.Surface != context.Surface rejected before calling utility model.
+        var modelCalled = false;
+        var guardFeature = new AssistanceFeature(
+            db,
+            new StubUtilityModel((_, _) =>
+            {
+                modelCalled = true;
+                return Task.FromResult(new UtilityResult(UtilityStatus.Succeeded, """{"confidence":0.9,"patches":[]}""", null));
+            }),
+            time,
+            default);
+        var wrongRecipeSurfaceReq = readOnlyReq with
+        {
+            RequestId = "req-wrong-recipe-surface",
+            RecipeId = "pr-draft",
+            Context = readOnlyReq.Context with
+            {
+                Surface = "editor",
+                Target = new AssistanceTargetRefDto("editor", "file-1", "editor", "hash-1")
+            }
+        };
+        await Assert.ThrowsAsync<CallBadArguments>(() =>
+            guardFeature.RequestStructuredOutputAsync(wrongRecipeSurfaceReq, new(default, "c1", Peer: new OwnerPeer())));
+
+        var wrongTargetSurfaceReq = readOnlyReq with
+        {
+            RequestId = "req-wrong-target-surface",
+            Context = readOnlyReq.Context with
+            {
+                Surface = "diff",
+                Target = new AssistanceTargetRefDto("editor", "file-1", "editor", "hash-1")
+            }
+        };
+        await Assert.ThrowsAsync<CallBadArguments>(() =>
+            guardFeature.RequestStructuredOutputAsync(wrongTargetSurfaceReq, new(default, "c1", Peer: new OwnerPeer())));
+        Assert.False(modelCalled);
     }
 
     [Fact]

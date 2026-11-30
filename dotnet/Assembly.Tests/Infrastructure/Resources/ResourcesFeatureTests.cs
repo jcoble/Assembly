@@ -82,9 +82,13 @@ public sealed class ResourcesFeatureTests
         var fakeTargetNoCargo = Directory.CreateDirectory(Path.Combine(workspace, "target")).FullName;
         var gitDir = Directory.CreateDirectory(Path.Combine(workspace, ".git")).FullName;
         var outsideNodeModules = Directory.CreateDirectory(Path.Combine(outside, "node_modules")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(outsideNodeModules, "keep.js"), "keep");
         var symlinkNodeModules = Path.Combine(workspace, "sub", "node_modules");
         Directory.CreateDirectory(Path.Combine(workspace, "sub"));
         Directory.CreateSymbolicLink(symlinkNodeModules, outsideNodeModules);
+        var escapeDir = Path.Combine(workspace, "escape_dir");
+        Directory.CreateSymbolicLink(escapeDir, outside);
+        var escapedNodeModules = Path.Combine(escapeDir, "node_modules");
 
         try
         {
@@ -111,15 +115,55 @@ public sealed class ResourcesFeatureTests
                 feature.ReclaimDiskEntryAsync(new(outsideNodeModules, "node-modules", 100), owner));
             Assert.Equal("path_outside_workspace", outErr.Reason);
 
-            // Symlink rejected.
+            // Leaf symlink rejected.
             var linkErr = await Assert.ThrowsAsync<CallFailed>(() =>
                 feature.ReclaimDiskEntryAsync(new(symlinkNodeModules, "node-modules", 100), owner));
             Assert.Equal("symlink_refused", linkErr.Reason);
+
+            // Ancestor symlink escape (workspace/escape_dir -> outside) rejected for both reclaim and disk scan.
+            var ancestorErr = await Assert.ThrowsAsync<CallFailed>(() =>
+                feature.ReclaimDiskEntryAsync(new(escapedNodeModules, "node-modules", 100), owner));
+            Assert.Equal("symlink_refused", ancestorErr.Reason);
+            Assert.True(File.Exists(Path.Combine(outsideNodeModules, "keep.js")));
+
+            var scanAncestorErr = await Assert.ThrowsAsync<CallFailed>(() =>
+                feature.ReadDiskScanAsync(
+                    new([new("r", "w", escapedNodeModules, "dependency-cache", "safe-candidate")], 2, 100),
+                    owner));
+            Assert.Equal("symlink_refused", scanAncestorErr.Reason);
 
             // `target` without sibling Cargo.toml rejected.
             var noCargoErr = await Assert.ThrowsAsync<CallFailed>(() =>
                 feature.ReclaimDiskEntryAsync(new(fakeTargetNoCargo, "cargo-target", 100), owner));
             Assert.Equal("category_mismatch", noCargoErr.Reason);
+
+            // CleanupWorkspaceDisk refuses arbitrary source folder (workspace/src) even with safe-candidate/build-output.
+            var srcDir = Directory.CreateDirectory(Path.Combine(workspace, "src")).FullName;
+            await File.WriteAllTextAsync(Path.Combine(srcDir, "index.ts"), "export const ok = true;");
+            var srcScan = await feature.ReadDiskScanAsync(
+                new([new("repo1", "ws1", srcDir, "build-output", "safe-candidate")], 3, 100),
+                owner);
+            var srcEntry = Assert.Single(srcScan.Entries);
+            var srcErr = await Assert.ThrowsAsync<CallFailed>(() =>
+                feature.CleanupWorkspaceDiskAsync(
+                    new("repo1", "ws1", workspace, srcDir, "build-output", "safe-candidate", srcEntry.Id, srcEntry.Bytes, 3, 100),
+                    owner));
+            Assert.Equal("protected_entry", srcErr.Reason);
+            Assert.True(File.Exists(Path.Combine(srcDir, "index.ts")));
+
+            // CleanupWorkspaceDisk refuses kind: "worktree" when target is not a linked Git worktree.
+            var fakeWtDir = Directory.CreateDirectory(Path.Combine(workspace, "fake-wt")).FullName;
+            await File.WriteAllTextAsync(Path.Combine(fakeWtDir, "file.txt"), "data");
+            var wtScan = await feature.ReadDiskScanAsync(
+                new([new("repo1", "ws1", fakeWtDir, "worktree", "safe-candidate")], 3, 100),
+                owner);
+            var wtEntry = Assert.Single(wtScan.Entries);
+            var wtErr = await Assert.ThrowsAsync<CallFailed>(() =>
+                feature.CleanupWorkspaceDiskAsync(
+                    new("repo1", "ws1", workspace, fakeWtDir, "worktree", "safe-candidate", wtEntry.Id, wtEntry.Bytes, 3, 100),
+                    owner));
+            Assert.Equal("protected_entry", wtErr.Reason);
+            Assert.True(File.Exists(Path.Combine(fakeWtDir, "file.txt")));
 
             // Valid contained node_modules succeeds and deletes only that folder.
             var write = await feature.ReclaimDiskEntryAsync(new(safeNodeModules, "node-modules", 512), owner);

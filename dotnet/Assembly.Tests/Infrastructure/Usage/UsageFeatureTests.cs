@@ -254,6 +254,57 @@ public sealed class UsageFeatureTests
         }
     }
 
+    [Fact]
+    public async Task Incremental_codex_append_keeps_distinct_turn_ids_and_event_ids()
+    {
+        var temp = Directory.CreateTempSubdirectory("assembly-usage-append-").FullName;
+        var codexDir = Directory.CreateDirectory(Path.Combine(temp, ".codex", "sessions", "2026", "11")).FullName;
+        var transcriptPath = Path.Combine(codexDir, "rollout-append.jsonl");
+        try
+        {
+            using var dbFile = new TempDatabase();
+            using var db = TestDatabase.Open(dbFile.Path);
+            SeedMinimalEngineTables(db);
+            var now = new DateTimeOffset(2026, 11, 29, 15, 0, 0, TimeSpan.Zero);
+            var time = new FakeTimeProvider(now);
+            using var http = new HttpClient(new FakeQuotaHandler(_ => new HttpResponseMessage(HttpStatusCode.NotFound)));
+            using var feature = new UsageFeature(db, http, () => [], time, userHome: temp, env: _ => null);
+            var owner = new CallContext(default, "c1", Peer: new OwnerPeer());
+
+            const string tokenLine = """{"type":"event_msg","timestamp":"2026-11-29T14:30:00Z","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":2000,"cached_input_tokens":500,"output_tokens":300}}}}""";
+            await File.WriteAllTextAsync(transcriptPath,
+                """{"type":"session_meta","payload":{"id":"codex-sess-1","cwd":"/work/repo"}}""" + "\n" +
+                """{"type":"turn_context","payload":{"model":"gpt-5.4"}}""" + "\n" +
+                tokenLine + "\n");
+
+            var write1 = await feature.RefreshHistoryAsync(new(), owner);
+            var refresh1 = db.Writer.Write("test.usage.append1", write1);
+            Assert.Equal(1, refresh1.Indexed);
+
+            var summary1 = await feature.ReadSummaryAsync(new(null, null, null, null, null, null, null), owner);
+            Assert.Equal(1, summary1.EventCount);
+            Assert.Equal(1, summary1.TurnCount);
+
+            // Append a second identical token_count line; byte-offset IDs must keep both events and turns distinct.
+            await File.AppendAllTextAsync(transcriptPath, tokenLine + "\n");
+
+            var write2 = await feature.RefreshHistoryAsync(new(), owner);
+            var refresh2 = db.Writer.Write("test.usage.append2", write2);
+            Assert.Equal(1, refresh2.Indexed);
+
+            var summary2 = await feature.ReadSummaryAsync(new(null, null, null, null, null, null, null), owner);
+            Assert.Equal(2, summary2.EventCount);
+            Assert.Equal(2, summary2.TurnCount);
+            Assert.Equal(3_000, summary2.InputTokens);
+            Assert.Equal(1_000, summary2.CacheReadTokens);
+            Assert.Equal(600, summary2.OutputTokens);
+        }
+        finally
+        {
+            Directory.Delete(temp, recursive: true);
+        }
+    }
+
     private static void SeedMinimalEngineTables(IAppDatabase db)
     {
         db.Writer.Write("test.engine.tables", scope =>

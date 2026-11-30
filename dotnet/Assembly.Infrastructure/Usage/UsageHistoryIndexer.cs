@@ -13,13 +13,16 @@ internal sealed class UsageHistoryIndexer
 {
     private const int MaxWalkDepth = 8;
     private const int HeaderBytes = 64 * 1024;
+    private const int IdentityHeaderBytes = 4 * 1024;
 
     private delegate void SourceParser(
         string provider,
         string sourceKind,
         string sourceKey,
         string filePath,
-        string content,
+        byte[] chunkBytes,
+        int chunkLength,
+        long chunkStartOffset,
         long nowMicros,
         List<UsageIndexedEvent> output);
 
@@ -78,8 +81,19 @@ internal sealed class UsageHistoryIndexer
                 if (read is null) continue;
 
                 var events = new List<UsageIndexedEvent>();
-                if (read.Value.Chunk.Length > 0)
-                    spec.Parse(spec.Provider, spec.SourceKind, sourceKey, file, read.Value.Chunk, nowMicros, events);
+                if (read.Value.ChunkLength > 0)
+                {
+                    spec.Parse(
+                        spec.Provider,
+                        spec.SourceKind,
+                        sourceKey,
+                        file,
+                        read.Value.ChunkBytes,
+                        read.Value.ChunkLength,
+                        read.Value.ChunkStartOffset,
+                        nowMicros,
+                        events);
+                }
 
                 var nextCursor = new UsageSourceCursor(
                     spec.Provider,
@@ -116,7 +130,7 @@ internal sealed class UsageHistoryIndexer
         return total;
     }
 
-    private static async Task<(string FileIdentity, long NextOffset, string Chunk)?> ReadIncrementalAsync(
+    private static async Task<(string FileIdentity, long ChunkStartOffset, long NextOffset, byte[] ChunkBytes, int ChunkLength)?> ReadIncrementalAsync(
         string filePath,
         UsageSourceCursor? previous,
         CancellationToken ct)
@@ -125,19 +139,32 @@ internal sealed class UsageHistoryIndexer
         {
             var info = new FileInfo(filePath);
             if (!info.Exists || (info.Attributes & FileAttributes.ReparsePoint) != 0) return null;
-            var fileLen = info.Length;
-            var identity = $"file-{Fnv1a64($"{filePath}:{info.CreationTimeUtc.Ticks}"):x16}";
+
+            await using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            var fileLen = stream.Length;
+            var headerLen = (int)Math.Min(fileLen, IdentityHeaderBytes);
+            var headerBuf = new byte[headerLen];
+            var headerRead = 0;
+            while (headerRead < headerLen)
+            {
+                var n = await stream.ReadAsync(headerBuf.AsMemory(headerRead, headerLen - headerRead), ct);
+                if (n == 0) break;
+                headerRead += n;
+            }
+            var firstNewline = headerRead > 0 ? Array.IndexOf(headerBuf, (byte)'\n', 0, headerRead) : -1;
+            var identityBytesLen = firstNewline >= 0 ? firstNewline + 1 : headerRead;
+            var identity = $"file-{Fnv1a64WithPrefix(filePath, headerBuf.AsSpan(0, identityBytesLen)):x16}";
+
             var offset = previous is not null && previous.FileIdentity == identity && previous.ByteOffset <= fileLen
                 ? previous.ByteOffset
                 : 0L;
 
             if (offset == fileLen)
-                return (identity, offset, "");
+                return (identity, offset, offset, [], 0);
 
-            await using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
             stream.Seek(offset, SeekOrigin.Begin);
             var remaining = fileLen - offset;
-            if (remaining <= 0) return (identity, offset, "");
+            if (remaining <= 0) return (identity, offset, offset, [], 0);
 
             var maxRead = (int)Math.Min(remaining, 16 * 1024 * 1024);
             var buffer = new byte[maxRead];
@@ -148,14 +175,13 @@ internal sealed class UsageHistoryIndexer
                 if (n == 0) break;
                 totalRead += n;
             }
-            if (totalRead == 0) return (identity, offset, "");
+            if (totalRead == 0) return (identity, offset, offset, [], 0);
 
             var lastNewline = Array.LastIndexOf(buffer, (byte)'\n', totalRead - 1);
-            if (lastNewline < 0) return (identity, offset, "");
+            if (lastNewline < 0) return (identity, offset, offset, [], 0);
 
             var completeLen = lastNewline + 1;
-            var text = Encoding.UTF8.GetString(buffer, 0, completeLen);
-            return (identity, offset + completeLen, text);
+            return (identity, offset, offset + completeLen, buffer, completeLen);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
@@ -168,15 +194,15 @@ internal sealed class UsageHistoryIndexer
         string sourceKind,
         string sourceKey,
         string filePath,
-        string content,
+        byte[] chunkBytes,
+        int chunkLength,
+        long chunkStartOffset,
         long nowMicros,
         List<UsageIndexedEvent> output)
     {
         var byEventId = new Dictionary<string, int>(StringComparer.Ordinal);
-        var lineIndex = 0;
-        foreach (var rawLine in content.Split('\n'))
+        foreach (var (lineByteOffset, rawLine) in EnumerateUtf8Lines(chunkBytes, chunkLength, chunkStartOffset))
         {
-            lineIndex++;
             var line = rawLine.Trim();
             if (line.Length == 0 || line[0] != '{') continue;
             try
@@ -201,7 +227,7 @@ internal sealed class UsageHistoryIndexer
                 var model = ReadString(message, "model") ?? "unknown";
                 var eventId = ReadString(message, "id")
                     ?? ReadString(root, "uuid")
-                    ?? $"line-{Fnv1a64($"{sourceKind}:{sourceKey}:{lineIndex}:{line}"):x16}";
+                    ?? $"line-{Fnv1a64($"{sourceKind}:{sourceKey}:{lineByteOffset}:{line}"):x16}";
                 var occurred = ReadTimestampMicros(root, "timestamp", nowMicros);
 
                 var item = new UsageIndexedEvent(
@@ -226,15 +252,15 @@ internal sealed class UsageHistoryIndexer
         string sourceKind,
         string sourceKey,
         string filePath,
-        string content,
+        byte[] chunkBytes,
+        int chunkLength,
+        long chunkStartOffset,
         long nowMicros,
         List<UsageIndexedEvent> output)
     {
         var (ownedId, cwd, model) = ReadCodexHeaderContext(filePath);
-        var lineIndex = 0;
-        foreach (var rawLine in content.Split('\n'))
+        foreach (var (lineByteOffset, rawLine) in EnumerateUtf8Lines(chunkBytes, chunkLength, chunkStartOffset))
         {
-            lineIndex++;
             var line = rawLine.Trim();
             if (line.Length == 0 || line[0] != '{') continue;
             try
@@ -273,16 +299,35 @@ internal sealed class UsageHistoryIndexer
                 if (uncachedInput == 0 && outputTokens == 0 && cacheRead == 0 && reasoning == 0) continue;
 
                 var projectId = string.IsNullOrWhiteSpace(cwd) ? null : Path.GetFileName(cwd.TrimEnd('/'));
-                var eventId = $"line-{Fnv1a64($"{sourceKind}:{sourceKey}:{lineIndex}:{line}"):x16}";
+                var eventId = $"line-{Fnv1a64($"{sourceKind}:{sourceKey}:{lineByteOffset}:{line}"):x16}";
                 var occurred = ReadTimestampMicros(root, "timestamp", nowMicros);
 
                 output.Add(new UsageIndexedEvent(
                     provider, "local", sourceKind, sourceKey, eventId, occurred,
                     model ?? "unknown", projectId, cwd, ownedId ?? "local-session",
-                    $"token-count-{lineIndex}", null,
+                    $"token-count-{lineByteOffset}", null,
                     uncachedInput, outputTokens, cacheRead, cacheWrite, reasoning));
             }
             catch (JsonException) { }
+        }
+    }
+
+    private static IEnumerable<(long LineByteOffset, string Line)> EnumerateUtf8Lines(
+        byte[] buffer,
+        int length,
+        long chunkStartOffset)
+    {
+        var start = 0;
+        while (start < length)
+        {
+            var nl = Array.IndexOf(buffer, (byte)'\n', start, length - start);
+            var end = nl >= 0 ? nl : length;
+            var lineLen = end - start;
+            if (lineLen > 0 && buffer[end - 1] == (byte)'\r')
+                lineLen--;
+            var line = Encoding.UTF8.GetString(buffer, start, lineLen);
+            yield return (chunkStartOffset + start, line);
+            start = nl >= 0 ? nl + 1 : length;
         }
     }
 
@@ -383,6 +428,24 @@ internal sealed class UsageHistoryIndexer
     {
         ulong hash = 14695981039346656037UL;
         foreach (var b in Encoding.UTF8.GetBytes(text))
+        {
+            hash ^= b;
+            hash *= 1099511628211UL;
+        }
+        return hash;
+    }
+
+    private static ulong Fnv1a64WithPrefix(string prefix, ReadOnlySpan<byte> payload)
+    {
+        ulong hash = 14695981039346656037UL;
+        foreach (var b in Encoding.UTF8.GetBytes(prefix))
+        {
+            hash ^= b;
+            hash *= 1099511628211UL;
+        }
+        hash ^= 0;
+        hash *= 1099511628211UL;
+        foreach (var b in payload)
         {
             hash ^= b;
             hash *= 1099511628211UL;

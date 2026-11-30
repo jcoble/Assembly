@@ -39,81 +39,93 @@ internal sealed partial class ProviderQuotaService
         AgentDescriptor? agent,
         CancellationToken ct)
     {
-        await service._oauthGate.WaitAsync(ct);
+        if (!service.TryEnterOAuthScope())
+            throw new OperationCanceledException("Provider quota service has been disposed.", ct);
+
         try
         {
-            var now = service._time.GetUtcNow();
-            var nowMs = now.ToUnixTimeMilliseconds();
-
-            if (now < service._retryAfterUntil)
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, service._disposeCts.Token);
+            var opCt = linked.Token;
+            await service._oauthGate.WaitAsync(opCt);
+            try
             {
-                var remaining = Math.Max(1, (int)Math.Ceiling((service._retryAfterUntil - now).TotalSeconds));
-                return OAuthError(provider, instanceId, nowMs, $"Quota endpoint rate-limited. Retry in {remaining}s.");
+                var now = service._time.GetUtcNow();
+                var nowMs = now.ToUnixTimeMilliseconds();
+
+                if (now < service._retryAfterUntil)
+                {
+                    var remaining = Math.Max(1, (int)Math.Ceiling((service._retryAfterUntil - now).TotalSeconds));
+                    return OAuthError(provider, instanceId, nowMs, $"Quota endpoint rate-limited. Retry in {remaining}s.");
+                }
+
+                if (service._cachedOAuth is not null && now < service._cachedOAuthUntil)
+                    return service._cachedOAuth with { Provider = provider, InstanceId = instanceId };
+
+                var credential = await service.DiscoverOAuthCredentialAsync(agent, opCt);
+                if (credential is null)
+                    return Unavailable(provider, instanceId, nowMs, "No usable provider subscription credential was found.");
+
+                var refreshed = false;
+                if (credential.ExpiresAtMs <= nowMs + 30_000)
+                {
+                    if (!credential.CanRenew)
+                        return OAuthError(provider, instanceId, nowMs, "Provider sign-in expired. Re-authenticate in your CLI.");
+                    var renewed = await service.RefreshOAuthTokenAsync(credential, opCt);
+                    if (renewed is null)
+                        return OAuthError(provider, instanceId, nowMs, "Could not renew expired provider session.");
+                    credential = renewed;
+                    refreshed = true;
+                }
+
+                var fetch = await service.FetchOAuthUsageAsync(credential.AccessToken, opCt);
+                if (fetch.StatusCode == HttpStatusCode.Unauthorized && !refreshed)
+                {
+                    if (!credential.CanRenew)
+                        return OAuthError(provider, instanceId, nowMs, "Provider sign-in expired. Re-authenticate in your CLI.");
+                    var renewed = await service.RefreshOAuthTokenAsync(credential, opCt);
+                    if (renewed is null)
+                        return OAuthError(provider, instanceId, nowMs, "Could not renew expired provider session.");
+                    credential = renewed;
+                    fetch = await service.FetchOAuthUsageAsync(credential.AccessToken, opCt);
+                }
+
+                if (fetch.StatusCode == HttpStatusCode.TooManyRequests)
+                {
+                    var retryAfter = fetch.RetryAfterSeconds is > 0 ? fetch.RetryAfterSeconds.Value : 60;
+                    service._retryAfterUntil = service._time.GetUtcNow().AddSeconds(retryAfter);
+                    return OAuthError(provider, instanceId, nowMs, $"Quota endpoint rate-limited. Retry in {retryAfter}s.");
+                }
+
+                if (fetch.Error is not null || fetch.Body is null)
+                    return OAuthError(provider, instanceId, nowMs, fetch.Error ?? "Could not read provider quota.");
+
+                var windows = ParseOAuthQuotaWindows(fetch.Body);
+                if (windows.Count == 0)
+                    return Unavailable(provider, instanceId, nowMs, "The provider returned no quota windows.");
+
+                var plan = DerivePlanLabel(credential.SubscriptionType ?? credential.RateLimitTier);
+                var snapshot = new ProviderUsageSnapshotDto(
+                    Provider: provider,
+                    Account: plan,
+                    InstanceId: instanceId,
+                    State: "available",
+                    Windows: windows,
+                    CapturedAt: service._time.GetUtcNow().ToUnixTimeMilliseconds(),
+                    Source: "anthropic-oauth-usage",
+                    SourceVersion: OAuthBetaHeader,
+                    UnavailableReason: null);
+                service._cachedOAuth = snapshot;
+                service._cachedOAuthUntil = service._time.GetUtcNow().Add(OAuthCacheTtl);
+                return snapshot;
             }
-
-            if (service._cachedOAuth is not null && now < service._cachedOAuthUntil)
-                return service._cachedOAuth with { Provider = provider, InstanceId = instanceId };
-
-            var credential = await service.DiscoverOAuthCredentialAsync(agent, ct);
-            if (credential is null)
-                return Unavailable(provider, instanceId, nowMs, "No usable provider subscription credential was found.");
-
-            var refreshed = false;
-            if (credential.ExpiresAtMs <= nowMs + 30_000)
+            finally
             {
-                if (!credential.CanRenew)
-                    return OAuthError(provider, instanceId, nowMs, "Provider sign-in expired. Re-authenticate in your CLI.");
-                var renewed = await service.RefreshOAuthTokenAsync(credential, ct);
-                if (renewed is null)
-                    return OAuthError(provider, instanceId, nowMs, "Could not renew expired provider session.");
-                credential = renewed;
-                refreshed = true;
+                service._oauthGate.Release();
             }
-
-            var fetch = await service.FetchOAuthUsageAsync(credential.AccessToken, ct);
-            if (fetch.StatusCode == HttpStatusCode.Unauthorized && !refreshed)
-            {
-                if (!credential.CanRenew)
-                    return OAuthError(provider, instanceId, nowMs, "Provider sign-in expired. Re-authenticate in your CLI.");
-                var renewed = await service.RefreshOAuthTokenAsync(credential, ct);
-                if (renewed is null)
-                    return OAuthError(provider, instanceId, nowMs, "Could not renew expired provider session.");
-                credential = renewed;
-                fetch = await service.FetchOAuthUsageAsync(credential.AccessToken, ct);
-            }
-
-            if (fetch.StatusCode == HttpStatusCode.TooManyRequests)
-            {
-                var retryAfter = fetch.RetryAfterSeconds is > 0 ? fetch.RetryAfterSeconds.Value : 60;
-                service._retryAfterUntil = service._time.GetUtcNow().AddSeconds(retryAfter);
-                return OAuthError(provider, instanceId, nowMs, $"Quota endpoint rate-limited. Retry in {retryAfter}s.");
-            }
-
-            if (fetch.Error is not null || fetch.Body is null)
-                return OAuthError(provider, instanceId, nowMs, fetch.Error ?? "Could not read provider quota.");
-
-            var windows = ParseOAuthQuotaWindows(fetch.Body);
-            if (windows.Count == 0)
-                return Unavailable(provider, instanceId, nowMs, "The provider returned no quota windows.");
-
-            var plan = DerivePlanLabel(credential.SubscriptionType ?? credential.RateLimitTier);
-            var snapshot = new ProviderUsageSnapshotDto(
-                Provider: provider,
-                Account: plan,
-                InstanceId: instanceId,
-                State: "available",
-                Windows: windows,
-                CapturedAt: service._time.GetUtcNow().ToUnixTimeMilliseconds(),
-                Source: "anthropic-oauth-usage",
-                SourceVersion: OAuthBetaHeader,
-                UnavailableReason: null);
-            service._cachedOAuth = snapshot;
-            service._cachedOAuthUntil = service._time.GetUtcNow().Add(OAuthCacheTtl);
-            return snapshot;
         }
         finally
         {
-            service._oauthGate.Release();
+            service.ExitOAuthScope();
         }
     }
 
@@ -244,10 +256,19 @@ internal sealed partial class ProviderQuotaService
         rootNode["claudeAiOauth"] = oauthNode;
 
         var tempPath = $"{filePath}.tmp-{Guid.NewGuid():N}";
-        await File.WriteAllTextAsync(tempPath, rootNode.ToJsonString(), Encoding.UTF8, ct);
-        if (!OperatingSystem.IsWindows())
-            File.SetUnixFileMode(tempPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-        File.Move(tempPath, filePath, overwrite: true);
+        try
+        {
+            await File.WriteAllTextAsync(tempPath, rootNode.ToJsonString(), Encoding.UTF8, ct);
+            if (!OperatingSystem.IsWindows())
+                File.SetUnixFileMode(tempPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            File.Move(tempPath, filePath, overwrite: true);
+        }
+        catch
+        {
+            try { File.Delete(tempPath); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+            throw;
+        }
     }
 
     private async Task<FetchOutcome> FetchOAuthUsageAsync(string accessToken, CancellationToken ct)
@@ -369,6 +390,7 @@ internal sealed partial class ProviderQuotaService
 
     private static async Task<string?> TryReadMacKeychainCredentialAsync(CancellationToken ct)
     {
+        Process? proc = null;
         try
         {
             var info = new ProcessStartInfo("/usr/bin/security")
@@ -381,17 +403,46 @@ internal sealed partial class ProviderQuotaService
             info.ArgumentList.Add("-s");
             info.ArgumentList.Add(KeychainService);
             info.ArgumentList.Add("-w");
-            using var proc = Process.Start(info);
+            proc = Process.Start(info);
             if (proc is null) return null;
             using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(3));
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, limit.Token);
-            var stdout = await proc.StandardOutput.ReadToEndAsync(linked.Token);
+            var stdoutTask = proc.StandardOutput.ReadToEndAsync(linked.Token);
+            var stderrTask = proc.StandardError.ReadToEndAsync(linked.Token);
+            await Task.WhenAll(stdoutTask, stderrTask);
             await proc.WaitForExitAsync(linked.Token);
-            return proc.ExitCode == 0 ? stdout.Trim() : null;
+            return proc.ExitCode == 0 ? stdoutTask.Result.Trim() : null;
         }
-        catch (Exception error) when (error is System.ComponentModel.Win32Exception or IOException or OperationCanceledException && !ct.IsCancellationRequested)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
+            KillProcessQuietly(proc);
+            throw;
+        }
+        catch (Exception error) when (error is System.ComponentModel.Win32Exception or IOException or OperationCanceledException)
+        {
+            KillProcessQuietly(proc);
             return null;
+        }
+        finally
+        {
+            if (proc is not null)
+            {
+                KillProcessQuietly(proc);
+                proc.Dispose();
+            }
+        }
+    }
+
+    private static void KillProcessQuietly(Process? proc)
+    {
+        if (proc is null) return;
+        try
+        {
+            if (!proc.HasExited)
+                proc.Kill(entireProcessTree: true);
+        }
+        catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
+        {
         }
     }
 

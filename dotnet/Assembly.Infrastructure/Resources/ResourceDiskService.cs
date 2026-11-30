@@ -28,6 +28,23 @@ internal sealed partial class ResourceDiskService
         "worktree", "build-output", "dependency-cache", "agent-data"
     };
 
+    private static readonly HashSet<string> SafeBuildOutputFolders = new(StringComparer.Ordinal)
+    {
+        "bin", "obj", "dist", "build", ".next", ".nuxt", ".svelte-kit",
+        ".turbo", ".build", "DerivedData", "out", ".output", ".parcel-cache", "coverage"
+    };
+
+    private static readonly HashSet<string> SafeDependencyCacheFolders = new(StringComparer.Ordinal)
+    {
+        "node_modules", ".venv", "venv", ".cache", "__pycache__", ".pytest_cache",
+        ".mypy_cache", ".ruff_cache", ".tox", ".gradle", ".pnpm-store", ".yarn"
+    };
+
+    private static readonly HashSet<string> SafeAgentDataFolders = new(StringComparer.Ordinal)
+    {
+        ".assembly", ".claude", ".codex", ".agent", ".cursor"
+    };
+
     private static readonly (string RelativePath, string Label)[] TranscriptStorePaths =
     [
         (".claude/projects", ".claude/projects"),
@@ -62,8 +79,8 @@ internal sealed partial class ResourceDiskService
         _terminals = terminals;
         _system = system;
         _time = time;
-        _appHome = NormalizeDirPath(appHome);
-        _userHome = NormalizeDirPath(userHome ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+        _appHome = ResolveRealPath(appHome, rejectNonSystemSymlinks: false, "");
+        _userHome = ResolveRealPath(userHome ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), rejectNonSystemSymlinks: false, "");
         _extraAuthorizedRoots = extraAuthorizedRoots;
         _onScanStep = onScanStep;
     }
@@ -122,7 +139,7 @@ internal sealed partial class ResourceDiskService
         var (reclaimedBytes, _) = MeasureDirectory(canonical, MeasureMaxDepth, MeasureMaxEntries, ct);
         ct.ThrowIfCancellationRequested();
 
-        EnsureNotSymlinkDirectory(canonical);
+        EnsureNoSymlinkPath(canonical, "Symlink directories are never removed.");
         Directory.Delete(canonical, recursive: true);
         _sectionCache.Clear();
 
@@ -184,7 +201,7 @@ internal sealed partial class ResourceDiskService
                 row => row.Text(0),
                 ct))
             {
-                var n = NormalizeDirPath(p);
+                var n = ResolveRealPath(p, rejectNonSystemSymlinks: false, "");
                 if (n.Length > 0 && !IsForbiddenRoot(n)) roots.Add(n);
             }
         }
@@ -195,7 +212,7 @@ internal sealed partial class ResourceDiskService
                 row => row.Text(0),
                 ct))
             {
-                var n = NormalizeDirPath(p);
+                var n = ResolveRealPath(p, rejectNonSystemSymlinks: false, "");
                 if (n.Length > 0 && !IsForbiddenRoot(n)) roots.Add(n);
             }
         }
@@ -203,7 +220,7 @@ internal sealed partial class ResourceDiskService
         {
             foreach (var t in _terminals.List())
             {
-                var n = NormalizeDirPath(t.Cwd);
+                var n = ResolveRealPath(t.Cwd, rejectNonSystemSymlinks: false, "");
                 if (n.Length > 0 && !IsForbiddenRoot(n)) roots.Add(n);
             }
         }
@@ -211,7 +228,7 @@ internal sealed partial class ResourceDiskService
         {
             foreach (var extra in _extraAuthorizedRoots(ct))
             {
-                var n = NormalizeDirPath(extra);
+                var n = ResolveRealPath(extra, rejectNonSystemSymlinks: false, "");
                 if (n.Length > 0 && !IsForbiddenRoot(n)) roots.Add(n);
             }
         }
@@ -232,7 +249,7 @@ internal sealed partial class ResourceDiskService
             foreach (var line in porcelain.Split('\n'))
             {
                 if (!line.StartsWith("worktree ", StringComparison.Ordinal)) continue;
-                var wt = NormalizeDirPath(line["worktree ".Length..].Trim());
+                var wt = ResolveRealPath(line["worktree ".Length..].Trim(), rejectNonSystemSymlinks: false, "");
                 if (wt.Length > 0 && !IsForbiddenRoot(wt)) expanded.Add(wt);
             }
         }
