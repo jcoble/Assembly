@@ -465,6 +465,7 @@ public sealed partial class DesktopBackend : IAsyncDisposable
                 sessionId => sessionStore.Get(sessionId)?.ProjectId, sessionId => sessionStore.Get(sessionId)?.Agent, cutover, db);
             var workflowRecovery = new WorkflowCommandRecovery(db, Path.Combine(home, "workflow-proof"));
             settingsFeatures.BindSourceIntelligence(topics, sessionStore, machineForward, connections);
+            settingsFeatures.AttachRuntime(terminals, registry, work);
             phone = await PhoneHost.StartAsync(PhoneConfig.Load(), db, engine, door, answers, hub, store, sessionStore, summaries,
                 attachments, localMachine, terminals, git, checkoutWrites, prReader, topics, TimeProvider.System, log, branches, workflowRecovery, connections);
             app = ApiServer.Build(new ApiServices(hub, sessionStore, machines, attachments, token, mcp, db.Writer, topics,

@@ -1,32 +1,48 @@
+using Assembly.Application.Common;
 using Assembly.Application.Common.Agents;
 using Assembly.Application.Common.Calls;
 using Assembly.Application.Common.Database;
 using Assembly.Application.Common.Topics;
 using Assembly.Application.Features.Chat.Sessions;
+using Assembly.Application.Features.Terminal;
 using Assembly.Infrastructure.Agents;
+using Assembly.Infrastructure.Assistance;
 using Assembly.Infrastructure.Engine;
 using Assembly.Infrastructure.Fonts;
 using Assembly.Infrastructure.Helper;
 using Assembly.Infrastructure.Remote;
+using Assembly.Infrastructure.Resources;
 using Assembly.Infrastructure.SourceIntelligence;
+using Assembly.Infrastructure.Usage;
 
 namespace Assembly.Desktop.Serve;
 
-/// <summary>Composes and disposes the desktop settings auxiliary features (fonts, helper, source intelligence).</summary>
+/// <summary>Composes and disposes desktop auxiliary features (fonts, helper, source intelligence, usage, assistance, resources).</summary>
 internal sealed class DesktopSettingsFeatures : IAsyncDisposable
 {
+    private readonly string _home;
     private readonly IAppDatabase _db;
     private readonly TextWriter _log;
     private readonly InstalledFontsFeature _fonts;
     private readonly HelperSecretStore _helperSecrets;
     private readonly HelperFeature _helper;
+    private readonly UsageFeature _usage;
+    private readonly AssistanceFeature _assistance;
     private SourceIntelligenceFeature? _sourceIntelligence;
+    private ResourcesFeature? _resources;
 
     public IUtilityModel UtilityModel => _helper;
 
-    public IFeature[] All => _sourceIntelligence is { } si
-        ? [_fonts, _helper, si]
-        : [_fonts, _helper];
+    public IFeature[] All
+    {
+        get
+        {
+            var list = new List<IFeature>(6) { _fonts, _helper, _usage, _assistance };
+            if (_sourceIntelligence is { } si) list.Add(si);
+            if (_resources is { } res) list.Add(res);
+            return [.. list];
+        }
+    }
 
     public DesktopSettingsFeatures(
         string home,
@@ -37,6 +53,7 @@ internal sealed class DesktopSettingsFeatures : IAsyncDisposable
         CancellationToken hostStop,
         TextWriter log)
     {
+        _home = home;
         _db = db;
         _log = log;
         _fonts = new InstalledFontsFeature(TimeProvider.System);
@@ -52,6 +69,14 @@ internal sealed class DesktopSettingsFeatures : IAsyncDisposable
             hostStop,
             (agentId, model, prompt, ct) =>
                 new HelperCliRunner(readAgents(), TimeProvider.System, log).RunAsync(agentId, model, prompt, ct));
+        _usage = new UsageFeature(db, http, readAgents, TimeProvider.System);
+        _assistance = new AssistanceFeature(db, _helper, TimeProvider.System, hostStop);
+    }
+
+    public void AttachRuntime(TerminalHost terminals, SessionRegistry sessions, BackgroundWork work)
+    {
+        _resources?.Dispose();
+        _resources = new ResourcesFeature(_db, terminals, sessions, work, TimeProvider.System, _home);
     }
 
     public void BindSourceIntelligence(
@@ -73,6 +98,8 @@ internal sealed class DesktopSettingsFeatures : IAsyncDisposable
     {
         if (_sourceIntelligence is not null)
             await _sourceIntelligence.DisposeAsync();
+        _resources?.Dispose();
+        _usage.Dispose();
         _fonts.Dispose();
         _helperSecrets.Dispose();
     }

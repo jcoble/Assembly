@@ -1,12 +1,11 @@
 /**
- * usageSocket.ts — combines live `.NET` `engine/usage` RPC & Engine `usage`
- * stream subscriptions with typed `backendGap()` functions for unported
- * provider quota windows and historical SQLite transcript analytics.
+ * usageSocket.ts — live `.NET` RPCs for `engine/usage`, Engine `usage` stream subscriptions,
+ * live provider quota windows (`usage/readCurrentProviderUsage`), and SQLite historical analytics (`usage/*`).
  */
 import {
-  backendGap,
   engineStreamStore,
   fetchEngineUsage,
+  socketClient,
   type EngineUsageTotalsDto
 } from '@/shared/api';
 import type {
@@ -22,6 +21,19 @@ import type {
   UsageTokenBreakdown
 } from '../model/usageTypes.ts';
 
+function toQueryArgs(query: UsageHistoryQuery): Record<string, unknown> {
+  return {
+    ...(query.provider !== undefined ? { provider: query.provider } : {}),
+    ...(query.model !== undefined ? { model: query.model } : {}),
+    ...(query.projectId !== undefined ? { projectId: query.projectId } : {}),
+    ...(query.workflowId !== undefined ? { workflowId: query.workflowId } : {}),
+    ...(query.startMicros !== undefined ? { startMicros: query.startMicros } : {}),
+    ...(query.endMicros !== undefined ? { endMicros: query.endMicros } : {}),
+    ...(query.limit !== undefined ? { limit: query.limit } : {}),
+    ...(query.offset !== undefined ? { offset: query.offset } : {})
+  };
+}
+
 /** Live `.NET` `engine/usage` RPC for a session, workflow run, or step. */
 export async function readEngineEntityUsage(
   args: { entityKind: 'session' | 'run' | 'step'; entityId: string; machine?: string },
@@ -36,69 +48,114 @@ export function watchEngineUsageStream(machine: string): () => void {
 }
 
 export async function readCurrentProviderUsage(
-  _provider: string | null,
-  _instanceId: string | null,
-  _signal?: AbortSignal
+  provider: string | null,
+  instanceId: string | null,
+  signal?: AbortSignal
 ): Promise<ProviderUsageSnapshot | null> {
-  return backendGap('usage', 'readCurrentProviderUsage', 'shell/usage/usageBackend.ts');
+  return await socketClient.call<ProviderUsageSnapshot>(
+    'usage',
+    'readCurrentProviderUsage',
+    { provider, instanceId },
+    { signal, key: `usage:current:${provider ?? 'unknown'}:${instanceId ?? 'local'}` }
+  );
 }
 
 export async function readUsageSummary(
-  _query: UsageHistoryQuery = {},
-  _signal?: AbortSignal
+  query: UsageHistoryQuery = {},
+  signal?: AbortSignal
 ): Promise<UsageSummary | null> {
-  return backendGap('usage', 'readSummary', 'shell/usage/usageBackend.ts');
+  return await socketClient.call<UsageSummary>('usage', 'readSummary', toQueryArgs(query), {
+    signal
+  });
 }
 
 export async function readUsageBreakdown(
-  _query: UsageHistoryQuery = {},
-  _signal?: AbortSignal
+  query: UsageHistoryQuery = {},
+  signal?: AbortSignal
 ): Promise<UsageBreakdownRow[] | null> {
-  return backendGap('usage', 'readBreakdown', 'shell/usage/usageBackend.ts');
+  return await socketClient.call<UsageBreakdownRow[]>(
+    'usage',
+    'readBreakdown',
+    toQueryArgs(query),
+    { signal }
+  );
 }
 
 export async function readUsageProviderSummary(
-  _query: UsageHistoryQuery = {},
-  _signal?: AbortSignal
+  query: UsageHistoryQuery = {},
+  signal?: AbortSignal
 ): Promise<UsageProviderSummaryRow[] | null> {
-  return backendGap('usage', 'readProviderSummary', 'shell/usage/usageBackend.ts');
+  return await socketClient.call<UsageProviderSummaryRow[]>(
+    'usage',
+    'readProviderSummary',
+    toQueryArgs(query),
+    { signal }
+  );
 }
 
 export async function readUsageDaily(
-  _query: UsageHistoryQuery = {},
-  _signal?: AbortSignal
+  query: UsageHistoryQuery = {},
+  signal?: AbortSignal
 ): Promise<UsageDailyRow[] | null> {
-  return backendGap('usage', 'readDaily', 'shell/usage/usageBackend.ts');
+  return await socketClient.call<UsageDailyRow[]>('usage', 'readDaily', toQueryArgs(query), {
+    signal
+  });
 }
 
 export async function readUsageDailyTotals(
-  _query: UsageHistoryQuery = {},
-  _signal?: AbortSignal
+  query: UsageHistoryQuery = {},
+  signal?: AbortSignal
 ): Promise<UsageDailyTotalsRow[] | null> {
-  return backendGap('usage', 'readDailyTotals', 'shell/usage/usageBackend.ts');
+  return await socketClient.call<UsageDailyTotalsRow[]>(
+    'usage',
+    'readDailyTotals',
+    toQueryArgs(query),
+    { signal }
+  );
 }
 
 export async function readUsageTokenBreakdown(
-  _query: UsageHistoryQuery = {},
-  _signal?: AbortSignal
+  query: UsageHistoryQuery = {},
+  signal?: AbortSignal
 ): Promise<UsageTokenBreakdown | null> {
-  return backendGap('usage', 'readTokenBreakdown', 'shell/usage/usageBackend.ts');
+  return await socketClient.call<UsageTokenBreakdown>(
+    'usage',
+    'readTokenBreakdown',
+    toQueryArgs(query),
+    { signal }
+  );
 }
 
 export async function readUsageProviderDailyTotals(
-  _query: UsageHistoryQuery = {},
-  _signal?: AbortSignal
+  query: UsageHistoryQuery = {},
+  signal?: AbortSignal
 ): Promise<UsageProviderDailyTotalsRow[] | null> {
-  return backendGap('usage', 'readProviderDailyTotals', 'shell/usage/usageBackend.ts');
+  return await socketClient.call<UsageProviderDailyTotalsRow[]>(
+    'usage',
+    'readProviderDailyTotals',
+    toQueryArgs(query),
+    { signal }
+  );
 }
 
 export async function readUsageCostInputs(
-  _query: UsageHistoryQuery = {},
-  _signal?: AbortSignal
+  query: UsageHistoryQuery = {},
+  signal?: AbortSignal
 ): Promise<UsageCostInputRow[] | null> {
-  return backendGap('usage', 'readCostInputs', 'shell/usage/usageBackend.ts');
+  return await socketClient.call<UsageCostInputRow[]>(
+    'usage',
+    'readCostInputs',
+    toQueryArgs(query),
+    { signal }
+  );
 }
 
-export async function refreshUsageHistory(_signal?: AbortSignal): Promise<number | null> {
-  return backendGap('usage', 'refreshHistory', 'shell/usage/usageBackend.ts');
+export async function refreshUsageHistory(signal?: AbortSignal): Promise<number | null> {
+  const result = await socketClient.call<{ indexed: number }>(
+    'usage',
+    'refreshHistory',
+    {},
+    { signal, key: 'usage:refresh-history' }
+  );
+  return result?.indexed ?? 0;
 }

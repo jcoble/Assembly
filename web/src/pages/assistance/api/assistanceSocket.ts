@@ -1,8 +1,8 @@
 /**
- * assistanceSocket.ts — typed `backendGap()` endpoints for structured assistance
- * generation and backend proposal feeds until `.NET` RPCs exist.
+ * assistanceSocket.ts — live `.NET` WebSocket RPCs (`assistance/*`) for structured
+ * assistance generation and proposal feed history.
  */
-import { backendGap } from '@/shared/api';
+import { socketClient } from '@/shared/api';
 import type {
   AssistanceStructuredOutputRequest,
   AssistanceStructuredOutputResponse
@@ -10,19 +10,30 @@ import type {
 import type { AssistanceProposal } from '../model/assistanceTypes.ts';
 
 export async function requestStructuredAssistance(
-  _request: AssistanceStructuredOutputRequest,
-  _signal?: AbortSignal
+  request: AssistanceStructuredOutputRequest,
+  signal?: AbortSignal
 ): Promise<AssistanceStructuredOutputResponse> {
-  return backendGap(
+  return await socketClient.call<AssistanceStructuredOutputResponse>(
     'assistance',
     'requestStructuredOutput',
-    'shell/assistance/assistanceService.ts'
+    {
+      requestId: request.requestId,
+      recipeId: request.recipeId,
+      recipeVersion: request.recipeVersion,
+      context: request.context
+    },
+    { signal, key: `assistance:request:${request.requestId}` }
   );
 }
 
 export async function fetchAssistanceFeed(
-  _ownedId: string | null,
-  _signal?: AbortSignal
+  ownedId: string | null,
+  signal?: AbortSignal
 ): Promise<AssistanceProposal[]> {
-  return backendGap('assistance', 'readFeed', 'shell/assistance/assistanceService.ts');
+  return await socketClient.call<AssistanceProposal[]>(
+    'assistance',
+    'readFeed',
+    { ownedId },
+    { signal, key: `assistance:feed:${ownedId ?? 'all'}` }
+  );
 }
