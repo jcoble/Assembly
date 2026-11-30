@@ -44,6 +44,8 @@ public static partial class SessionTransitions
             return Refused(context, "version_conflict", current);
         if (command is StartSession start)
             return current is null ? Start(scope, context, start, depthLimit, childLimit, accountContext, titleUtf8, startEffectPayload, projectProjection) : Refused(context, "invalid_transition", current);
+        if (command is ImportProviderSession imported)
+            return current is null ? ImportProvider(scope, context, imported, accountContext) : Refused(context, "invalid_transition", current);
         if (current is null)
             return Refused(context, "bad_args");
         if (scope.QueryFirst("SELECT checkout_state FROM engine_session WHERE id=$id", row => row.Text(0),
@@ -98,6 +100,37 @@ public static partial class SessionTransitions
             """, new("$id", context.EntityId), new("$machine", command.Machine), new("$now", context.NowMs),
             new("$provider", command.Provider), new("$title", titleUtf8 ?? new System.Text.UTF8Encoding(false, true).GetBytes(command.Title)));
         return new(true, false, null, 0, 0, 0);
+    }
+
+    private static CommandResult ImportProvider(IWriteScope scope, CommandContext context, ImportProviderSession command, string accountContext)
+    {
+        if (context.Actor.Kind is not (ActorKind.Window or ActorKind.System))
+            return Refused(context, "forbidden");
+        if (context.Epoch != 0)
+            return new(false, false, "stale_epoch", 0, 0, 0);
+        if (!Assembly.Application.Common.Agents.AccountContext.IsValid(accountContext) ||
+            string.IsNullOrWhiteSpace(command.Provider) ||
+            (command.Model is not null && string.IsNullOrWhiteSpace(command.Model)) ||
+            string.IsNullOrWhiteSpace(command.Folder) ||
+            string.IsNullOrWhiteSpace(command.ProviderSessionId) ||
+            (command.ProjectId is not null && string.IsNullOrWhiteSpace(command.ProjectId)))
+            return Refused(context, "bad_args");
+
+        var title = command.Title ?? "";
+        scope.Execute("""
+            INSERT INTO engine_session(id,version,machine,created_ms,updated_ms,task_url,
+                provider,model,folder,title,state,activity_state,parent_id,run_id,provider_session_id,
+                holder,epoch,cancel_requested,account_context,managed_checkout,project_id)
+            VALUES($id,1,$machine,$now,$now,NULL,$provider,$model,$folder,CAST($title AS TEXT),
+                'idle','idle',NULL,NULL,$native,'local',0,0,$account,0,$project)
+            """,
+            new("$id", context.EntityId), new("$machine", context.Machine), new("$now", context.NowMs),
+            new("$provider", command.Provider), new("$model", command.Model), new("$folder", command.Folder),
+            new("$title", new System.Text.UTF8Encoding(false, true).GetBytes(title)),
+            new("$native", command.ProviderSessionId), new("$account", accountContext), new("$project", command.ProjectId));
+        return EngineJournal.Commit(scope, context, 1, 0,
+            [new("session.started", "session", context.EntityId, 1, false,
+                new(context.EntityId, null, null, null, "idle", 0))], []);
     }
 
     private static CommandResult Start(IWriteScope scope, CommandContext context, StartSession command, int depthLimit, int childLimit, string accountContext, byte[]? titleUtf8, PreparedStartEffectPayload? startEffectPayload, ISessionProjectProjection? projection)

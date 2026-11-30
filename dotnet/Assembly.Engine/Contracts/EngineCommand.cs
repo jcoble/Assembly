@@ -1,3 +1,4 @@
+using Assembly.Engine.Board;
 using Assembly.Engine.Workflows.Runs;
 using Assembly.Engine.Effects;
 using Assembly.Engine.Providers;
@@ -44,6 +45,7 @@ namespace Assembly.Engine.Contracts;
 [JsonDerivedType(typeof(EstablishForeignParent), "establish_foreign_parent")]
 [JsonDerivedType(typeof(RegisterForeignSession), "register_foreign_session")]
 [JsonDerivedType(typeof(StartSession), "start_session")]
+[JsonDerivedType(typeof(ImportProviderSession), "import_provider_session")]
 [JsonDerivedType(typeof(AdoptSession), "adopt_session")]
 [JsonDerivedType(typeof(AssignProject), "assign_project")]
 [JsonDerivedType(typeof(MoveSessionProject), "move_session_project")]
@@ -72,4 +74,6 @@ namespace Assembly.Engine.Contracts;
 [JsonDerivedType(typeof(SetWorkflowMute), "set_mute")]
 [JsonDerivedType(typeof(RerunWorkflow), "rerun_workflow")]
 [JsonDerivedType(typeof(RetryFailedWorkflow), "retry_failed")]
+[JsonDerivedType(typeof(ChangeBoardCard), "change_board_card")]
+[JsonDerivedType(typeof(AddBoardNote), "add_board_note")]
 public abstract record EngineCommand;

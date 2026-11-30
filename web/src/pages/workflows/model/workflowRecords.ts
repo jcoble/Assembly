@@ -260,6 +260,8 @@ export interface CreateWorkflowRunDto {
   task: WorkflowTaskSnapshot;
   input: Record<string, unknown>;
   idempotencyKey: string;
+  projectId?: string | null;
+  ownerSessionId?: string | null;
 }
 
 export type WorkflowPauseDecision = 'approve' | 'deny' | 'retry' | 'continue' | 'stop';

@@ -12,7 +12,7 @@
   import { onDestroy, untrack } from 'svelte';
 
   import { providerDisplayName } from '@/entities/provider';
-  import { BackendGapError, isSocketAbort } from '@/shared/api';
+  import { isSocketAbort } from '@/shared/api';
   import { createAbortScope } from '@/shared/lib';
   import { workbenchNavigationStore, type WorkbenchTarget } from '@/shared/routing';
   import * as Card from '@/shared/ui/card';
@@ -59,11 +59,9 @@
   let entity = $state<SessionContextEntityDto | null>(null);
   let usageInput = $state<SessionContextUsageInput | null>(null);
   let savedAttachments = $state<SessionContextAttachment[]>([]);
-  let attachmentsGap = $state(false);
   let filesTouched = $state<SessionFileTouch[]>([]);
   let filesLoaded = $state(false);
   let filesError = $state(false);
-  let filesGap = $state(false);
 
   const loadScope = createAbortScope();
   let disposed = false;
@@ -100,16 +98,14 @@
       usageInput = null;
       filesLoaded = false;
       filesError = false;
-      filesGap = false;
       filesTouched = [];
       savedAttachments = [];
-      attachmentsGap = false;
 
       if (!isVisible || !forSession) return;
 
       void loadEntityAndUsage(signal, forSession, forMachine);
-      void loadTouchedFiles(signal, forSession, forRoot);
-      void loadAttachments(signal, forSession);
+      void loadTouchedFiles(signal, forSession, forRoot, forMachine);
+      void loadAttachments(signal, forSession, forMachine);
     });
   });
 
@@ -137,43 +133,45 @@
     }
   }
 
-  async function loadAttachments(signal: AbortSignal, forSession: string): Promise<void> {
+  async function loadAttachments(
+    signal: AbortSignal,
+    forSession: string,
+    forMachine: string | null
+  ): Promise<void> {
     try {
-      const records = await fetchSessionContextAttachments(forSession, { signal });
+      const records = await fetchSessionContextAttachments(forSession, {
+        machine: forMachine,
+        signal
+      });
       if (signal.aborted || disposed || ownedId !== forSession) return;
       savedAttachments = records;
-      attachmentsGap = false;
     } catch (cause) {
       if (signal.aborted || disposed || ownedId !== forSession || isSocketAbort(cause)) return;
-      if (cause instanceof BackendGapError) {
-        attachmentsGap = true;
-      }
+      savedAttachments = [];
     }
   }
 
   async function loadTouchedFiles(
     signal: AbortSignal,
     forSession: string,
-    forRoot: string
+    forRoot: string,
+    forMachine: string | null
   ): Promise<void> {
     try {
-      const list = await fetchSessionTouchedFiles(forSession, forRoot, { signal });
+      const list = await fetchSessionTouchedFiles(forSession, forRoot, {
+        machine: forMachine,
+        signal
+      });
       if (signal.aborted || disposed || ownedId !== forSession || root.trim() !== forRoot) return;
       filesTouched = list;
       filesLoaded = true;
       filesError = false;
-      filesGap = false;
     } catch (cause) {
       if (signal.aborted || disposed || ownedId !== forSession || root.trim() !== forRoot) return;
       if (isSocketAbort(cause)) return;
       filesTouched = [];
       filesLoaded = true;
-      if (cause instanceof BackendGapError) {
-        filesGap = true;
-        filesError = false;
-      } else {
-        filesError = true;
-      }
+      filesError = true;
     }
   }
 
@@ -308,18 +306,14 @@
                   class="px-2 py-2"
                   title={filesError
                     ? 'Could not read files'
-                    : filesGap
-                      ? 'Not available yet'
-                      : filesLoaded
-                        ? 'No files yet'
-                        : 'Reading this session'}
+                    : filesLoaded
+                      ? 'No files yet'
+                      : 'Reading this session'}
                   body={filesError
                     ? 'The session history could not be read. Reopen Context to try again.'
-                    : filesGap
-                      ? 'Touched-file summaries are not wired in the .NET backend yet.'
-                      : filesLoaded
-                        ? 'Files this session reads or edits are listed here, most recent first.'
-                        : 'Working out which files this session has touched.'}
+                    : filesLoaded
+                      ? 'Files this session reads or edits are listed here, most recent first.'
+                      : 'Working out which files this session has touched.'}
                 />
               {:else}
                 <div class="flex flex-col">
@@ -357,10 +351,8 @@
               {#if attachments.length === 0}
                 <EmptyState
                   class="px-2 py-2"
-                  title={attachmentsGap ? 'Not available yet' : 'Nothing attached'}
-                  body={attachmentsGap
-                    ? 'Session attachment summaries are not wired in the .NET backend yet.'
-                    : "Files and images added to this session's message box are listed here."}
+                  title="Nothing attached"
+                  body="Files and images added to this session's message box are listed here."
                 />
               {:else}
                 <div class="flex flex-col">

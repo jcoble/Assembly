@@ -1,3 +1,4 @@
+using Assembly.Engine.Board;
 using Assembly.Engine.Reading;
 using Assembly.Engine.Workflows;
 using Assembly.Engine.Workflows.Workspaces;
@@ -108,6 +109,7 @@ namespace Assembly.Engine;
 [JsonSerializable(typeof(EstablishForeignParent))]
 [JsonSerializable(typeof(RegisterForeignSession))]
 [JsonSerializable(typeof(StartSession))]
+[JsonSerializable(typeof(ImportProviderSession))]
 [JsonSerializable(typeof(AdoptSession))]
 [JsonSerializable(typeof(SessionStartEffect))]
 [JsonSerializable(typeof(SetSessionState))]
@@ -139,6 +141,8 @@ namespace Assembly.Engine;
 [JsonSerializable(typeof(string))]
 [JsonSerializable(typeof(IReadOnlyList<string>))]
 [JsonSerializable(typeof(long))]
+[JsonSerializable(typeof(ChangeBoardCard))]
+[JsonSerializable(typeof(AddBoardNote))]
 [JsonSerializable(typeof(EngineEvent))]
 [JsonSerializable(typeof(EngineEventData))]
 public sealed partial class EngineJson : JsonSerializerContext;
