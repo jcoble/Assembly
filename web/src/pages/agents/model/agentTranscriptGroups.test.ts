@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import type { ChildTranscriptEntryDto } from '../api/agentsSocket.ts';
 import {
+  applyLiveTranscriptTail,
   classifyToolCategory,
   formatTranscriptDuration,
   groupAgentTranscriptEntries,
@@ -139,6 +140,32 @@ test('mergeTranscriptEntries prepends older pages deduplicated in ascending seq 
       { seq: 1, text: 'first' },
       { seq: 2, text: 'fresh-2' },
       { seq: 3, text: 'third' }
+    ]
+  );
+});
+
+test('applyLiveTranscriptTail drops superseded streaming/tool seq advances unless older history was explicitly loaded', () => {
+  // No older pages loaded: a streaming delta or started tool at seq 1 advancing to seq 2 must replace cleanly without duplicating.
+  const nextAfterAdvance: ChildTranscriptEntryDto[] = [
+    { seq: 2, role: 'tool', text: 'pnpm test', toolName: 'Bash', toolState: 'completed', createdAtMs: 20 }
+  ];
+  assert.deepEqual(applyLiveTranscriptTail([], nextAfterAdvance), nextAfterAdvance);
+
+  // Explicitly loaded older history IS preserved strictly before the refreshed live tail.
+  const loadedOlder: ChildTranscriptEntryDto[] = [
+    { seq: 1, role: 'user', text: 'initial prompt', createdAtMs: 10 },
+    { seq: 2, role: 'assistant', text: 'older reply', createdAtMs: 20 }
+  ];
+  const refreshedTail: ChildTranscriptEntryDto[] = [
+    { seq: 2, role: 'assistant', text: 'older reply refreshed', createdAtMs: 20 },
+    { seq: 3, role: 'assistant', text: 'newest reply', createdAtMs: 30 }
+  ];
+  assert.deepEqual(
+    applyLiveTranscriptTail(loadedOlder, refreshedTail).map((e) => ({ seq: e.seq, text: e.text })),
+    [
+      { seq: 1, text: 'initial prompt' },
+      { seq: 2, text: 'older reply refreshed' },
+      { seq: 3, text: 'newest reply' }
     ]
   );
 });

@@ -45,8 +45,7 @@ internal static class AgentsTranscriptRows
                     WHERE {newerWhereMachine}newer.session_id = r.session_id
                       AND newer.item_id = r.item_id
                       AND newer.kind = r.kind
-                      AND newer.seq > r.seq
-                      AND ($beforeSeq IS NULL OR newer.seq < $beforeSeq)))
+                      AND newer.seq > r.seq))
             ORDER BY r.seq DESC
             LIMIT $limit
             """,

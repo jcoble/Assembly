@@ -27,6 +27,7 @@
   } from '../api/agentsSocket';
   import type { AgentActivityRow } from '../model/agentActivityModel';
   import {
+    applyLiveTranscriptTail,
     groupAgentTranscriptEntries,
     mergeTranscriptEntries
   } from '../model/agentTranscriptGroups';
@@ -60,6 +61,7 @@
   let refreshInFlight = false;
   let refreshQueued = false;
   let loadedAllOlder = false;
+  let loadedOlderEntries: ChildTranscriptEntryDto[] = [];
 
   const targetMachine = $derived(row.machine ?? machine);
   const items = $derived(groupAgentTranscriptEntries(entries));
@@ -112,12 +114,8 @@
             { signal, key: `agents:childTranscript:${parentId}:${childId}` }
           );
           if (signal.aborted || activeKey !== key) return;
-          const hadEntries = entries.length > 0;
-          const preservedOlder = hadEntries && next.entries.length > 0 && entries[0].seq < next.entries[0].seq;
-          // Preserve any manually loaded older pages while updating the live tail.
-          entries = preservedOlder
-            ? mergeTranscriptEntries(entries.filter((e) => e.seq < next.entries[0].seq), next.entries)
-            : next.entries;
+          // Preserve only explicitly loaded older pages ahead of the refreshed live tail.
+          entries = applyLiveTranscriptTail(loadedOlderEntries, next.entries);
           snapshot = loadedAllOlder ? { ...next, truncated: false } : next;
         } catch (cause) {
           if (signal.aborted || isSocketAbort(cause) || activeKey !== key) return;
@@ -155,6 +153,7 @@
         { signal, key: `agents:childTranscriptOlder:${parentId}:${childId}` }
       );
       if (signal.aborted || activeKey !== key) return;
+      loadedOlderEntries = mergeTranscriptEntries(older.entries, loadedOlderEntries);
       entries = mergeTranscriptEntries(older.entries, entries);
       if (!older.truncated || older.entries.length === 0) {
         loadedAllOlder = true;
@@ -198,6 +197,7 @@
       refreshInFlight = false;
       refreshQueued = false;
       loadedAllOlder = false;
+      loadedOlderEntries = [];
 
       void runRefresh(parentId, childId, childMachine);
       const unsubscribe = subscribeChildTranscriptUpdates(childId, () => {

@@ -299,3 +299,19 @@ export function mergeTranscriptEntries(
   for (const entry of newer) bySeq.set(entry.seq, entry);
   return [...bySeq.values()].sort((left, right) => left.seq - right.seq);
 }
+
+/**
+ * Combines explicitly loaded older pages with a refreshed live tail.
+ * When no older history has been loaded via "Load earlier", returns `nextLive` directly so
+ * streaming deltas or tool rows whose `seq` advances are never kept as stale duplicates.
+ */
+export function applyLiveTranscriptTail(
+  loadedOlder: readonly ChildTranscriptEntryDto[],
+  nextLive: readonly ChildTranscriptEntryDto[]
+): ChildTranscriptEntryDto[] {
+  if (loadedOlder.length === 0) return [...nextLive];
+  if (nextLive.length === 0) return [...loadedOlder];
+  const liveStartSeq = nextLive[0].seq;
+  const keptOlder = loadedOlder.filter((entry) => entry.seq < liveStartSeq);
+  return keptOlder.length > 0 ? mergeTranscriptEntries(keptOlder, nextLive) : [...nextLive];
+}

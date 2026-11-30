@@ -219,6 +219,47 @@ public sealed class AgentsTranscriptFeatureTests : IAsyncLifetime
         Assert.Contains(snapshot.Entries, e => e.Role == "assistant" && e.Text == "Recent reply");
     }
 
+    [Fact]
+    public async Task ReadChildTranscript_beforeSeq_does_not_reemit_superseded_started_tool_row()
+    {
+        const string parentId = "parent-beforeseq-1";
+        const string childId = "child-beforeseq-1";
+        SeedParentAndChild(parentId, childId);
+
+        var batch = new RowBatch();
+        batch.Rows.Add(new NewRow("run-1", "t1", RowKind.Tool,
+            JsonSerializer.SerializeToElement(
+                new ToolPayload("Bash", "started", "pnpm test", null, null, null, false, Kind: "execute"),
+                RowJsonContext.Rows.ToolPayload),
+            10_000));
+        batch.Rows.Add(new NewRow("run-1", "m1", RowKind.Message,
+            JsonSerializer.SerializeToElement(new MessagePayload([], "Running checks"), RowJsonContext.Rows.MessagePayload),
+            11_000));
+        batch.Rows.Add(new NewRow("run-1", "t1", RowKind.Tool,
+            JsonSerializer.SerializeToElement(
+                new ToolPayload("Bash", "completed", "pnpm test", null, null, null, false, Kind: "execute"),
+                RowJsonContext.Rows.ToolPayload),
+            14_500));
+        var saved = _hub.Publish(childId, batch);
+        var messageSeq = saved[1].Seq;
+
+        var ownerCall = new CallContext(CancellationToken.None, "conn-1", Peer: new OwnerPeer());
+
+        // Paginating before seq=2 must NOT resurrect the superseded started tool row at seq=1.
+        var older = await _feature.ReadChildTranscriptAsync(
+            new ReadChildTranscriptArgs(parentId, childId, Limit: 20, BeforeSeq: messageSeq), ownerCall);
+        Assert.Empty(older.Entries);
+
+        // Full read still returns the message and the single completed tool with its full duration.
+        var latest = await _feature.ReadChildTranscriptAsync(
+            new ReadChildTranscriptArgs(parentId, childId, Limit: 20), ownerCall);
+        Assert.Equal(2, latest.Entries.Count);
+        Assert.Equal("assistant", latest.Entries[0].Role);
+        Assert.Equal("tool", latest.Entries[1].Role);
+        Assert.Equal("completed", latest.Entries[1].ToolState);
+        Assert.Equal(4_500, latest.Entries[1].DurationMs);
+    }
+
     private void SeedParentAndChild(string parentId, string childId)
     {
         _database.Writer.Write("test.seed_child", scope =>
