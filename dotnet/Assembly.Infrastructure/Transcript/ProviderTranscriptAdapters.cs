@@ -316,6 +316,8 @@ internal sealed class CodexTranscriptAdapter : IProviderTranscriptAdapter
         return null;
     }
 
+    private const int HeaderScanBytes = 64 * 1024;
+
     public TranscriptReadResult ReadEntries(string transcriptPath, string? expectedSessionId, int maxEntries, long maxBytes, int maxTextChars, CancellationToken ct)
     {
         var fallbackMs = File.GetLastWriteTimeUtc(transcriptPath) is var dt
@@ -325,6 +327,9 @@ internal sealed class CodexTranscriptAdapter : IProviderTranscriptAdapter
         var entries = new List<ImportedTranscriptEntry>();
         string? title = null;
         string? model = null;
+
+        if (fileTruncated)
+            model = InspectHeader(transcriptPath, expectedSessionId, ct);
 
         foreach (var line in lines)
         {
@@ -413,6 +418,60 @@ internal sealed class CodexTranscriptAdapter : IProviderTranscriptAdapter
         }
 
         return ProviderTranscriptRegistry.Finish(entries, maxEntries, fileTruncated, title, model);
+    }
+
+    private static string? InspectHeader(string transcriptPath, string? expectedSessionId, CancellationToken ct)
+    {
+        using var stream = new FileStream(transcriptPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        var readLen = (int)Math.Min(stream.Length, HeaderScanBytes);
+        if (readLen <= 0) return null;
+
+        var buffer = new byte[readLen];
+        var filled = 0;
+        while (filled < readLen)
+        {
+            ct.ThrowIfCancellationRequested();
+            var n = stream.Read(buffer, filled, readLen - filled);
+            if (n == 0) break;
+            filled += n;
+        }
+
+        string? model = null;
+        var seenMeta = false;
+        using var reader = new StreamReader(new MemoryStream(buffer, 0, filled, writable: false), Encoding.UTF8);
+        while (reader.ReadLine() is { } line)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (string.IsNullOrWhiteSpace(line)) continue;
+            JsonDocument doc;
+            try { doc = JsonDocument.Parse(line); }
+            catch (JsonException) { continue; }
+
+            using (doc)
+            {
+                var root = doc.RootElement;
+                if (root.ValueKind != JsonValueKind.Object) continue;
+                var type = root.TryGetProperty("type", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() : null;
+                if (!root.TryGetProperty("payload", out var payload) || payload.ValueKind != JsonValueKind.Object) continue;
+
+                if (type == "session_meta")
+                {
+                    seenMeta = true;
+                    if (expectedSessionId is not null &&
+                        payload.TryGetProperty("id", out var metaId) && metaId.ValueKind == JsonValueKind.String &&
+                        !string.Equals(metaId.GetString(), expectedSessionId, StringComparison.Ordinal))
+                        throw new CallFailed("Transcript file belongs to a different session.", "transcript_mismatch");
+                }
+                else if (type == "turn_context" && model is null &&
+                         payload.TryGetProperty("model", out var turnModel) && turnModel.ValueKind == JsonValueKind.String)
+                {
+                    model = turnModel.GetString();
+                }
+
+                if (seenMeta && model is not null) break;
+            }
+        }
+        return model;
     }
 
     private static bool MatchesParent(string file, string parentId, CancellationToken ct)

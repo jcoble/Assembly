@@ -1,8 +1,16 @@
 using System.Text.Json;
 using Assembly.Application.Common.Calls;
+using Assembly.Application.Common.Machines;
+using Assembly.Application.Features.Chat.Rows;
+using Assembly.Application.Features.Chat.Sessions;
 using Assembly.Application.Features.Workflows;
 using Assembly.Application.Features.Workflows.Contracts;
+using Assembly.Desktop.Serve;
+using Assembly.Infrastructure.Machines;
+using Assembly.Infrastructure.Remote;
 using Assembly.Infrastructure.Workflows;
+using Assembly.Tests.Features.Chat.Sessions;
+using Microsoft.Data.Sqlite;
 
 namespace Assembly.Tests.Draft.Board;
 
@@ -95,6 +103,87 @@ public sealed class BoardOwnerMutationsTests
         finally
         {
             f.Topics.Unsubscribe(sub);
+        }
+    }
+
+    [Fact]
+    public async Task ReadOwnerState_queries_connected_remote_machines_even_without_a_mirror_and_tags_machine_names()
+    {
+        var temp = Directory.CreateTempSubdirectory("assembly-board-remote-owner-state-");
+        try
+        {
+            var remoteHome = Path.Combine(temp.FullName, "remote-home");
+            Directory.CreateDirectory(remoteHome);
+            await using var remoteBackend = await DesktopBackend.StartAsync(
+                remoteHome, "remote-token", 0, new FakeLauncher(), TextWriter.Null);
+
+            using (var conn = new SqliteConnection($"Data Source={Path.Combine(remoteHome, "assembly.db")};Mode=ReadWrite"))
+            {
+                conn.Open();
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = """
+                    INSERT INTO board_tasks(machine_id, task_key, creator_session_id, project, title, summary, state, task_url, pr_url, started_at, ended_at, updated_at, revision)
+                    VALUES('local', 'REMOTE-1', 'creator-1', 'proj', 'Remote task', 'Summary', 'waiting', NULL, NULL, 1000, NULL, 1000, 1)
+                    """;
+                cmd.ExecuteNonQuery();
+            }
+
+            using var localFixture = new BoardQueryTests.Fixture();
+            var localOwnerStore = BoardOwnerStore.Open(localFixture.Db, localFixture.Time);
+            var localRows = RowStore.Open(localFixture.Db);
+            var localSessions = SessionStore.Open(localFixture.Db, localFixture.Time, localFixture.Folder);
+            using var localHub = new LiveHub(localRows, topics: localFixture.Topics);
+            var remoteStatus = new MachineStatus(localFixture.Topics, []);
+            await using var remoteMachine = new RemoteMachine(
+                "workbox-extra",
+                remoteBackend.Address,
+                "remote-token",
+                localHub,
+                localSessions,
+                TextWriter.Null,
+                remoteStatus,
+                topics: localFixture.Topics,
+                time: TimeProvider.System);
+            await remoteMachine.ProbeAsync(CancellationToken.None);
+
+            var calls = new WorkflowCalls(
+                localFixture.Queries,
+                (_, _) => Task.FromResult(new BoardAnswerResult("local", "t", "q", 1, "k", 0)),
+                mirror: null,
+                ownerStore: localOwnerStore,
+                connections: null,
+                activeRemotes: () => [("workbox-extra", remoteMachine)]);
+
+            var owner = new CallContext(default, "t", Peer: new OwnerPeer());
+            var snoozeApply = await calls.PrepareChangeCardAsync(
+                new("workbox-extra", "REMOTE-1", "snooze", 5_555_000L), owner);
+            var snoozed = localFixture.Db.Writer.Write("test.remote.snooze", snoozeApply);
+            Assert.True(snoozed.Changed);
+            Assert.Equal("workbox-extra", snoozed.MachineId);
+
+            var noteApply = await calls.PrepareAddNoteAsync(
+                new("workbox-extra", "card:REMOTE-1", "Remote note survives reload", 6_000L), owner);
+            var added = localFixture.Db.Writer.Write("test.remote.note", noteApply);
+            Assert.True(added.Added);
+            Assert.Equal("workbox-extra", added.Note.MachineId);
+
+            var allState = await calls.ReadOwnerStateAsync(new(null), owner);
+            var ov = Assert.Single(allState.CardOverrides);
+            Assert.Equal("workbox-extra", ov.MachineId);
+            Assert.Equal("REMOTE-1", ov.TaskKey);
+            Assert.Equal(5_555_000L, ov.SnoozedUntilMs);
+
+            var note = Assert.Single(allState.Notes);
+            Assert.Equal("workbox-extra", note.MachineId);
+            Assert.Equal("Remote note survives reload", note.Body);
+
+            var filteredLocal = await calls.ReadOwnerStateAsync(new("local"), owner);
+            Assert.Empty(filteredLocal.CardOverrides);
+            Assert.Empty(filteredLocal.Notes);
+        }
+        finally
+        {
+            temp.Delete(recursive: true);
         }
     }
 }

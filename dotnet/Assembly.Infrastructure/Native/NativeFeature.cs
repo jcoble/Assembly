@@ -42,7 +42,7 @@ internal sealed class NativeFeature(
             throw new CallFailed("Owner access is required.", "forbidden");
 
         call.Cancellation.ThrowIfCancellationRequested();
-        var (fullPath, isDirectory) = HostReveal.ValidatePath(args.Path, args.Machine);
+        var (fullPath, isDirectory) = HostReveal.ValidateOpenPath(args.Path, args.Machine);
         var command = HostReveal.BuildOpenCommand(fullPath, isDirectory, _isMacOs(), _isLinux(), _display);
         await _run(command, call.Cancellation);
         return new OpenPathResult(true, fullPath);

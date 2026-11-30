@@ -243,9 +243,9 @@ internal sealed class SessionContextFeature(
                 var line = lines[i].Trim();
                 if (string.IsNullOrEmpty(line)) continue;
                 if (!line.StartsWith("Attached image: ", StringComparison.Ordinal)) break;
-                var refPath = line["Attached image: ".Length..].Trim();
+                var (refPath, label) = ParseAttachedImageLine(line["Attached image: ".Length..]);
                 if (!string.IsNullOrEmpty(refPath))
-                    Add(refPath, Path.GetFileName(refPath));
+                    Add(refPath, label ?? Path.GetFileName(refPath));
             }
         }
 
@@ -305,6 +305,24 @@ internal sealed class SessionContextFeature(
         {
             return (mime, size, null);
         }
+    }
+
+    private static (string Path, string? Label) ParseAttachedImageLine(string raw)
+    {
+        var trimmed = raw.Trim();
+        if (string.IsNullOrEmpty(trimmed)) return ("", null);
+        if (trimmed.EndsWith(')'))
+        {
+            var open = trimmed.LastIndexOf(" (", StringComparison.Ordinal);
+            if (open > 0)
+            {
+                var path = trimmed[..open].TrimEnd();
+                var label = trimmed[(open + 2)..^1].Trim();
+                if (!string.IsNullOrEmpty(path) && !string.IsNullOrEmpty(label))
+                    return (path, label);
+            }
+        }
+        return (trimmed, null);
     }
 
     private static bool IsSafeSessionFolderName(string sessionId) =>

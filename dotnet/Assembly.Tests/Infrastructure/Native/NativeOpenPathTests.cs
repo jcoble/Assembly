@@ -83,4 +83,71 @@ public sealed class NativeOpenPathTests
             temp.Delete(recursive: true);
         }
     }
+
+    [Fact]
+    public async Task OpenPath_refuses_executables_scripts_application_bundles_and_symlinks_to_executables()
+    {
+        var temp = Directory.CreateTempSubdirectory("assembly-openpath-exec-");
+        try
+        {
+            var commandScript = Path.Combine(temp.FullName, "run.command");
+            await File.WriteAllTextAsync(commandScript, "#!/bin/sh\necho hi\n");
+
+            var shellScript = Path.Combine(temp.FullName, "deploy.sh");
+            await File.WriteAllTextAsync(shellScript, "#!/bin/sh\necho hi\n");
+
+            var desktopFile = Path.Combine(temp.FullName, "launcher.desktop");
+            await File.WriteAllTextAsync(desktopFile, "[Desktop Entry]\nType=Application\n");
+
+            var appBundle = Path.Combine(temp.FullName, "Calculator.app");
+            Directory.CreateDirectory(appBundle);
+
+            var workflowBundle = Path.Combine(temp.FullName, "Auto.workflow");
+            Directory.CreateDirectory(workflowBundle);
+
+            var chmodExec = Path.Combine(temp.FullName, "plain.txt");
+            await File.WriteAllTextAsync(chmodExec, "#!/bin/sh\necho hi\n");
+            if (!OperatingSystem.IsWindows())
+                File.SetUnixFileMode(chmodExec, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+
+            var symlinkToScript = Path.Combine(temp.FullName, "innocent.txt");
+            File.CreateSymbolicLink(symlinkToScript, shellScript);
+
+            var launched = 0;
+            var feature = new NativeFeature(
+                TimeProvider.System,
+                run: (_, _) => { launched++; return Task.CompletedTask; },
+                display: () => ":99",
+                isMacOs: () => false,
+                isLinux: () => true);
+            var owner = new CallContext(default, "t", Peer: new OwnerPeer());
+
+            foreach (var blocked in new[] { commandScript, shellScript, desktopFile, appBundle, workflowBundle, symlinkToScript })
+            {
+                var err = await Assert.ThrowsAsync<CallFailed>(() => feature.OpenPathAsync(new(blocked), owner));
+                Assert.Equal("executable_path", err.Reason);
+            }
+
+            if (!OperatingSystem.IsWindows())
+            {
+                var chmodErr = await Assert.ThrowsAsync<CallFailed>(() => feature.OpenPathAsync(new(chmodExec), owner));
+                Assert.Equal("executable_path", chmodErr.Reason);
+            }
+
+            Assert.Equal(0, launched);
+
+            // Regular log file and non-bundle directory remain openable.
+            var safeLog = Path.Combine(temp.FullName, "session.jsonl");
+            await File.WriteAllTextAsync(safeLog, "{}\n");
+            var logResult = await feature.OpenPathAsync(new(safeLog), owner);
+            Assert.True(logResult.Opened);
+            var dirResult = await feature.OpenPathAsync(new(temp.FullName), owner);
+            Assert.True(dirResult.Opened);
+            Assert.Equal(2, launched);
+        }
+        finally
+        {
+            temp.Delete(recursive: true);
+        }
+    }
 }

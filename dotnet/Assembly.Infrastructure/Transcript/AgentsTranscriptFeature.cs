@@ -245,8 +245,9 @@ internal sealed class AgentsTranscriptFeature(
             LIMIT $limit
             """, r => (Seq: r.Long(0), Kind: r.Text(1), Payload: r.Text(2), CreatedAt: r.Long(3)), args);
 
-        var truncated = rawRows.Count > limit;
-        if (truncated) rawRows.RemoveAt(rawRows.Count - 1);
+        var queryTruncated = rawRows.Count > limit;
+        var truncated = queryTruncated;
+        if (queryTruncated) rawRows.RemoveAt(rawRows.Count - 1);
         rawRows.Reverse();
 
         var entries = new List<ChildTranscriptEntry>(rawRows.Count);
@@ -266,7 +267,20 @@ internal sealed class AgentsTranscriptFeature(
             totalBytes += entryBytes;
         }
 
-        return (entries, entries.Count, truncated);
+        var total = entries.Count;
+        if (truncated)
+        {
+            var countArgs = remoteMachine is null
+                ? new SqlArg[] { new("$session", sessionId) }
+                : [new("$machine", remoteMachine), new("$session", sessionId)];
+            var rowCount = scope.QueryFirst($"""
+                SELECT COUNT(*) FROM {table}
+                WHERE {whereMachine}session_id=$session AND kind IN ('user','message','tool','error')
+                """, r => r.Long(0), countArgs);
+            total = (int)Math.Min(int.MaxValue, Math.Max(rowCount, entries.Count));
+        }
+
+        return (entries, total, truncated);
     }
 
     private static ChildTranscriptEntry? SummarizeRow(long seq, string kind, string payloadJson, long createdAtMs)
@@ -393,11 +407,12 @@ internal sealed class AgentsTranscriptFeature(
             foreach (var pair in descriptor.Env) env[pair.Key] = pair.Value;
         }
 
-        var providerHome = AccountContext.ConfigHome(descriptor.VendorFamily, env);
+        var family = string.IsNullOrWhiteSpace(descriptor.VendorFamily) ? descriptor.Id : descriptor.VendorFamily;
+        var providerHome = AccountContext.ConfigHome(family, env);
         if (string.IsNullOrWhiteSpace(providerHome) || !Directory.Exists(providerHome)) return null;
 
         var nativeChildId = sessionChild?.AcpSessionId ?? subagentRow?.ItemId ?? childId;
-        var adapter = ProviderTranscriptRegistry.ForVendorFamily(descriptor.VendorFamily);
+        var adapter = ProviderTranscriptRegistry.ForVendorFamily(family);
         var path = adapter.DiscoverChildTranscript(providerHome, parent.Acp ?? "", nativeChildId, ct);
         if (path is null || !File.Exists(path)) return null;
 

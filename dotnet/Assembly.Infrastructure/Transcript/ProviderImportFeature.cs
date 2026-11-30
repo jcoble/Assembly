@@ -95,7 +95,8 @@ internal sealed class ProviderImportFeature(
         if (fileInfo.Length > MaxTranscriptFileBytes)
             throw new CallFailed("Transcript file exceeds the maximum import size.", "too_large");
 
-        var adapter = ProviderTranscriptRegistry.ForVendorFamily(descriptor.VendorFamily);
+        var family = string.IsNullOrWhiteSpace(descriptor.VendorFamily) ? descriptor.Id : descriptor.VendorFamily;
+        var adapter = ProviderTranscriptRegistry.ForVendorFamily(family);
         var parsed = adapter.ReadEntries(transcriptPath, args.NativeSessionId, MaxImportedEntries, MaxReadTailBytes, MaxEntryTextChars, call.Cancellation);
         call.Cancellation.ThrowIfCancellationRequested();
 
@@ -328,13 +329,14 @@ internal sealed class ProviderImportFeature(
                 env[pair.Key] = pair.Value;
         }
 
-        if (AccountContext.ConfigHome(descriptor.VendorFamily, env) is { } configHome && Directory.Exists(configHome))
+        var family = string.IsNullOrWhiteSpace(descriptor.VendorFamily) ? descriptor.Id : descriptor.VendorFamily;
+        if (AccountContext.ConfigHome(family, env) is { } configHome && Directory.Exists(configHome))
             roots.Add(WorkflowPaths.Canonical(configHome, "providerHome"));
 
         var userHome = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        if (!string.IsNullOrWhiteSpace(userHome) && !string.IsNullOrWhiteSpace(descriptor.VendorFamily))
+        if (!string.IsNullOrWhiteSpace(userHome) && !string.IsNullOrWhiteSpace(family))
         {
-            var defaultFolder = Path.Combine(userHome, AccountContext.DefaultHomeFolder(descriptor.VendorFamily));
+            var defaultFolder = Path.Combine(userHome, AccountContext.DefaultHomeFolder(family));
             if (Directory.Exists(defaultFolder))
                 roots.Add(WorkflowPaths.Canonical(defaultFolder, "providerHome"));
         }

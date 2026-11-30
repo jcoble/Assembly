@@ -3,7 +3,9 @@ using System.Diagnostics;
 using System.Text;
 using Assembly.Application.Common.Agents;
 using Assembly.Application.Common.Calls;
+using Assembly.Engine.Workflows.Definitions;
 using Assembly.Infrastructure.Common.Processes;
+using Assembly.Infrastructure.Engine.Workflows;
 
 namespace Assembly.Infrastructure.Native;
 
@@ -17,6 +19,23 @@ internal static class HostReveal
     private const string RemotePrefix = "assembly-remote://";
     internal static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan PipeDrainGrace = TimeSpan.FromMilliseconds(200);
+
+    private static readonly HashSet<string> BlockedBundleExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".app", ".workflow", ".bundle", ".action", ".pkg", ".mpkg", ".prefpane",
+        ".qlgenerator", ".saver", ".wdgt", ".framework", ".kext", ".plugin", ".xpc", ".scptd"
+    };
+
+    private static readonly HashSet<string> BlockedExecutableExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".app", ".command", ".sh", ".bash", ".zsh", ".csh", ".ksh", ".fish",
+        ".scpt", ".scptd", ".applescript", ".workflow", ".action", ".bundle",
+        ".pkg", ".mpkg", ".dmg", ".iso", ".desktop", ".appimage", ".run",
+        ".exe", ".bat", ".cmd", ".com", ".msi", ".ps1", ".vbs", ".vbe",
+        ".js", ".jse", ".mjs", ".cjs", ".wsf", ".wsh", ".scr", ".pif", ".hta",
+        ".jar", ".bin", ".elf", ".out", ".so", ".dylib", ".dll",
+        ".py", ".rb", ".pl", ".php", ".lnk", ".url", ".webloc", ".inetloc", ".terminal"
+    };
 
     internal static (string FullPath, bool IsDirectory) ValidatePath(string? path, string? machine)
     {
@@ -50,6 +69,49 @@ internal static class HostReveal
             throw new CallFailed("That path does not exist on this machine.", "not_found");
 
         return (fullPath, isDirectory);
+    }
+
+    internal static (string FullPath, bool IsDirectory) ValidateOpenPath(string? path, string? machine)
+    {
+        var (fullPath, _) = ValidatePath(path, machine);
+
+        string canonicalPath;
+        try { canonicalPath = WorkflowPaths.Canonical(fullPath, "path"); }
+        catch (WorkflowFieldException error) { throw new CallBadArguments(error.Message); }
+
+        var isDirectory = Directory.Exists(canonicalPath);
+        var isFile = !isDirectory && File.Exists(canonicalPath);
+        if (!isDirectory && !isFile)
+            throw new CallFailed("That path does not exist on this machine.", "not_found");
+
+        var requestedExt = Path.GetExtension(Path.TrimEndingDirectorySeparator(fullPath));
+        var canonicalExt = Path.GetExtension(Path.TrimEndingDirectorySeparator(canonicalPath));
+
+        if (isDirectory)
+        {
+            if (BlockedBundleExtensions.Contains(requestedExt) || BlockedBundleExtensions.Contains(canonicalExt))
+                throw new CallFailed("Application bundles and packages cannot be opened directly.", "executable_path");
+            return (canonicalPath, true);
+        }
+
+        if (BlockedExecutableExtensions.Contains(requestedExt) || BlockedExecutableExtensions.Contains(canonicalExt))
+            throw new CallFailed("Executable files and scripts cannot be opened directly.", "executable_path");
+
+        if (!OperatingSystem.IsWindows())
+        {
+            try
+            {
+                var mode = File.GetUnixFileMode(canonicalPath);
+                if ((mode & (UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute)) != 0)
+                    throw new CallFailed("Executable files cannot be opened directly.", "executable_path");
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+            {
+                throw new CallFailed("Could not verify permissions for that file.", "launch_failed");
+            }
+        }
+
+        return (canonicalPath, false);
     }
 
     internal static RevealCommand BuildCommand(

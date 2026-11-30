@@ -16,13 +16,14 @@ public sealed class WorkflowCalls : IFeature
     private readonly RemoteWorkflowMirror? _mirror;
     private readonly BoardOwnerStore? _ownerStore;
     private readonly RemoteConnections? _connections;
+    private readonly Func<IReadOnlyList<(string Name, RemoteMachine Machine)>>? _activeRemotes;
 
     public WorkflowCalls(
         WorkflowQueries queries,
         Func<BoardAnswerArgs, CancellationToken, Task<BoardAnswerResult>> answer,
         RemoteWorkflowMirror? mirror = null,
         BoardOwnerStore? ownerStore = null)
-        : this(queries, answer, mirror, ownerStore, null)
+        : this(queries, answer, mirror, ownerStore, null, null)
     {
     }
 
@@ -31,14 +32,22 @@ public sealed class WorkflowCalls : IFeature
         Func<BoardAnswerArgs, CancellationToken, Task<BoardAnswerResult>> answer,
         RemoteWorkflowMirror? mirror,
         BoardOwnerStore? ownerStore,
-        RemoteConnections? connections)
+        RemoteConnections? connections,
+        Func<IReadOnlyList<(string Name, RemoteMachine Machine)>>? activeRemotes = null)
     {
         _queries = queries;
         _answer = answer;
         _mirror = mirror;
         _ownerStore = ownerStore;
         _connections = connections;
+        _activeRemotes = activeRemotes;
     }
+
+    private IReadOnlyList<(string Name, RemoteMachine Machine)> ActiveRemotes() =>
+        _activeRemotes?.Invoke() ?? _connections?.ActiveMachines() ?? [];
+
+    private RemoteMachine? FindRemote(string machine) =>
+        _connections?.ByName(machine) ?? ActiveRemotes().FirstOrDefault(entry => entry.Name == machine).Machine;
 
     public void Register(ICallRegistry calls)
     {
@@ -76,7 +85,7 @@ public sealed class WorkflowCalls : IFeature
         }
     }
 
-    private async Task<Func<IWriteScope, BoardChangeCardResult>> PrepareChangeCardAsync(
+    internal async Task<Func<IWriteScope, BoardChangeCardResult>> PrepareChangeCardAsync(
         BoardChangeCardArgs args, CallContext call)
     {
         if (call.Peer is not OwnerPeer)
@@ -93,7 +102,7 @@ public sealed class WorkflowCalls : IFeature
             return _ => remoteResult;
         }
 
-        if (_connections?.ByName(machine) is { } remote)
+        if (FindRemote(machine) is { } remote)
         {
             var payload = JsonSerializer.SerializeToElement(
                 args with { MachineId = "local" },
@@ -107,7 +116,7 @@ public sealed class WorkflowCalls : IFeature
         throw new MachineUnreachable(machine, "Unknown Board source");
     }
 
-    private async Task<Func<IWriteScope, BoardAddNoteResult>> PrepareAddNoteAsync(
+    internal async Task<Func<IWriteScope, BoardAddNoteResult>> PrepareAddNoteAsync(
         BoardAddNoteArgs args, CallContext call)
     {
         if (call.Peer is not OwnerPeer)
@@ -124,7 +133,7 @@ public sealed class WorkflowCalls : IFeature
             return _ => remoteResult;
         }
 
-        if (_connections?.ByName(machine) is { } remote)
+        if (FindRemote(machine) is { } remote)
         {
             var payload = JsonSerializer.SerializeToElement(
                 args with { MachineId = "local" },
@@ -138,21 +147,24 @@ public sealed class WorkflowCalls : IFeature
         throw new MachineUnreachable(machine, "Unknown Board source");
     }
 
-    private async Task<BoardOwnerStateResult> ReadOwnerStateAsync(BoardOwnerStateArgs args, CallContext call)
+    internal async Task<BoardOwnerStateResult> ReadOwnerStateAsync(BoardOwnerStateArgs args, CallContext call)
     {
         if (call.Peer is not OwnerPeer)
             throw new CallFailed("Owner access is required.", "forbidden");
 
         call.Cancellation.ThrowIfCancellationRequested();
-        var local = _ownerStore!.ReadOwnerState(args.MachineId, call.Cancellation);
-        if (!string.IsNullOrWhiteSpace(args.MachineId) && args.MachineId == "local")
+        var filterMachine = string.IsNullOrWhiteSpace(args.MachineId) ? null : args.MachineId.Trim();
+        var local = _ownerStore!.ReadOwnerState(filterMachine, call.Cancellation);
+        if (filterMachine == "local")
             return local;
 
         var overrides = new List<BoardCardOverride>(local.CardOverrides);
         var notes = new List<BoardOwnerNote>(local.Notes);
+        var queried = new HashSet<string>(StringComparer.Ordinal);
 
-        if (_mirror is not null && (string.IsNullOrWhiteSpace(args.MachineId) || args.MachineId == _mirror.Name))
+        if (_mirror is not null && (filterMachine is null || filterMachine == _mirror.Name))
         {
+            queried.Add(_mirror.Name);
             try
             {
                 var remoteState = await _mirror.OwnerStateAsync(call.Cancellation).ConfigureAwait(false);
@@ -162,6 +174,38 @@ public sealed class WorkflowCalls : IFeature
             catch (Exception error) when (error is MachineUnreachable or CallFailed)
             {
                 // Offline remote board stays degraded rather than blocking local owner state.
+            }
+        }
+
+        IEnumerable<(string Name, RemoteMachine Machine)> targets;
+        if (filterMachine is not null)
+        {
+            targets = !queried.Contains(filterMachine) && FindRemote(filterMachine) is { } single
+                ? [(filterMachine, single)]
+                : [];
+        }
+        else
+        {
+            targets = ActiveRemotes().Where(entry => !queried.Contains(entry.Name));
+        }
+
+        var remoteArgs = JsonSerializer.SerializeToElement(
+            new BoardOwnerStateArgs("local"),
+            WorkflowJson.Default.BoardOwnerStateArgs);
+        foreach (var (name, remote) in targets)
+        {
+            call.Cancellation.ThrowIfCancellationRequested();
+            try
+            {
+                var raw = await remote.CallAsync("board", "ownerState", remoteArgs, false, call.Cancellation).ConfigureAwait(false);
+                var remoteState = raw.Deserialize(WorkflowJson.Default.BoardOwnerStateResult);
+                if (remoteState is null) continue;
+                overrides.AddRange(remoteState.CardOverrides.Select(o => o with { MachineId = name }));
+                notes.AddRange(remoteState.Notes.Select(n => n with { MachineId = name }));
+            }
+            catch (Exception error) when (error is MachineUnreachable or CallFailed)
+            {
+                // Offline or older remote stays degraded rather than blocking local owner state.
             }
         }
 
