@@ -28,7 +28,8 @@ internal sealed record UsageSourceCursor(
     string SourceKey,
     string FileIdentity,
     long ByteOffset,
-    long UpdatedAtMicros);
+    long UpdatedAtMicros,
+    string? LastModel = null);
 
 /// <summary>
 /// SQL-backed usage analytics store over <c>engine_usage</c> (joined with <c>engine_session</c>) and
@@ -75,6 +76,7 @@ internal sealed partial class UsageHistoryStore
             file_identity TEXT NOT NULL,
             byte_offset INTEGER NOT NULL,
             updated_at_micros INTEGER NOT NULL,
+            last_model TEXT NULL,
             PRIMARY KEY(provider, provider_instance_id, source_kind, source_key)
         );
 
@@ -130,6 +132,12 @@ internal sealed partial class UsageHistoryStore
         _db.Writer.Write("usage.schema", scope =>
         {
             scope.Execute(SchemaSql);
+            var hasLastModel = scope.Query(
+                "PRAGMA table_info(usage_history_cursors)",
+                row => row.Text(1))
+                .Any(col => string.Equals(col, "last_model", StringComparison.OrdinalIgnoreCase));
+            if (!hasLastModel)
+                scope.Execute("ALTER TABLE usage_history_cursors ADD COLUMN last_model TEXT NULL;");
             foreach (var rate in SeedRates)
             {
                 scope.Execute(
@@ -156,7 +164,7 @@ internal sealed partial class UsageHistoryStore
     {
         var list = _db.Query(
             """
-            SELECT provider, provider_instance_id, source_kind, source_key, file_identity, byte_offset, updated_at_micros
+            SELECT provider, provider_instance_id, source_kind, source_key, file_identity, byte_offset, updated_at_micros, last_model
             FROM usage_history_cursors
             """,
             row => new UsageSourceCursor(
@@ -166,7 +174,8 @@ internal sealed partial class UsageHistoryStore
                 row.Text(3),
                 row.Text(4),
                 row.Long(5),
-                row.Long(6)),
+                row.Long(6),
+                row.IsNull(7) ? null : row.Text(7)),
             ct);
         var map = new Dictionary<string, UsageSourceCursor>(list.Count, StringComparer.Ordinal);
         foreach (var item in list)
@@ -223,12 +232,13 @@ internal sealed partial class UsageHistoryStore
         scope.Execute(
             """
             INSERT INTO usage_history_cursors(
-                provider, provider_instance_id, source_kind, source_key, file_identity, byte_offset, updated_at_micros)
-            VALUES ($provider, $instance, $kind, $sourceKey, $identity, $offset, $updated)
+                provider, provider_instance_id, source_kind, source_key, file_identity, byte_offset, updated_at_micros, last_model)
+            VALUES ($provider, $instance, $kind, $sourceKey, $identity, $offset, $updated, $lastModel)
             ON CONFLICT(provider, provider_instance_id, source_kind, source_key) DO UPDATE SET
                 file_identity = excluded.file_identity,
                 byte_offset = excluded.byte_offset,
-                updated_at_micros = excluded.updated_at_micros;
+                updated_at_micros = excluded.updated_at_micros,
+                last_model = excluded.last_model;
             """,
             new SqlArg("$provider", cursor.Provider),
             new SqlArg("$instance", cursor.InstanceId),
@@ -236,7 +246,8 @@ internal sealed partial class UsageHistoryStore
             new SqlArg("$sourceKey", cursor.SourceKey),
             new SqlArg("$identity", cursor.FileIdentity),
             new SqlArg("$offset", cursor.ByteOffset),
-            new SqlArg("$updated", cursor.UpdatedAtMicros));
+            new SqlArg("$updated", cursor.UpdatedAtMicros),
+            new SqlArg("$lastModel", cursor.LastModel));
     }
 
     internal static string CursorKey(string provider, string instanceId, string sourceKind, string sourceKey) =>
@@ -254,7 +265,7 @@ internal sealed partial class UsageHistoryStore
                 COALESCE(NULLIF(TRIM(s.provider), ''), 'engine') AS provider,
                 COALESCE(NULLIF(TRIM(s.model), ''), 'unknown') AS model,
                 s.project_id AS project_id,
-                u.session_id AS owned_id,
+                COALESCE(NULLIF(TRIM(s.provider_session_id), ''), u.session_id) AS owned_id,
                 u.provider_turn_id AS turn_id,
                 u.run_id AS workflow_id,
                 COALESCE(u.created_ms, u.updated_ms) * 1000 AS occurred_at_micros,
@@ -278,6 +289,22 @@ internal sealed partial class UsageHistoryStore
                   FROM engine_session es
                   JOIN engine_usage eu ON eu.session_id = es.id
                   WHERE es.provider_session_id = h.owned_id
+                    AND (
+                        (
+                            NULLIF(TRIM(eu.provider_turn_id), '') IS NOT NULL
+                            AND (eu.provider_turn_id = h.turn_id OR eu.provider_turn_id = h.source_event_id)
+                        )
+                        OR (
+                            eu.created_ms < eu.updated_ms
+                            AND h.occurred_at_micros BETWEEN eu.created_ms * 1000 AND eu.updated_ms * 1000
+                        )
+                        OR (
+                            ABS(h.occurred_at_micros - COALESCE(eu.created_ms, eu.updated_ms) * 1000) <= 120000000
+                            AND (h.input_tokens + h.cache_read_tokens + h.cache_write_tokens) = COALESCE(eu.input_tokens, 0)
+                            AND h.output_tokens = COALESCE(eu.output_tokens, 0)
+                            AND (h.cache_read_tokens + h.cache_write_tokens) = COALESCE(eu.cached_tokens, 0)
+                        )
+                    )
               )
               """
             : "";

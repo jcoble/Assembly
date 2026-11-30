@@ -15,7 +15,7 @@ internal sealed class UsageHistoryIndexer
     private const int HeaderBytes = 64 * 1024;
     private const int IdentityHeaderBytes = 4 * 1024;
 
-    private delegate void SourceParser(
+    private delegate string? SourceParser(
         string provider,
         string sourceKind,
         string sourceKey,
@@ -23,6 +23,7 @@ internal sealed class UsageHistoryIndexer
         byte[] chunkBytes,
         int chunkLength,
         long chunkStartOffset,
+        string? initialModel,
         long nowMicros,
         List<UsageIndexedEvent> output);
 
@@ -80,10 +81,17 @@ internal sealed class UsageHistoryIndexer
                 var read = await ReadIncrementalAsync(file, previous, ct);
                 if (read is null) continue;
 
+                var initialModel = previous is not null &&
+                    previous.FileIdentity == read.Value.FileIdentity &&
+                    read.Value.ChunkStartOffset > 0
+                    ? previous.LastModel
+                    : null;
+
                 var events = new List<UsageIndexedEvent>();
+                var lastModel = initialModel;
                 if (read.Value.ChunkLength > 0)
                 {
-                    spec.Parse(
+                    lastModel = spec.Parse(
                         spec.Provider,
                         spec.SourceKind,
                         sourceKey,
@@ -91,6 +99,7 @@ internal sealed class UsageHistoryIndexer
                         read.Value.ChunkBytes,
                         read.Value.ChunkLength,
                         read.Value.ChunkStartOffset,
+                        initialModel,
                         nowMicros,
                         events);
                 }
@@ -102,11 +111,13 @@ internal sealed class UsageHistoryIndexer
                     sourceKey,
                     read.Value.FileIdentity,
                     read.Value.NextOffset,
-                    nowMicros);
+                    nowMicros,
+                    lastModel);
 
                 if (previous is not null &&
                     previous.FileIdentity == nextCursor.FileIdentity &&
                     previous.ByteOffset == nextCursor.ByteOffset &&
+                    previous.LastModel == nextCursor.LastModel &&
                     events.Count == 0)
                     continue;
 
@@ -189,7 +200,7 @@ internal sealed class UsageHistoryIndexer
         }
     }
 
-    private static void ParseClaudeJsonl(
+    private static string? ParseClaudeJsonl(
         string provider,
         string sourceKind,
         string sourceKey,
@@ -197,6 +208,7 @@ internal sealed class UsageHistoryIndexer
         byte[] chunkBytes,
         int chunkLength,
         long chunkStartOffset,
+        string? initialModel,
         long nowMicros,
         List<UsageIndexedEvent> output)
     {
@@ -245,9 +257,10 @@ internal sealed class UsageHistoryIndexer
             }
             catch (JsonException) { }
         }
+        return initialModel;
     }
 
-    private static void ParseCodexJsonl(
+    private static string? ParseCodexJsonl(
         string provider,
         string sourceKind,
         string sourceKey,
@@ -255,10 +268,12 @@ internal sealed class UsageHistoryIndexer
         byte[] chunkBytes,
         int chunkLength,
         long chunkStartOffset,
+        string? initialModel,
         long nowMicros,
         List<UsageIndexedEvent> output)
     {
-        var (ownedId, cwd, model) = ReadCodexHeaderContext(filePath);
+        var (ownedId, cwd, headerModel) = ReadCodexHeaderContext(filePath, chunkStartOffset, readTailModel: string.IsNullOrWhiteSpace(initialModel));
+        var model = !string.IsNullOrWhiteSpace(initialModel) ? initialModel : headerModel;
         foreach (var (lineByteOffset, rawLine) in EnumerateUtf8Lines(chunkBytes, chunkLength, chunkStartOffset))
         {
             var line = rawLine.Trim();
@@ -310,6 +325,7 @@ internal sealed class UsageHistoryIndexer
             }
             catch (JsonException) { }
         }
+        return model;
     }
 
     private static IEnumerable<(long LineByteOffset, string Line)> EnumerateUtf8Lines(
@@ -331,7 +347,10 @@ internal sealed class UsageHistoryIndexer
         }
     }
 
-    private static (string? SessionId, string? Cwd, string? Model) ReadCodexHeaderContext(string filePath)
+    private static (string? SessionId, string? Cwd, string? Model) ReadCodexHeaderContext(
+        string filePath,
+        long chunkStartOffset,
+        bool readTailModel)
     {
         string? sessionId = null;
         string? cwd = null;
@@ -339,7 +358,8 @@ internal sealed class UsageHistoryIndexer
         try
         {
             using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            var buffer = new byte[Math.Min(stream.Length, HeaderBytes)];
+            var prefixCap = chunkStartOffset > 0 ? Math.Min(chunkStartOffset, HeaderBytes) : Math.Min(stream.Length, HeaderBytes);
+            var buffer = new byte[prefixCap];
             var read = stream.Read(buffer, 0, buffer.Length);
             var text = Encoding.UTF8.GetString(buffer, 0, read);
             foreach (var rawLine in text.Split('\n'))
@@ -358,11 +378,37 @@ internal sealed class UsageHistoryIndexer
                     }
                     else if (type == "turn_context" && root.TryGetProperty("payload", out var ctx) && ctx.ValueKind == JsonValueKind.Object)
                     {
-                        model ??= ReadString(ctx, "model");
+                        model = ReadString(ctx, "model") ?? model;
                     }
-                    if (sessionId is not null && cwd is not null && model is not null) break;
+                    if (!readTailModel && sessionId is not null && cwd is not null) break;
                 }
                 catch (JsonException) { }
+            }
+
+            if (readTailModel && chunkStartOffset > HeaderBytes)
+            {
+                var tailStart = Math.Max(0L, chunkStartOffset - HeaderBytes);
+                var tailLen = (int)(chunkStartOffset - tailStart);
+                stream.Seek(tailStart, SeekOrigin.Begin);
+                var tailBuf = new byte[tailLen];
+                var tailRead = stream.Read(tailBuf, 0, tailLen);
+                foreach (var rawLine in Encoding.UTF8.GetString(tailBuf, 0, tailRead).Split('\n'))
+                {
+                    var line = rawLine.Trim();
+                    if (line.Length == 0 || line[0] != '{') continue;
+                    try
+                    {
+                        using var doc = JsonDocument.Parse(line);
+                        var root = doc.RootElement;
+                        if (ReadString(root, "type") == "turn_context" &&
+                            root.TryGetProperty("payload", out var ctx) &&
+                            ctx.ValueKind == JsonValueKind.Object)
+                        {
+                            model = ReadString(ctx, "model") ?? model;
+                        }
+                    }
+                    catch (JsonException) { }
+                }
             }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }

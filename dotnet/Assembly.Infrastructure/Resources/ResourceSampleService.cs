@@ -46,9 +46,7 @@ internal sealed partial class ResourceSampleService
     private readonly IResourceProcessSystem _system;
     private readonly TimeProvider _time;
     private readonly ConcurrentDictionary<string, string> _workspaceLabelCache = new(StringComparer.Ordinal);
-    private readonly Lock _gate = new();
     private long _snapshotGeneration;
-    private int[] _cachedAttributedPids = [];
     private readonly Dictionary<string, CancellationTokenSource> _activeSnapshots = new(StringComparer.Ordinal);
     private readonly Lock _snapshotGate = new();
 
@@ -79,39 +77,84 @@ internal sealed partial class ResourceSampleService
         var appRootPid = ResolveAppRootPid(byPid);
         var owners = await CollectOwnerRootsAsync(byPid, children, appRootPid, ct);
 
-        var (sample, attributedPids) = BuildSample(byPid, children, appRootPid, owners, ct);
-        lock (_gate) _cachedAttributedPids = attributedPids;
+        var (sample, _) = BuildSample(byPid, children, appRootPid, owners, ct);
         return sample;
     }
 
     internal async Task<ResourceSampleTotalsDto> ReadTotalsAsync(CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        int[] cached;
-        lock (_gate) cached = _cachedAttributedPids;
+        var processes = await _system.SnapshotProcessesAsync(ct);
+        var byPid = IndexByPid(processes);
+        var children = BuildChildrenMap(processes);
+        var appRootPid = ResolveAppRootPid(byPid);
+        var attributed = CollectAttributedPids(byPid, children, appRootPid);
 
-        if (cached.Length > 0 && cached.All(_system.IsAlive))
+        double cpu = 0;
+        long footprint = 0;
+        long rss = 0;
+        foreach (var pid in attributed)
         {
-            var processes = await _system.SnapshotProcessesAsync(ct);
-            var byPid = IndexByPid(processes);
-            if (cached.All(byPid.ContainsKey))
+            var p = byPid[pid];
+            cpu += p.CpuPercent;
+            footprint += p.PhysicalFootprintBytes;
+            rss += p.RssBytes;
+        }
+        return new ResourceSampleTotalsDto(cpu, footprint, rss, attributed.Count, 0);
+    }
+
+    private HashSet<int> CollectAttributedPids(
+        Dictionary<int, LiveProcessInfo> byPid,
+        Dictionary<int, List<int>> children,
+        int appRootPid)
+    {
+        var attributed = new HashSet<int>();
+
+        if (_terminals is not null)
+        {
+            foreach (var terminal in _terminals.List())
             {
-                double cpu = 0;
-                long footprint = 0;
-                long rss = 0;
-                foreach (var pid in cached)
+                if (terminal.ExitCode is not null || terminal.Pid <= 1 || !byPid.ContainsKey(terminal.Pid))
+                    continue;
+                foreach (var pid in DescendantDistances(terminal.Pid, children).Keys)
                 {
-                    var p = byPid[pid];
-                    cpu += p.CpuPercent;
-                    footprint += p.PhysicalFootprintBytes;
-                    rss += p.RssBytes;
+                    if (byPid.ContainsKey(pid)) attributed.Add(pid);
                 }
-                return new ResourceSampleTotalsDto(cpu, footprint, rss, cached.Length, 0);
             }
         }
 
-        var full = await ReadSampleAsync(ct);
-        return full.Totals;
+        if (children.TryGetValue(_system.OwnPid, out var directChildren))
+        {
+            foreach (var childPid in directChildren)
+            {
+                if (childPid == appRootPid || !byPid.TryGetValue(childPid, out var proc)) continue;
+                if (!IsProviderAdapterCommand(proc.CommandLine)) continue;
+                foreach (var pid in DescendantDistances(childPid, children).Keys)
+                {
+                    if (byPid.ContainsKey(pid)) attributed.Add(pid);
+                }
+            }
+        }
+
+        var addedAppDescendant = false;
+        foreach (var pid in DescendantDistances(appRootPid, children).Keys)
+        {
+            if (!byPid.ContainsKey(pid)) continue;
+            attributed.Add(pid);
+            addedAppDescendant = true;
+        }
+        if (!addedAppDescendant && byPid.ContainsKey(_system.OwnPid))
+            attributed.Add(_system.OwnPid);
+
+        return attributed;
+    }
+
+    private static bool IsProviderAdapterCommand(string commandLine)
+    {
+        var cmdLower = commandLine.ToLowerInvariant();
+        return cmdLower.Contains("acp", StringComparison.Ordinal) ||
+            cmdLower.Contains("adapter", StringComparison.Ordinal) ||
+            cmdLower.Contains("node", StringComparison.Ordinal);
     }
 
     private (ResourceSampleDto Sample, int[] AttributedPids) BuildSample(
@@ -286,11 +329,7 @@ internal sealed partial class ResourceSampleService
             {
                 if (childPid == appRootPid || claimedRoots.Contains(childPid)) continue;
                 if (!byPid.TryGetValue(childPid, out var proc)) continue;
-                var cmdLower = proc.CommandLine.ToLowerInvariant();
-                if (!cmdLower.Contains("acp", StringComparison.Ordinal) &&
-                    !cmdLower.Contains("adapter", StringComparison.Ordinal) &&
-                    !cmdLower.Contains("node", StringComparison.Ordinal))
-                    continue;
+                if (!IsProviderAdapterCommand(proc.CommandLine)) continue;
 
                 claimedRoots.Add(childPid);
                 var label = $"Provider adapter {++sidecarIndex}";

@@ -305,6 +305,133 @@ public sealed class UsageFeatureTests
         }
     }
 
+    [Fact]
+    public async Task Incremental_codex_model_switch_persists_across_refresh_without_repeating_turn_context()
+    {
+        var temp = Directory.CreateTempSubdirectory("assembly-usage-model-").FullName;
+        var codexDir = Directory.CreateDirectory(Path.Combine(temp, ".codex", "sessions", "2026", "11")).FullName;
+        var transcriptPath = Path.Combine(codexDir, "rollout-switch.jsonl");
+        try
+        {
+            using var dbFile = new TempDatabase();
+            using var db = TestDatabase.Open(dbFile.Path);
+            SeedMinimalEngineTables(db);
+            var now = new DateTimeOffset(2026, 11, 29, 16, 0, 0, TimeSpan.Zero);
+            var time = new FakeTimeProvider(now);
+            using var http = new HttpClient(new FakeQuotaHandler(_ => new HttpResponseMessage(HttpStatusCode.NotFound)));
+            using var feature = new UsageFeature(db, http, () => [], time, userHome: temp, env: _ => null);
+            var owner = new CallContext(default, "c1", Peer: new OwnerPeer());
+
+            await File.WriteAllTextAsync(transcriptPath,
+                """{"type":"session_meta","payload":{"id":"codex-switch-1","cwd":"/work/repo"}}""" + "\n" +
+                """{"type":"turn_context","payload":{"model":"model-a"}}""" + "\n" +
+                """{"type":"event_msg","timestamp":"2026-11-29T15:00:00Z","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":1000,"cached_input_tokens":0,"output_tokens":100}}}}""" + "\n" +
+                """{"type":"turn_context","payload":{"model":"model-b"}}""" + "\n");
+
+            var write1 = await feature.RefreshHistoryAsync(new(), owner);
+            db.Writer.Write("test.usage.switch1", write1);
+
+            // Append a new token_count line without repeating turn_context; it must inherit model-b.
+            await File.AppendAllTextAsync(transcriptPath,
+                """{"type":"event_msg","timestamp":"2026-11-29T15:05:00Z","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":2000,"cached_input_tokens":0,"output_tokens":200}}}}""" + "\n");
+
+            var write2 = await feature.RefreshHistoryAsync(new(), owner);
+            var res2 = db.Writer.Write("test.usage.switch2", write2);
+            Assert.Equal(1, res2.Indexed);
+
+            var breakdown = await feature.ReadBreakdownAsync(new(), owner);
+            var modelA = Assert.Single(breakdown, row => row.Model == "model-a");
+            var modelB = Assert.Single(breakdown, row => row.Model == "model-b");
+            Assert.Equal(1_000, modelA.InputTokens);
+            Assert.Equal(100, modelA.OutputTokens);
+            Assert.Equal(2_000, modelB.InputTokens);
+            Assert.Equal(200, modelB.OutputTokens);
+        }
+        finally
+        {
+            Directory.Delete(temp, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Resumed_session_preserves_pre_assembly_transcript_turns_and_deduplicates_overlapping_turn()
+    {
+        var temp = Directory.CreateTempSubdirectory("assembly-usage-resume-").FullName;
+        var claudeDir = Directory.CreateDirectory(Path.Combine(temp, ".claude", "projects", "repo")).FullName;
+        var codexDir = Directory.CreateDirectory(Path.Combine(temp, ".codex", "sessions", "2026", "11")).FullName;
+        try
+        {
+            using var dbFile = new TempDatabase();
+            using var db = TestDatabase.Open(dbFile.Path);
+            SeedMinimalEngineTables(db);
+
+            var day1 = new DateTimeOffset(2026, 11, 28, 10, 0, 0, TimeSpan.Zero);
+            var day2Pre = new DateTimeOffset(2026, 11, 29, 10, 0, 0, TimeSpan.Zero);
+            var day2Resumed = new DateTimeOffset(2026, 11, 29, 12, 0, 0, TimeSpan.Zero);
+
+            // Claude transcript: 2 pre-Assembly turns + 1 resumed turn matching engine_usage.provider_turn_id.
+            await File.WriteAllTextAsync(Path.Combine(claudeDir, "claude-resume.jsonl"),
+                """{"sessionId":"claude-ext-1","parentUuid":"pre-1","cwd":"/work/repo","timestamp":"2026-11-28T10:00:00Z","message":{"id":"msg-pre-1","model":"claude-sonnet-4-6","usage":{"input_tokens":1000,"output_tokens":200,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}""" + "\n" +
+                """{"sessionId":"claude-ext-1","parentUuid":"pre-2","cwd":"/work/repo","timestamp":"2026-11-29T10:00:00Z","message":{"id":"msg-pre-2","model":"claude-sonnet-4-6","usage":{"input_tokens":1500,"output_tokens":300,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}""" + "\n" +
+                """{"sessionId":"claude-ext-1","parentUuid":"turn-resumed-c","cwd":"/work/repo","timestamp":"2026-11-29T12:00:00Z","message":{"id":"msg-resumed-c","model":"claude-sonnet-4-6","usage":{"input_tokens":2000,"output_tokens":400,"cache_read_input_tokens":500,"cache_creation_input_tokens":0}}}""" + "\n");
+
+            // Codex transcript: 1 pre-Assembly turn + 1 resumed turn with synthetic token-count-* turn_id matching timestamp+tokens.
+            await File.WriteAllTextAsync(Path.Combine(codexDir, "codex-resume.jsonl"),
+                """{"type":"session_meta","payload":{"id":"codex-ext-1","cwd":"/work/repo"}}""" + "\n" +
+                """{"type":"turn_context","payload":{"model":"gpt-5.4"}}""" + "\n" +
+                """{"type":"event_msg","timestamp":"2026-11-28T10:05:00Z","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":3000,"cached_input_tokens":500,"output_tokens":500}}}}""" + "\n" +
+                """{"type":"event_msg","timestamp":"2026-11-29T11:59:55Z","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":4000,"cached_input_tokens":1000,"output_tokens":600}}}}""" + "\n");
+
+            db.Writer.Write("seed.resumed", scope =>
+            {
+                scope.Execute("""
+                    INSERT INTO engine_session(id, provider, model, project_id, provider_session_id)
+                    VALUES
+                        ('asm-claude-1', 'claude', 'claude-sonnet-4-6', 'repo', 'claude-ext-1'),
+                        ('asm-codex-1', 'codex', 'gpt-5.4', 'repo', 'codex-ext-1');
+                    """);
+                scope.Execute("""
+                    INSERT INTO engine_usage(id, created_ms, updated_ms, session_id, run_id, provider_turn_id, input_tokens, output_tokens, cached_tokens, cost_nanodollars)
+                    VALUES
+                        ('eu-c1', $resumed, $resumed, 'asm-claude-1', NULL, 'turn-resumed-c', 2500, 400, 500, NULL),
+                        ('eu-x1', $resumed, $resumed, 'asm-codex-1', NULL, 'acp-turn-codex-1', 4000, 600, 1000, NULL);
+                    """,
+                    new SqlArg("$resumed", day2Resumed.ToUnixTimeMilliseconds()));
+                return 0;
+            });
+
+            var time = new FakeTimeProvider(day2Resumed.AddMinutes(10));
+            using var http = new HttpClient(new FakeQuotaHandler(_ => new HttpResponseMessage(HttpStatusCode.NotFound)));
+            using var feature = new UsageFeature(db, http, () => [], time, userHome: temp, env: _ => null);
+            var owner = new CallContext(default, "c1", Peer: new OwnerPeer());
+
+            var refreshWrite = await feature.RefreshHistoryAsync(new(), owner);
+            db.Writer.Write("test.usage.resumed.refresh", refreshWrite);
+
+            // Claude: pre-1 (1200) + pre-2 (1800) + resumed eu-c1 (2900) = 5900 tokens, 3 events, 1 session.
+            // Codex: pre (3500) + resumed eu-x1 (4600) = 8100 tokens, 2 events, 1 session.
+            var summary = await feature.ReadSummaryAsync(new(), owner);
+            Assert.Equal(5, summary.EventCount);
+            Assert.Equal(2, summary.SessionCount);
+            Assert.Equal(14_000, summary.TotalTokens);
+
+            var daily = await feature.ReadDailyAsync(new(), owner);
+            var provDaily = await feature.ReadProviderDailyTotalsAsync(new(), owner);
+            var day1Key = day1.ToLocalTime().ToString("yyyy-MM-dd");
+            var day2Key = day2Pre.ToLocalTime().ToString("yyyy-MM-dd");
+            Assert.Contains(daily, row => row.Day == day1Key && row.Provider == "claude" && row.EventCount == 1);
+            Assert.Contains(daily, row => row.Day == day2Key && row.Provider == "claude" && row.EventCount == 2);
+            Assert.Contains(provDaily, row => row.Day == day1Key && row.Provider == "claude" && row.TotalTokens == 1_200);
+            Assert.Contains(provDaily, row => row.Day == day1Key && row.Provider == "codex" && row.TotalTokens == 3_500);
+            Assert.Contains(provDaily, row => row.Day == day2Key && row.Provider == "claude" && row.TotalTokens == 4_700);
+            Assert.Contains(provDaily, row => row.Day == day2Key && row.Provider == "codex" && row.TotalTokens == 4_600);
+        }
+        finally
+        {
+            Directory.Delete(temp, recursive: true);
+        }
+    }
+
     private static void SeedMinimalEngineTables(IAppDatabase db)
     {
         db.Writer.Write("test.engine.tables", scope =>

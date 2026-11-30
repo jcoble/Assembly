@@ -330,6 +330,55 @@ public sealed class ResourcesFeatureTests
         }
     }
 
+    [Fact]
+    public async Task Read_totals_discovers_newly_spawned_owned_processes_while_existing_pids_remain_alive()
+    {
+        var temp = Directory.CreateTempSubdirectory("assembly-res-totals-").FullName;
+        var ws = Directory.CreateDirectory(Path.Combine(temp, "ws")).FullName;
+        try
+        {
+            using var dbFile = new TempDatabase();
+            using var db = TestDatabase.Open(dbFile.Path);
+            var time = new FakeTimeProvider();
+            var topics = new TopicSet();
+            await using var work = new BackgroundWork(time, TextWriter.Null);
+            await using var terminals = new TerminalHost(
+                new FakePtyStarter(pid: 2100),
+                topics,
+                time,
+                ("/bin/sh", null));
+
+            var processes = new List<LiveProcessInfo>
+            {
+                new(500, 1, 500, 2.5, RssBytes: 12_000, PhysicalFootprintBytes: 10_000, 100, "01:40", "dev", "Assembly.Desktop", "Assembly.Desktop serve")
+            };
+            var system = new FakeProcessSystem(ownPid: 500, processes);
+            using var feature = new ResourcesFeature(db, terminals, sessions: null, work, time, temp, system: system);
+            var owner = new CallContext(default, "c1", Peer: new OwnerPeer());
+
+            var before = await feature.ReadTotalsAsync(new(), owner);
+            Assert.Equal(1, before.ProcessCount);
+            Assert.Equal(2.5, before.CpuPercent);
+            Assert.Equal(10_000, before.PhysicalFootprintBytes);
+
+            // Spawn a new terminal (PID 2100) + child (PID 2101) and a new provider adapter (PID 2200) while PID 500 stays alive.
+            await terminals.StartAsync(new StartArgs(Cwd: ws, Owner: null));
+            processes.Add(new(2100, 500, 2100, 3.0, RssBytes: 24_000, PhysicalFootprintBytes: 20_000, 10, "00:10", "dev", "bash", "/bin/bash"));
+            processes.Add(new(2101, 2100, 2100, 4.5, RssBytes: 35_000, PhysicalFootprintBytes: 30_000, 5, "00:05", "dev", "cargo", "cargo test"));
+            processes.Add(new(2200, 500, 2200, 5.0, RssBytes: 45_000, PhysicalFootprintBytes: 40_000, 8, "00:08", "dev", "node", "node acp-adapter.js"));
+
+            var after = await feature.ReadTotalsAsync(new(), owner);
+            Assert.Equal(4, after.ProcessCount);
+            Assert.Equal(15.0, after.CpuPercent);
+            Assert.Equal(100_000, after.PhysicalFootprintBytes);
+            Assert.Equal(116_000, after.RssBytes);
+        }
+        finally
+        {
+            Directory.Delete(temp, recursive: true);
+        }
+    }
+
     private sealed class FakeProcessSystem(int ownPid, IReadOnlyList<LiveProcessInfo> processes) : IResourceProcessSystem
     {
         public int OwnPid => ownPid;
