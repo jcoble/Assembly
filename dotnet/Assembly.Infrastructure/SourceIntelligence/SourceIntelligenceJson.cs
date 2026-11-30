@@ -172,6 +172,16 @@ internal sealed record SourceFileDiagnosticsArgs(
     string? Session = null,
     ExpectedSource? ExpectedSource = null);
 
+internal sealed record SourceCloseDocumentArgs(
+    [property: JsonRequired] string Root,
+    [property: JsonRequired] string Path,
+    string? Language = null,
+    string? Machine = null,
+    string? Session = null,
+    ExpectedSource? ExpectedSource = null);
+
+internal sealed record SourceCloseDocumentResultDto(bool Closed);
+
 internal sealed record SourceDefinitionTargetDto(
     string Path,
     string RelativePath,
@@ -309,6 +319,8 @@ internal sealed record SourceDiagnosticsUpdateDto(
 [JsonSerializable(typeof(SourceLspReferenceCountsArgs))]
 [JsonSerializable(typeof(SourceDiagnosticsArgs))]
 [JsonSerializable(typeof(SourceFileDiagnosticsArgs))]
+[JsonSerializable(typeof(SourceCloseDocumentArgs))]
+[JsonSerializable(typeof(SourceCloseDocumentResultDto))]
 [JsonSerializable(typeof(IReadOnlyList<SourceDefinitionTargetDto>))]
 [JsonSerializable(typeof(IReadOnlyList<SourceReferenceTargetDto>))]
 [JsonSerializable(typeof(SourceLspHoverDto))]

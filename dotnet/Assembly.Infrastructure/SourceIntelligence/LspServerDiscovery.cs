@@ -50,7 +50,7 @@ internal static class LspServerDiscovery
     internal static string? LanguageForPath(string path) => Path.GetExtension(path).ToLowerInvariant() switch
     {
         ".cs" => "csharp",
-        ".ts" => "typescript",
+        ".ts" or ".mts" or ".cts" => "typescript",
         ".tsx" => "tsx",
         ".js" or ".mjs" or ".cjs" => "javascript",
         ".jsx" => "jsx",
@@ -58,6 +58,39 @@ internal static class LspServerDiscovery
         ".svelte" => "svelte",
         _ => null
     };
+
+    /// <summary>Derives the exact LSP textDocument/didOpen languageId per document (distinguishing JS/TS/JSX/TSX on shared servers).</summary>
+    internal static string LspLanguageIdForDocument(string path, string? previewLanguage, string fallback)
+    {
+        var fromExt = Path.GetExtension(path).ToLowerInvariant() switch
+        {
+            ".ts" or ".mts" or ".cts" => "typescript",
+            ".tsx" => "typescriptreact",
+            ".js" or ".mjs" or ".cjs" => "javascript",
+            ".jsx" => "javascriptreact",
+            ".svelte" => "svelte",
+            ".cs" => "csharp",
+            ".rs" => "rust",
+            ".py" => "python",
+            ".go" => "go",
+            _ => null
+        };
+        if (fromExt is not null) return fromExt;
+
+        return previewLanguage?.Trim().ToLowerInvariant() switch
+        {
+            "tsx" or "typescriptreact" => "typescriptreact",
+            "jsx" or "javascriptreact" => "javascriptreact",
+            "ts" or "typescript" => "typescript",
+            "js" or "javascript" => "javascript",
+            "svelte" => "svelte",
+            "cs" or "c#" or "csharp" => "csharp",
+            "rs" or "rust" => "rust",
+            "py" or "python" => "python",
+            "go" => "go",
+            _ => fallback
+        };
+    }
 
     internal static ResolvedLspServer? Resolve(string? language, string? workspaceRoot = null)
     {

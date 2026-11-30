@@ -50,6 +50,7 @@ internal sealed partial class SourceIntelligenceFeature : IFeature, IAsyncDispos
     private readonly SessionStore? _sessions;
     private readonly MachineForward? _forward;
     private readonly RemoteConnections? _connections;
+    private readonly SourceIntelligenceRemoteBridge? _remoteBridge;
     private readonly Lock _gate = new();
     private bool _enabled = true;
     private readonly Dictionary<string, bool> _servers = new(StringComparer.Ordinal)
@@ -67,7 +68,9 @@ internal sealed partial class SourceIntelligenceFeature : IFeature, IAsyncDispos
         MachineForward? forward = null,
         RemoteConnections? connections = null,
         Func<string, string?, ResolvedLspServer?>? serverResolver = null,
-        TextWriter? log = null)
+        TextWriter? log = null,
+        Func<CancellationToken, IReadOnlyList<string>>? listLiveMachines = null,
+        Func<string, string, CancellationToken, IAsyncEnumerable<JsonElement>>? openRemoteTopic = null)
     {
         _db = db;
         _topics = topics;
@@ -86,6 +89,15 @@ internal sealed partial class SourceIntelligenceFeature : IFeature, IAsyncDispos
         {
             _lsp = new LspRuntime(IsEnabled, topics, serverResolver, log);
             _runtime = _lsp;
+        }
+
+        if (topics is not null && (connections is not null || openRemoteTopic is not null))
+        {
+            _remoteBridge = new SourceIntelligenceRemoteBridge(
+                topics,
+                listLiveMachines ?? QueryLiveRemoteMachines,
+                openRemoteTopic ?? OpenRemoteTopicAsync,
+                log);
         }
     }
 
@@ -149,20 +161,28 @@ internal sealed partial class SourceIntelligenceFeature : IFeature, IAsyncDispos
             json.SourceDiagnosticsArgs, json.WorkspaceDiagnosticsResultDto, ListDiagnosticsAsync);
         calls.Read("sourceIntelligence", "fileDiagnostics",
             json.SourceFileDiagnosticsArgs, json.IReadOnlyListSourceDiagnosticDto, ReadFileDiagnosticsAsync);
+        calls.Read("sourceIntelligence", "closeDocument",
+            json.SourceCloseDocumentArgs, json.SourceCloseDocumentResultDto, CloseDocumentAsync);
 
         calls.Topic(LspRuntime.LspStatusTopic, json.SourceLspStatusChangeDto,
             item => LspRuntime.LspStatusKey(item.Machine, item.Language, item.Root),
             (_, call) =>
             {
                 RequireOwner(call);
-                return _lsp?.SnapshotStatuses() ?? [];
+                _remoteBridge?.EnsureSubscribed(LspRuntime.LspStatusTopic);
+                var local = _lsp?.SnapshotStatuses() ?? [];
+                var remote = _remoteBridge?.SnapshotStatuses() ?? [];
+                return remote.Count == 0 ? local : [.. local, .. remote];
             });
         calls.Topic(LspRuntime.DiagnosticsTopic, json.SourceDiagnosticsUpdateDto,
             item => LspRuntime.DiagnosticsKey(item.Machine, item.Root),
             (_, call) =>
             {
                 RequireOwner(call);
-                return _lsp?.SnapshotDiagnosticsUpdates() ?? [];
+                _remoteBridge?.EnsureSubscribed(LspRuntime.DiagnosticsTopic);
+                var local = _lsp?.SnapshotDiagnosticsUpdates() ?? [];
+                var remote = _remoteBridge?.SnapshotDiagnosticsUpdates() ?? [];
+                return remote.Count == 0 ? local : [.. local, .. remote];
             });
     }
 
@@ -441,10 +461,23 @@ internal sealed partial class SourceIntelligenceFeature : IFeature, IAsyncDispos
         return await RequireLsp().ReadFileDiagnosticsAsync(args, call.Cancellation);
     }
 
+    private async Task<SourceCloseDocumentResultDto> CloseDocumentAsync(SourceCloseDocumentArgs args, CallContext call)
+    {
+        RequireOwner(call);
+        if (await TryForwardAsync(args.Machine, args.Session, args.ExpectedSource, "closeDocument",
+                args with { Machine = null, Session = null, ExpectedSource = null },
+                SourceIntelligenceJson.Default.SourceCloseDocumentArgs,
+                SourceIntelligenceJson.Default.SourceCloseDocumentResultDto, call) is { Forwarded: true } remote)
+            return remote.Result!;
+        return RequireLsp().CloseDocument(args);
+    }
+
     private LspRuntime RequireLsp() => _lsp ?? throw new CallFailed("Language server runtime is unavailable.");
 
     public async ValueTask DisposeAsync()
     {
+        if (_remoteBridge is not null)
+            await _remoteBridge.DisposeAsync();
         if (_lsp is not null)
             await _lsp.DisposeAsync();
     }

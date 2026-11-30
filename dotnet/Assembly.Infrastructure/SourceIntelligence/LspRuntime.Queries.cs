@@ -173,6 +173,29 @@ internal sealed partial class LspRuntime
         return new WorkspaceDiagnosticsResultDto(CollectDiagnosticsForRoot(keyRoot), Unavailable: false);
     }
 
+    internal SourceCloseDocumentResultDto CloseDocument(SourceCloseDocumentArgs args)
+    {
+        var normalizedRoot = LspServerDiscovery.NormalizeRoot(args.Root);
+        if (normalizedRoot is null) return new SourceCloseDocumentResultDto(false);
+        var safePath = LspServerDiscovery.ResolvePathWithin(args.Path, normalizedRoot);
+        if (safePath is null) return new SourceCloseDocumentResultDto(false);
+
+        var language = !string.IsNullOrWhiteSpace(args.Language) ? args.Language : LspServerDiscovery.LanguageForPath(safePath);
+        var spec = LspServerDiscovery.SpecForLanguage(language);
+        LspConnection[] candidates;
+        lock (_gate)
+        {
+            if (spec is not null && _connections.TryGetValue((spec.ServerBucket, normalizedRoot), out var exact) && exact.IsAlive)
+                candidates = [exact];
+            else
+                candidates = _connections.Where(kv => kv.Key.Root == normalizedRoot && kv.Value.IsAlive).Select(kv => kv.Value).ToArray();
+        }
+        var closed = false;
+        foreach (var conn in candidates)
+            if (conn.CloseDocument(safePath)) closed = true;
+        return new SourceCloseDocumentResultDto(closed);
+    }
+
     private async Task<JsonElement?> RequestAtPositionAsync(SourceLspLookupArgs args, string method, CancellationToken ct)
     {
         var ready = await EnsureConnectionForPreviewAsync(args.Root, args.Preview, ct);

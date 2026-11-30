@@ -8,6 +8,7 @@
  */
 
 import {
+  closeSourceDocument,
   fetchSourceReferenceCounts,
   setLanguageServersEnabled as callSetLanguageServersEnabled,
   type SourceTargetRouteOptions
@@ -98,7 +99,15 @@ export interface SourceIntelligence {
   setActivePreview(preview: SourcePreview | null): void;
   setDraftContent(content: string): void;
   invalidatePreview(path: string): void;
-  releasePreview(path: string): void;
+  releasePreview(
+    path: string,
+    options?: {
+      root?: string | null;
+      target?: WorkbenchTarget | null;
+      language?: string | null;
+      closeLspDocument?: boolean;
+    }
+  ): void;
   invalidateAllPreviews(): void;
   loadActiveFileDiagnostics(): Promise<SourceDiagnostic[]>;
   readonly projectRoot: string | null;
@@ -121,6 +130,18 @@ export function createCodeEditorSourceIntelligence(): SourceIntelligence {
   let unsubscribeStatusStream: (() => void) | null = null;
   const referenceCountSubscribers = new Set<(filePath: string) => void>();
   const countStore = createReferenceCountStore({ cacheMs: codeLensReferenceCountCacheMs });
+
+  async function closeDocumentQuietly(
+    root: string,
+    path: string,
+    options: SourceTargetRouteOptions & { language?: string }
+  ): Promise<void> {
+    try {
+      await closeSourceDocument(root, path, options);
+    } catch {
+      // Non-fatal: tab is already closed.
+    }
+  }
 
   function routeOptions(signal?: AbortSignal): SourceTargetRouteOptions {
     const machine =
@@ -397,8 +418,19 @@ export function createCodeEditorSourceIntelligence(): SourceIntelligence {
       externalPreviewCache.delete(path);
       countStore.forgetFile(projectRoot, normalizeEditorPath(path));
     },
-    releasePreview(path) {
+    releasePreview(path, options) {
       externalPreviewCache.delete(path);
+      if (!options?.closeLspDocument) return;
+      const closeRoot = normalizeEditorPath(options.root ?? projectRoot ?? '');
+      if (!closeRoot) return;
+      const closeTarget = options.target ?? activeTarget;
+      const machine = closeTarget?.machine && closeTarget.machine !== 'local' ? closeTarget.machine : undefined;
+      const session = closeTarget ? workbenchTargetSessionField(closeTarget) : undefined;
+      void closeDocumentQuietly(closeRoot, path, {
+        ...(options.language ? { language: options.language } : {}),
+        ...(machine ? { machine } : {}),
+        ...(session ? { session } : {})
+      });
     },
     invalidateAllPreviews() {
       externalPreviewCache.clear();

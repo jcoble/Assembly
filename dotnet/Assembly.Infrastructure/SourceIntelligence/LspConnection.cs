@@ -267,6 +267,7 @@ internal sealed partial class LspConnection : IAsyncDisposable
         {
             if (!_documents.TryGetValue(uri, out var open))
             {
+                var docLanguageId = LspServerDiscovery.LspLanguageIdForDocument(preview.Path, preview.Language, _server.Spec.LanguageId);
                 _documents[uri] = new OpenDocument(1, preview.Content);
                 frame = LspProtocol.BuildJsonFrame(w =>
                 {
@@ -278,7 +279,7 @@ internal sealed partial class LspConnection : IAsyncDisposable
                     w.WritePropertyName("textDocument");
                     w.WriteStartObject();
                     w.WriteString("uri", uri);
-                    w.WriteString("languageId", _server.Spec.LanguageId);
+                    w.WriteString("languageId", docLanguageId);
                     w.WriteNumber("version", 1);
                     w.WriteString("text", preview.Content);
                     w.WriteEndObject();
@@ -333,6 +334,35 @@ internal sealed partial class LspConnection : IAsyncDisposable
 
         if (frame is not null) _writeQueue.Writer.TryWrite(frame);
         return Task.FromResult(uri);
+    }
+
+    internal bool CloseDocument(string path)
+    {
+        var uri = LspProtocol.PathToFileUri(path);
+        byte[]? frame;
+        var clearedDiagnostics = false;
+        lock (_stateGate)
+        {
+            if (!_documents.Remove(uri)) return false;
+            clearedDiagnostics = _diagnosticsByUri.Remove(uri);
+            frame = LspProtocol.BuildJsonFrame(w =>
+            {
+                w.WriteStartObject();
+                w.WriteString("jsonrpc", "2.0");
+                w.WriteString("method", "textDocument/didClose");
+                w.WritePropertyName("params");
+                w.WriteStartObject();
+                w.WritePropertyName("textDocument");
+                w.WriteStartObject();
+                w.WriteString("uri", uri);
+                w.WriteEndObject();
+                w.WriteEndObject();
+                w.WriteEndObject();
+            });
+        }
+        _writeQueue.Writer.TryWrite(frame);
+        if (clearedDiagnostics) _onDiagnosticsChanged(_root);
+        return true;
     }
 
     internal async Task<JsonElement?> SendRequestAsync(string method, Action<Utf8JsonWriter> writeParams, CancellationToken ct, TimeSpan? timeout = null)

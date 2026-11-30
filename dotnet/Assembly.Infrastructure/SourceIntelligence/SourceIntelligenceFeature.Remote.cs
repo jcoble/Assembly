@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using Assembly.Application.Common.Calls;
@@ -10,6 +11,18 @@ namespace Assembly.Infrastructure.SourceIntelligence;
 internal sealed partial class SourceIntelligenceFeature
 {
     private readonly record struct ForwardResult<T>(bool Forwarded, T? Result);
+
+    private IReadOnlyList<string> QueryLiveRemoteMachines(CancellationToken ct) =>
+        _db.Query("SELECT name FROM engine_mirror WHERE state='live'", row => row.Text(0), ct);
+
+    private async IAsyncEnumerable<JsonElement> OpenRemoteTopicAsync(
+        string machineName, string topic, [EnumeratorCancellation] CancellationToken ct)
+    {
+        if (_connections is null) yield break;
+        var owner = await _connections.CaptureProjectOwnerAsync(machineName, ct);
+        await foreach (var frame in owner.Machine.TopicFramesAsync(topic, owner.Binding, ct))
+            yield return frame;
+    }
 
     private async Task<ForwardResult<TResult>> TryForwardAsync<TArgs, TResult>(
         string? machineArg,
@@ -32,6 +45,7 @@ internal sealed partial class SourceIntelligenceFeature
             throw new CallFailed("The selected workspace source changed.", "source_changed");
 
         var owner = await _connections.CaptureProjectOwnerAsync(remoteName, call.Cancellation);
+        _remoteBridge?.EnsureMachine(remoteName);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(call.Cancellation, owner.Binding.Invalidated);
         var payload = JsonSerializer.SerializeToElement(forwardedArgs, inputType);
         var answer = await _forward.CallAsync(
@@ -51,16 +65,18 @@ internal sealed partial class SourceIntelligenceFeature
         if (method == "lspStatus" && deserialized is SourceLspStatusDto status &&
             forwardedArgs is SourceLspStatusArgs statusArgs)
         {
+            var change = new SourceLspStatusChangeDto(statusArgs.Root, status.LanguageId, status.State, status.Detail, remoteName);
+            _remoteBridge?.RecordRemoteStatus(change);
             _topics?.Publish(LspRuntime.LspStatusTopic, LspRuntime.LspStatusKey(remoteName, status.LanguageId, statusArgs.Root),
-                JsonSerializer.Serialize(new SourceLspStatusChangeDto(statusArgs.Root, status.LanguageId, status.State, status.Detail, remoteName),
-                    SourceIntelligenceJson.Default.SourceLspStatusChangeDto));
+                JsonSerializer.Serialize(change, SourceIntelligenceJson.Default.SourceLspStatusChangeDto));
         }
         else if (method == "diagnostics" && deserialized is WorkspaceDiagnosticsResultDto diag &&
             forwardedArgs is SourceDiagnosticsArgs diagArgs)
         {
+            var update = new SourceDiagnosticsUpdateDto(diagArgs.Root, diag.Diagnostics, remoteName);
+            _remoteBridge?.RecordRemoteDiagnostics(update);
             _topics?.Publish(LspRuntime.DiagnosticsTopic, LspRuntime.DiagnosticsKey(remoteName, diagArgs.Root),
-                JsonSerializer.Serialize(new SourceDiagnosticsUpdateDto(diagArgs.Root, diag.Diagnostics, remoteName),
-                    SourceIntelligenceJson.Default.SourceDiagnosticsUpdateDto));
+                JsonSerializer.Serialize(update, SourceIntelligenceJson.Default.SourceDiagnosticsUpdateDto));
         }
         return new ForwardResult<TResult>(true, deserialized);
     }

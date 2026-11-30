@@ -79,21 +79,15 @@
     const prev = imagePreviewsByKey[fileKey];
     if (prev && prev.url !== next?.url) URL.revokeObjectURL(prev.url);
     if (next) imagePreviewsByKey = { ...imagePreviewsByKey, [fileKey]: next };
-    else if (prev) {
-      const { [fileKey]: _removed, ...rest } = imagePreviewsByKey;
-      imagePreviewsByKey = rest;
-    }
+    else if (prev) { const { [fileKey]: _removed, ...rest } = imagePreviewsByKey; imagePreviewsByKey = rest; }
   }
-
   function releaseImagePreview(fileKey: string | null = null): void {
     if (fileKey) { setImagePreview(fileKey, null); return; }
     for (const item of Object.values(imagePreviewsByKey)) URL.revokeObjectURL(item.url);
     imagePreviewsByKey = {};
   }
-
   function targetCheckoutRoot(value: WorkbenchTarget | null | undefined): string {
-    if (!value) return '';
-    return value.kind === 'folder-view' ? value.folder : (value.checkoutRoot ?? '');
+    return !value ? '' : value.kind === 'folder-view' ? value.folder : (value.checkoutRoot ?? '');
   }
 
   const activeFile = $derived(activeCodeEditorFile());
@@ -286,13 +280,21 @@
     diagnosticsByKey = rest;
     if (!codeEditorState.openFiles.some((item) => item.path === file.path)) {
       codeEditor?.disposeTabModel(file.path);
-      codeEditorSourceIntelligence.releasePreview(file.path);
+      const fileTarget = file.target ?? target;
+      codeEditorSourceIntelligence.releasePreview(file.path, {
+        root: targetCheckoutRoot(fileTarget) || activeProjectRoot, target: fileTarget, language: file.language, closeLspDocument: !file.readOnlyReason
+      });
     }
     syncIntelligenceWithActiveFile();
   }
 
   function closeAllOpenEditorsNow(): void {
-    for (const file of codeEditorState.openFiles) codeEditorSourceIntelligence.releasePreview(file.path);
+    for (const file of codeEditorState.openFiles) {
+      const fileTarget = file.target ?? target;
+      codeEditorSourceIntelligence.releasePreview(file.path, {
+        root: targetCheckoutRoot(fileTarget) || activeProjectRoot, target: fileTarget, language: file.language, closeLspDocument: !file.readOnlyReason
+      });
+    }
     sessionIo.cancelBinaryRead();
     releaseImagePreview();
     sessionIo.fileIo.cancelAll();

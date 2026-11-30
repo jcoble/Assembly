@@ -96,6 +96,26 @@ export async function fetchSourceReferenceCounts(
   );
 }
 
+export async function closeSourceDocument(
+  root: string,
+  path: string,
+  options: SourceTargetRouteOptions & { language?: string } = {}
+): Promise<{ closed: boolean }> {
+  const { language, machine, session, signal, key } = options;
+  return await socketClient.call<{ closed: boolean }>(
+    'sourceIntelligence',
+    'closeDocument',
+    {
+      root,
+      path,
+      ...(language ? { language } : {}),
+      ...(machine ? { machine } : {}),
+      ...(session ? { session } : {})
+    },
+    { signal, key }
+  );
+}
+
 export async function setLanguageServersEnabled(
   enabled: boolean,
   options: { signal?: AbortSignal } = {}
