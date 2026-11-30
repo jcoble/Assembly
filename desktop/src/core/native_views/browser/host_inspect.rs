@@ -13,13 +13,13 @@ use serde_json::json;
 use super::host::BrowserHost;
 use super::host_state::{BrowserTab, PickerState, emit_err};
 use super::protocol::{
-    BrowserCaptureResult, BrowserCommandError, BrowserElementMetadata,
-    BrowserElementSelectedEvent, BrowserErrorCode, BrowserPickerInput, BrowserPickerStatus,
-    BrowserRectInspectionInput, BrowserTabNavigationEvent, BrowserTarget,
+    BrowserCaptureResult, BrowserCommandError, BrowserElementMetadata, BrowserElementSelectedEvent,
+    BrowserErrorCode, BrowserPickerInput, BrowserPickerStatus, BrowserRectInspectionInput,
+    BrowserTabNavigationEvent, BrowserTarget,
 };
 use super::surface::{BrowserLoadPhase, BrowserSurfaceEvent};
 use super::validation::{
-    MAX_ACCESSIBLE_NAME_CHARS, MAX_CLASSES, MAX_CLASS_NAME_BYTES, MAX_SELECTOR_BYTES,
+    MAX_ACCESSIBLE_NAME_CHARS, MAX_CLASS_NAME_BYTES, MAX_CLASSES, MAX_SELECTOR_BYTES,
     MAX_TEXT_CHARS, MAX_TITLE_BYTES, bounded_chars, bounded_utf8_bytes, browser_source_hash,
     capture_source_hash, metadata_from_payload, normalize_browser_url, parse_picker_payload,
     sanitize_rect, title_from_url, validate_capture_png, validate_external_browser_url,
@@ -103,7 +103,12 @@ impl BrowserHost {
                 };
                 let Ok(rx) = eval_result else {
                     let _ = this.update(cx, |host, cx| {
-                        host.emit_picker_unavailable(&poll_target, epoch, "inspector-unavailable", cx);
+                        host.emit_picker_unavailable(
+                            &poll_target,
+                            epoch,
+                            "inspector-unavailable",
+                            cx,
+                        );
                     });
                     return;
                 };
@@ -126,7 +131,10 @@ impl BrowserHost {
     }
 
     /// Cancels an armed element picker and drops its polling `Task`.
-    pub(super) fn cancel_picker(&mut self, target: BrowserTarget) -> Result<(), BrowserCommandError> {
+    pub(super) fn cancel_picker(
+        &mut self,
+        target: BrowserTarget,
+    ) -> Result<(), BrowserCommandError> {
         let tab = self.require_tab_mut(&target)?;
         tab.cancel_picker_state();
         Ok(())
@@ -388,7 +396,9 @@ impl BrowserHost {
             source_hash: String::new(),
         };
         if payload.status == BrowserPickerStatus::Unavailable {
-            event.reason = event.reason.or_else(|| Some("inspector-unavailable".into()));
+            event.reason = event
+                .reason
+                .or_else(|| Some("inspector-unavailable".into()));
             event.url = (!tab.url.is_empty()).then(|| tab.url.clone());
             event.title = (!tab.title.is_empty()).then(|| tab.title.clone());
         } else {
@@ -404,8 +414,10 @@ impl BrowserHost {
                 event.reason = Some("page-changed".into());
             } else {
                 event.url = payload_url;
-                event.title =
-                    bounded_chars(payload.title.as_deref().unwrap_or_default(), MAX_TITLE_BYTES);
+                event.title = bounded_chars(
+                    payload.title.as_deref().unwrap_or_default(),
+                    MAX_TITLE_BYTES,
+                );
                 event.selector =
                     bounded_utf8_bytes(payload.selector.as_deref(), MAX_SELECTOR_BYTES);
                 event.accessible_name = bounded_chars(
@@ -423,7 +435,10 @@ impl BrowserHost {
                     .take(MAX_CLASSES)
                     .filter_map(|name| bounded_utf8_bytes(Some(&name), MAX_CLASS_NAME_BYTES))
                     .collect();
-                event.class_count = payload.class_count.min(MAX_CLASSES).max(event.classes.len());
+                event.class_count = payload
+                    .class_count
+                    .min(MAX_CLASSES)
+                    .max(event.classes.len());
                 event.source_hash = browser_source_hash(&event);
             }
         }

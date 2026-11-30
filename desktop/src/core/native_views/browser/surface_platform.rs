@@ -3,11 +3,11 @@
 //! Called only by `browser/surface.rs`. Handles child creation stacked below `SharedWebView`, coordinate placement,
 //! history queries, leak-free teardown, and native visible-viewport PNG snapshot encoding.
 
-use futures_channel::oneshot;
 use gpui_kit::{App, Window};
 use wry::WebViewBuilder;
 
 use super::protocol::{BrowserBounds, BrowserCommandError, BrowserErrorCode};
+use super::surface::{SnapshotPayload, SnapshotReceiver};
 use super::surface::{native_error, to_wry_rect};
 
 /// Builds a child browser `wry::WebView` and guarantees the SvelteKit shell stays stacked above it.
@@ -59,7 +59,10 @@ pub(super) fn set_bounds(
     }
 }
 
-pub(super) fn set_visible(webview: &wry::WebView, visible: bool) -> Result<(), BrowserCommandError> {
+pub(super) fn set_visible(
+    webview: &wry::WebView,
+    visible: bool,
+) -> Result<(), BrowserCommandError> {
     #[cfg(target_os = "macos")]
     {
         macos::set_visible(webview, visible);
@@ -147,9 +150,7 @@ pub(super) fn pump_after_close() {
     crate::core::native_views::linux_passthrough::pump_events();
 }
 
-pub(super) fn snapshot(
-    webview: &wry::WebView,
-) -> Result<oneshot::Receiver<Result<(Vec<u8>, u32, u32), String>>, BrowserCommandError> {
+pub(super) fn snapshot(webview: &wry::WebView) -> Result<SnapshotReceiver, BrowserCommandError> {
     #[cfg(target_os = "linux")]
     return Ok(linux::snapshot(webview));
     #[cfg(target_os = "macos")]
@@ -172,6 +173,8 @@ mod linux {
     use image::ImageEncoder as _;
     use webkit2gtk::{SnapshotOptions, SnapshotRegion, WebViewExt as _};
     use wry::WebViewExtUnix as _;
+
+    use super::{SnapshotPayload, SnapshotReceiver};
 
     /// Breaks `lb-wry`'s `UserContentManager` -> `WebView` signal cycle so closing a tab stops its WebKitWebProcess.
     pub(super) fn prepare_close(webview: &wry::WebView) {
@@ -196,9 +199,7 @@ mod linux {
         (wk.can_go_back(), wk.can_go_forward())
     }
 
-    pub(super) fn snapshot(
-        webview: &wry::WebView,
-    ) -> oneshot::Receiver<Result<(Vec<u8>, u32, u32), String>> {
+    pub(super) fn snapshot(webview: &wry::WebView) -> SnapshotReceiver {
         let (tx, rx) = oneshot::channel();
         let wk = webview.webview();
         let fallback_w = wk.allocated_width().max(1);
@@ -225,7 +226,7 @@ mod linux {
         surface: cairo::Surface,
         fallback_w: i32,
         fallback_h: i32,
-    ) -> Result<(Vec<u8>, u32, u32), String> {
+    ) -> SnapshotPayload {
         let mut img = match cairo::ImageSurface::try_from(surface) {
             Ok(img) if img.format() == cairo::Format::ARgb32 => img,
             Ok(other) => paint_to_argb32(&other, other.width(), other.height())?,
@@ -269,7 +270,12 @@ mod linux {
         }
         let mut png = Vec::new();
         image::codecs::png::PngEncoder::new(&mut png)
-            .write_image(&rgba, width as u32, height as u32, image::ExtendedColorType::Rgba8)
+            .write_image(
+                &rgba,
+                width as u32,
+                height as u32,
+                image::ExtendedColorType::Rgba8,
+            )
             .map_err(|error| format!("Could not encode browser viewport PNG: {error}"))?;
         Ok((png, width as u32, height as u32))
     }
@@ -279,8 +285,9 @@ mod linux {
         width: i32,
         height: i32,
     ) -> Result<cairo::ImageSurface, String> {
-        let target = cairo::ImageSurface::create(cairo::Format::ARgb32, width.max(1), height.max(1))
-            .map_err(|error| format!("Could not allocate browser snapshot image: {error}"))?;
+        let target =
+            cairo::ImageSurface::create(cairo::Format::ARgb32, width.max(1), height.max(1))
+                .map_err(|error| format!("Could not allocate browser snapshot image: {error}"))?;
         let ctx = cairo::Context::new(&target)
             .map_err(|error| format!("Could not create Cairo context for snapshot: {error}"))?;
         ctx.set_source_surface(surface, 0.0, 0.0)
@@ -305,6 +312,7 @@ mod macos {
     use wry::WebViewExtMacOS as _;
 
     use super::super::protocol::{BrowserBounds, BrowserCommandError, BrowserErrorCode};
+    use super::{SnapshotPayload, SnapshotReceiver};
 
     pub(super) fn set_bounds(webview: &wry::WebView, bounds: BrowserBounds) {
         let wk = webview.webview();
@@ -365,13 +373,22 @@ mod macos {
         raw_url: &str,
     ) -> Result<(), BrowserCommandError> {
         let parsed = Url::parse(raw_url).map_err(|_| {
-            BrowserCommandError::new(BrowserErrorCode::InvalidUrl, "Local file address is invalid")
+            BrowserCommandError::new(
+                BrowserErrorCode::InvalidUrl,
+                "Local file address is invalid",
+            )
         })?;
         let path = parsed.to_file_path().map_err(|_| {
-            BrowserCommandError::new(BrowserErrorCode::InvalidUrl, "Local file address is invalid")
+            BrowserCommandError::new(
+                BrowserErrorCode::InvalidUrl,
+                "Local file address is invalid",
+            )
         })?;
         let read_root = path.parent().ok_or_else(|| {
-            BrowserCommandError::new(BrowserErrorCode::InvalidUrl, "Local file address is invalid")
+            BrowserCommandError::new(
+                BrowserErrorCode::InvalidUrl,
+                "Local file address is invalid",
+            )
         })?;
         let wk = webview.webview();
         unsafe {
@@ -389,21 +406,20 @@ mod macos {
         Ok(())
     }
 
-    pub(super) fn snapshot(
-        webview: &wry::WebView,
-    ) -> oneshot::Receiver<Result<(Vec<u8>, u32, u32), String>> {
+    pub(super) fn snapshot(webview: &wry::WebView) -> SnapshotReceiver {
         let (tx, rx) = oneshot::channel();
         let slot = std::sync::Mutex::new(Some(tx));
         let wk = webview.webview();
         unsafe {
             let config: Retained<AnyObject> = msg_send![class!(WKSnapshotConfiguration), new];
-            let block = block2::RcBlock::new(move |image: *mut AnyObject, error: *mut AnyObject| {
-                if let Ok(mut guard) = slot.lock()
-                    && let Some(sender) = guard.take()
-                {
-                    let _ = sender.send(encode_snapshot_png(image, error));
-                }
-            });
+            let block =
+                block2::RcBlock::new(move |image: *mut AnyObject, error: *mut AnyObject| {
+                    if let Ok(mut guard) = slot.lock()
+                        && let Some(sender) = guard.take()
+                    {
+                        let _ = sender.send(encode_snapshot_png(image, error));
+                    }
+                });
             let _: () = msg_send![
                 &*wk,
                 takeSnapshotWithConfiguration: &*config,
@@ -413,10 +429,7 @@ mod macos {
         rx
     }
 
-    unsafe fn encode_snapshot_png(
-        image: *mut AnyObject,
-        error: *mut AnyObject,
-    ) -> Result<(Vec<u8>, u32, u32), String> {
+    unsafe fn encode_snapshot_png(image: *mut AnyObject, error: *mut AnyObject) -> SnapshotPayload {
         unsafe {
             if image.is_null() {
                 if !error.is_null() {

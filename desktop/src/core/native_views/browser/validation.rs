@@ -172,7 +172,10 @@ fn normalize_local_file_url(mut url: Url) -> Result<String, BrowserCommandError>
     let fragment = url.fragment().map(str::to_string);
     url.set_fragment(None);
     let path = url.to_file_path().map_err(|_| {
-        BrowserCommandError::new(BrowserErrorCode::InvalidUrl, "Local file address is invalid")
+        BrowserCommandError::new(
+            BrowserErrorCode::InvalidUrl,
+            "Local file address is invalid",
+        )
     })?;
     let metadata = std::fs::metadata(&path).map_err(|error| {
         let message = if error.kind() == std::io::ErrorKind::NotFound {
@@ -195,14 +198,19 @@ fn normalize_local_file_url(mut url: Url) -> Result<String, BrowserCommandError>
         )
     })?;
     let mut normalized = Url::from_file_path(canonical).map_err(|_| {
-        BrowserCommandError::new(BrowserErrorCode::InvalidUrl, "Local file address is invalid")
+        BrowserCommandError::new(
+            BrowserErrorCode::InvalidUrl,
+            "Local file address is invalid",
+        )
     })?;
     normalized.set_fragment(fragment.as_deref());
     Ok(normalized.to_string())
 }
 
 /// Checks window-space browser bounds are finite and within safe OS coordinate limits.
-pub(super) fn clamp_browser_bounds(bounds: BrowserBounds) -> Result<BrowserBounds, BrowserCommandError> {
+pub(super) fn clamp_browser_bounds(
+    bounds: BrowserBounds,
+) -> Result<BrowserBounds, BrowserCommandError> {
     if !bounds.x.is_finite()
         || !bounds.y.is_finite()
         || !bounds.width.is_finite()
@@ -250,7 +258,9 @@ pub(super) fn effective_bounds(
 }
 
 /// Validates a viewport preset name and optional custom pixel dimensions.
-pub(super) fn validate_browser_viewport(viewport: &BrowserViewport) -> Result<(), BrowserCommandError> {
+pub(super) fn validate_browser_viewport(
+    viewport: &BrowserViewport,
+) -> Result<(), BrowserCommandError> {
     if let Some(preset) = viewport.preset.as_deref()
         && !matches!(
             preset,
@@ -282,7 +292,9 @@ pub(super) fn validate_browser_viewport(viewport: &BrowserViewport) -> Result<()
 }
 
 /// Validates a viewport-relative rectangle passed to `inspectRect`.
-pub(super) fn validate_inspection_rect(rect: BrowserRect) -> Result<BrowserRect, BrowserCommandError> {
+pub(super) fn validate_inspection_rect(
+    rect: BrowserRect,
+) -> Result<BrowserRect, BrowserCommandError> {
     if !rect.x.is_finite()
         || !rect.y.is_finite()
         || !rect.width.is_finite()
@@ -341,10 +353,10 @@ pub(super) fn title_from_url(url: Option<&str>) -> String {
         .and_then(|value| Url::parse(value).ok())
         .and_then(|parsed| {
             if parsed.scheme() == "file" {
-                parsed
-                    .to_file_path()
-                    .ok()
-                    .and_then(|path| path.file_name().map(|name| name.to_string_lossy().into_owned()))
+                parsed.to_file_path().ok().and_then(|path| {
+                    path.file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                })
             } else {
                 parsed.host_str().map(str::to_string)
             }
@@ -373,11 +385,10 @@ pub(super) fn bounded_utf8_bytes(value: Option<&str>, limit: usize) -> Option<St
     }
     let end = trimmed
         .char_indices()
-        .take_while(|(index, _)| *index < limit)
         .map(|(index, character)| index + character.len_utf8())
+        .take_while(|end| *end <= limit)
         .last()
-        .unwrap_or(0)
-        .min(limit);
+        .unwrap_or(0);
     (end > 0).then(|| trimmed[..end].to_string())
 }
 
@@ -498,4 +509,25 @@ pub(super) fn capture_source_hash(tab_id: &str, generation: u64, bytes: &[u8]) -
         bytes[bytes.len() - 4096..].hash(&mut hasher);
     }
     format!("{:016x}", hasher.finish())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bounded_utf8_bytes;
+
+    /// Kind 2 regression: truncating at a byte limit inside a multibyte UTF-8 scalar must stop at
+    /// the preceding character boundary without panicking, and return `None` when even the first
+    /// character exceeds `limit`.
+    #[test]
+    fn bounded_utf8_bytes_truncates_on_char_boundary_without_panicking() {
+        let mut crossing = "a".repeat(127);
+        crossing.push('é'); // 2 UTF-8 bytes crossing the 128-byte limit (127..129)
+        assert_eq!(
+            bounded_utf8_bytes(Some(&crossing), 128),
+            Some("a".repeat(127))
+        );
+        assert_eq!(bounded_utf8_bytes(Some("é"), 1), None);
+        assert_eq!(bounded_utf8_bytes(Some("😀"), 3), None);
+        assert_eq!(bounded_utf8_bytes(Some("😀"), 4), Some("😀".into()));
+    }
 }

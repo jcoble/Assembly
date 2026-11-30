@@ -21,7 +21,8 @@ use crate::core::native_views::browser::protocol::{
     BrowserViewportInput, BrowserWorkspaceTarget,
 };
 use crate::core::native_views::browser::surface::{
-    BrowserLoadPhase, BrowserSurface, BrowserSurfaceEvent, BrowserSurfaceFactory,
+    BrowserLoadPhase, BrowserSurface, BrowserSurfaceEvent, BrowserSurfaceFactory, SnapshotPayload,
+    SnapshotReceiver,
 };
 use crate::core::native_views::browser::validation::{
     MAX_CAPTURE_BYTES, normalize_browser_url, validate_capture_png, validate_external_browser_url,
@@ -42,7 +43,7 @@ pub(super) struct FakeSurfaceLog {
     pub(super) closed: usize,
     pub(super) hidden: usize,
     pub(super) inspect_reply: Option<String>,
-    pub(super) snapshot_reply: Option<Result<(Vec<u8>, u32, u32), String>>,
+    pub(super) snapshot_reply: Option<SnapshotPayload>,
     pub(super) hold_snapshot: bool,
     pub(super) events_tx: Option<UnboundedSender<BrowserSurfaceEvent>>,
 }
@@ -50,7 +51,7 @@ pub(super) struct FakeSurfaceLog {
 struct FakeBrowserSurface {
     log: Rc<RefCell<FakeSurfaceLog>>,
     /// Kept alive when `hold_snapshot` is true so tests can prove tab close cancels pending capture tasks.
-    held_snapshots: Vec<oneshot::Sender<Result<(Vec<u8>, u32, u32), String>>>,
+    held_snapshots: Vec<oneshot::Sender<SnapshotPayload>>,
 }
 
 impl BrowserSurface for FakeBrowserSurface {
@@ -129,9 +130,7 @@ impl BrowserSurface for FakeBrowserSurface {
         Ok(rx)
     }
 
-    fn snapshot(
-        &self,
-    ) -> Result<oneshot::Receiver<Result<(Vec<u8>, u32, u32), String>>, BrowserCommandError> {
+    fn snapshot(&self) -> Result<SnapshotReceiver, BrowserCommandError> {
         let (tx, rx) = oneshot::channel();
         let mut log = self.log.borrow_mut();
         log.calls.push("snapshot".into());

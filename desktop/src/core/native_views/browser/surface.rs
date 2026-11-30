@@ -16,6 +16,12 @@ use super::protocol::{BrowserBounds, BrowserCommandError, BrowserErrorCode, Brow
 use super::surface_platform;
 use super::validation::{clamp_browser_bounds, normalize_browser_url};
 
+/// Encoded PNG viewport snapshot `(bytes, width, height)` or a platform capture error message.
+pub(super) type SnapshotPayload = Result<(Vec<u8>, u32, u32), String>;
+
+/// Oneshot channel delivering one asynchronous viewport snapshot back to `BrowserHost`.
+pub(super) type SnapshotReceiver = oneshot::Receiver<SnapshotPayload>;
+
 /// Load lifecycle phase reported by the native WebView engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum BrowserLoadPhase {
@@ -59,9 +65,7 @@ pub(super) trait BrowserSurface {
         &self,
         script: &str,
     ) -> Result<oneshot::Receiver<String>, BrowserCommandError>;
-    fn snapshot(
-        &self,
-    ) -> Result<oneshot::Receiver<Result<(Vec<u8>, u32, u32), String>>, BrowserCommandError>;
+    fn snapshot(&self) -> Result<SnapshotReceiver, BrowserCommandError>;
     fn open_devtools(&self) -> Result<(), BrowserCommandError>;
 }
 
@@ -117,8 +121,9 @@ impl WryBrowserSurface {
         cx: &App,
     ) -> Result<Self, BrowserCommandError> {
         let effective_initial = initial_url.unwrap_or("about:blank");
-        let deferred_file_url = (cfg!(target_os = "macos") && effective_initial.starts_with("file://"))
-            .then(|| effective_initial.to_string());
+        let deferred_file_url = (cfg!(target_os = "macos")
+            && effective_initial.starts_with("file://"))
+        .then(|| effective_initial.to_string());
         let builder_url = if deferred_file_url.is_some() {
             "about:blank"
         } else {
@@ -301,9 +306,7 @@ impl BrowserSurface for WryBrowserSurface {
         Ok(rx)
     }
 
-    fn snapshot(
-        &self,
-    ) -> Result<oneshot::Receiver<Result<(Vec<u8>, u32, u32), String>>, BrowserCommandError> {
+    fn snapshot(&self) -> Result<SnapshotReceiver, BrowserCommandError> {
         let webview = self.require_webview()?;
         surface_platform::snapshot(webview)
     }

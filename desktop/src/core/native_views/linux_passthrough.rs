@@ -153,7 +153,11 @@ fn region_to_xrects(region: &cairo::Region) -> Vec<XRectangle> {
 
 /// Builds the solid X11 shape rectangles for the shell WebView: full window minus `#native-chat-slot` and any visible
 /// embedded browser viewport hole, with floating SvelteKit overlays (`occluders`) unioned back on top.
-pub(super) fn build_shape_rects(width: i32, height: i32, geometry: &HoleGeometry) -> Vec<XRectangle> {
+pub(super) fn build_shape_rects(
+    width: i32,
+    height: i32,
+    geometry: &HoleGeometry,
+) -> Vec<XRectangle> {
     let region = cairo::Region::create_rectangle(&cairo::RectangleInt::new(0, 0, width, height));
     if let Some(hole) = geometry.hole
         && let Some(rect) = to_cairo_rect(hole)
