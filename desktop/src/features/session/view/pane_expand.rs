@@ -8,7 +8,7 @@ use gpui_kit::*;
 
 use super::SessionPane;
 use crate::core::ui::expand_row::{ExpandRow, ExpandRowEvent};
-use crate::features::session::model::entries::entry_key;
+use crate::features::session::model::entries::Entry;
 use crate::features::session::model::fold::denied;
 use crate::features::session::model::item::{Item, ItemKind};
 use crate::features::session::view::ask_row::AskRow;
@@ -43,7 +43,7 @@ impl SessionPane {
                     expected_source: self.row_source.clone(),
                 };
                 fails = took_ms.is_none() && failed_run(tool, row.denied);
-                if !tool.has_detail {
+                if !row.opens_inline() {
                     return Some(row.line(None, cx).into_any_element());
                 }
                 let body = row.clone();
@@ -122,15 +122,131 @@ impl SessionPane {
                 row.update(cx, |row, cx| row.set_open(false, false, cx));
             }
         }
-        // A thought that auto-opened while streaming collapses smoothly when it finishes, unless the user toggled it.
+        // A thought that auto-opened while streaming collapses when it finishes, unless the user toggled it.
+        // Snap shut without animating if its turn already ended so scrolling past old thoughts never bounces.
         if let ItemKind::Thinking { done, .. } = &item.kind {
             if !done {
                 self.open_thinking.insert(item.key.clone());
             } else if self.open_thinking.remove(&item.key) && !self.kept.contains_key(&item.key) {
-                row.update(cx, |row, cx| row.set_open(false, true, cx));
+                let animate =
+                    item.run_id.as_deref() == self.live_run() && self.live_run().is_some();
+                row.update(cx, |row, cx| row.set_open(false, animate, cx));
             }
         }
         Some(row.into_any_element())
+    }
+
+    /// Draws a group of consecutive thinking items as one collapsible Thought row (keyed by the first item's key).
+    pub(super) fn expand_thought_group(
+        &mut self,
+        indices: &[usize],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(&first) = indices.first() else {
+            return div().into_any_element();
+        };
+        let key = self.view.items[first].key.clone();
+        let run_id = self.view.items[first].run_id.clone();
+        let mut parts = Vec::with_capacity(indices.len());
+        let mut all_done = true;
+        for &at in indices {
+            if let Some(ItemKind::Thinking { text, done }) =
+                self.view.items.get(at).map(|item| &item.kind)
+            {
+                if !done {
+                    all_done = false;
+                }
+                let trimmed = text.trim();
+                if !trimmed.is_empty() {
+                    parts.push(trimmed);
+                }
+            }
+        }
+        let combined = SharedString::from(parts.join("\n\n"));
+        let title_key = SharedString::from(key.clone());
+        let body_key = title_key.clone();
+        let title: Title =
+            Box::new(move |grown, _, cx| thinking_title(title_key.clone(), all_done, grown, cx));
+        let body: Body =
+            Box::new(move |_, cx| thinking_body(body_key.clone(), combined.clone(), all_done, cx));
+        let row = match self.expands.get(&key) {
+            Some((row, _)) => {
+                row.update(cx, |row, _| {
+                    row.set_title(title);
+                    row.set_body(body);
+                });
+                row.clone()
+            }
+            None => {
+                let row = cx.new(|_| ExpandRow::new(!all_done, title, body).band(|row, _, _| row));
+                let sub_key = key.clone();
+                let heard = cx.subscribe(&row, move |pane, _, event, cx| {
+                    pane.on_expand(&sub_key, event, cx)
+                });
+                self.expands.insert(key.clone(), (row.clone(), heard));
+                row
+            }
+        };
+        if !all_done {
+            self.open_thinking.insert(key);
+        } else if self.open_thinking.remove(&key) && !self.kept.contains_key(&key) {
+            let animate = run_id.as_deref() == self.live_run() && self.live_run().is_some();
+            row.update(cx, |row, cx| row.set_open(false, animate, cx));
+        }
+        row.into_any_element()
+    }
+
+    /// Collapses any auto-opened thinking rows (including ones currently scrolled off-screen) as soon as their
+    /// thoughts finish, so scrolling back up later never sees them flash open and animate shut mid-scroll.
+    pub(super) fn collapse_finished_thinking(
+        &mut self,
+        entries: &[Entry],
+        active_run: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> Vec<String> {
+        if self.open_thinking.is_empty() {
+            return Vec::new();
+        }
+        let tracked: Vec<String> = self.open_thinking.iter().cloned().collect();
+        let mut collapsed = Vec::new();
+        for key in tracked {
+            let entry = entries
+                .iter()
+                .find(|entry| entry.key(&self.view.items) == key);
+            let (finished, run_id) = match entry {
+                Some(Entry::Item(at)) => match &self.view.items[*at].kind {
+                    ItemKind::Thinking { done, .. } => {
+                        (*done, self.view.items[*at].run_id.as_deref())
+                    }
+                    _ => (true, None),
+                },
+                Some(Entry::ThoughtGroup(indices)) => {
+                    let all_done = indices.iter().all(|&at| {
+                        matches!(
+                            self.view.items.get(at).map(|item| &item.kind),
+                            Some(ItemKind::Thinking { done: true, .. }) | None
+                        )
+                    });
+                    let run = indices
+                        .first()
+                        .and_then(|&at| self.view.items.get(at))
+                        .and_then(|item| item.run_id.as_deref());
+                    (all_done, run)
+                }
+                _ => (true, None),
+            };
+            if finished {
+                self.open_thinking.remove(&key);
+                if !self.kept.contains_key(&key)
+                    && let Some((row, _)) = self.expands.get(&key)
+                {
+                    let animate = active_run.is_some() && run_id == active_run;
+                    row.update(cx, |row, cx| row.set_open(false, animate, cx));
+                    collapsed.push(key);
+                }
+            }
+        }
+        collapsed
     }
 
     /// A click opens or shuts the row, or its height changed on this frame.
@@ -138,10 +254,8 @@ impl SessionPane {
         let at = self.view.items.iter().position(|item| item.key == key);
         match event {
             ExpandRowEvent::Height(_) => {
-                // A step in the activity card grows inside the card's row.
-                let row = at.map_or(key.to_string(), |at| {
-                    entry_key(&self.view.items[at], self.live_run())
-                });
+                // A step inside the live activity card or an open tool fold grows inside its parent row.
+                let row = at.map_or(key.to_string(), |at| self.entry_key_of(at));
                 self.timeline
                     .update(cx, |timeline, cx| timeline.redraw_row(&row, cx));
             }

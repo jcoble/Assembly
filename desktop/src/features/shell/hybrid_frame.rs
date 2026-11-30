@@ -13,11 +13,15 @@ use futures_channel::mpsc::unbounded;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::core::intents::open_file::{OpenFile, OpenFileDiff};
+use crate::core::intents::open_url::{OpenInBrowser, OpenUrl, is_mail_link, is_web_page};
 use crate::core::intents::session_open::SessionOpenResult;
 use crate::core::native_views::native_view_id::NativeViewId;
 use crate::core::native_views::passthrough_surface::HybridIpcMessage;
 use crate::core::native_views::shared_webview::SharedWebView;
 use crate::core::native_views::views::NativeViews;
+use crate::core::navigation::deep_links::handle_address;
+use crate::core::navigation::web_links::{notion_page, pull_request};
 use crate::core::state::preferences::Preferences;
 use crate::core::state::selected_session::SelectedSession;
 use crate::core::theme::look::Look;
@@ -303,12 +307,126 @@ fn push_selected_session(selected: &SelectedSession, cx: &App) {
     );
 }
 
+/// Routes file, Notion task, PR, and web-browser links clicked in GPUI Chat into SvelteKit's workbench tabs.
+fn push_open_file(intent: &OpenFile, cx: &mut App) {
+    let machine = intent
+        .expected_source
+        .as_ref()
+        .and_then(|source| source.route_machine.as_deref());
+    SharedWebView::push_hybrid_event(
+        &serde_json::json!({
+            "type": "openFile",
+            "sessionId": intent.session_id,
+            "path": intent.path,
+            "line": intent.line,
+            "column": intent.column,
+            "machine": machine,
+        }),
+        cx,
+    );
+    SharedWebView::focus_webview(cx);
+}
+
+/// Routes `+N -M` file diff hover buttons clicked in GPUI Chat to SvelteKit's Changes tab focused on that file.
+fn push_open_diff(intent: &OpenFileDiff, cx: &mut App) {
+    let machine = intent
+        .expected_source
+        .as_ref()
+        .and_then(|source| source.route_machine.as_deref());
+    SharedWebView::push_hybrid_event(
+        &serde_json::json!({
+            "type": "openDiff",
+            "sessionId": intent.session_id,
+            "path": intent.path,
+            "machine": machine,
+        }),
+        cx,
+    );
+    SharedWebView::focus_webview(cx);
+}
+
+fn push_open_url(address: &str, cx: &mut App) {
+    if handle_address(address, cx) {
+        return;
+    }
+    if let Some(task_id) = address.strip_prefix("assembly-notion-task:") {
+        SharedWebView::push_hybrid_event(
+            &serde_json::json!({
+                "type": "openNotionTask",
+                "taskId": task_id,
+                "url": serde_json::Value::Null,
+            }),
+            cx,
+        );
+        SharedWebView::focus_webview(cx);
+        return;
+    }
+    if let Some(url) = url::Url::parse(address)
+        .ok()
+        .filter(|_| is_web_page(address))
+    {
+        if let Some(page_id) = notion_page(&url) {
+            SharedWebView::push_hybrid_event(
+                &serde_json::json!({
+                    "type": "openNotionTask",
+                    "taskId": page_id,
+                    "url": address,
+                }),
+                cx,
+            );
+            SharedWebView::focus_webview(cx);
+            return;
+        }
+        if let Some((repo, number)) = pull_request(&url) {
+            SharedWebView::push_hybrid_event(
+                &serde_json::json!({
+                    "type": "openPullRequest",
+                    "repo": repo,
+                    "number": number,
+                    "url": address,
+                }),
+                cx,
+            );
+            SharedWebView::focus_webview(cx);
+            return;
+        }
+        SharedWebView::push_hybrid_event(
+            &serde_json::json!({
+                "type": "openBrowser",
+                "url": address,
+            }),
+            cx,
+        );
+        SharedWebView::focus_webview(cx);
+        return;
+    }
+    if is_mail_link(address) {
+        cx.open_url(address);
+    }
+}
+
 impl Render for HybridFrame {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = Look::of(cx);
         div()
             .size_full()
             .relative()
+            // Intercept Chat link actions ahead of legacy dock handlers so hybrid tabs open Editor, Diff, Tasks, PRs, and Browser.
+            .on_action(|intent: &OpenFile, _, cx| push_open_file(intent, cx))
+            .on_action(|intent: &OpenFileDiff, _, cx| push_open_diff(intent, cx))
+            .on_action(|intent: &OpenUrl, _, cx| push_open_url(&intent.url, cx))
+            .on_action(|intent: &OpenInBrowser, _, cx| {
+                if is_web_page(&intent.url) {
+                    SharedWebView::push_hybrid_event(
+                        &serde_json::json!({
+                            "type": "openBrowser",
+                            "url": intent.url,
+                        }),
+                        cx,
+                    );
+                    SharedWebView::focus_webview(cx);
+                }
+            })
             // Match SvelteKit's active outer canvas (`--color-canvas`) so panel gutters and rounded Chat corners blend seamlessly.
             .bg(self.canvas_bg.unwrap_or_else(|| rgb(0x000000).into()))
             // Record full-window bounds for the transparent WKWebView BEFORE painting Chat so nothing sits above

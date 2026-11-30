@@ -1,24 +1,29 @@
-//! A question's form, drawn by the kit's Questionnaire: one question at a time, whichever surface shows it. The kit
-//! holds the answers, validation, navigation and keyboard; this maps the agent's schema onto it and turns what comes
-//! back into the answer the owner sends. Cancel and Skip answer the whole ask, so they stay here, outside the kit.
+//! An ask's interactive control, drawn by the kit's Questionnaire: one question at a time for schema forms, or
+//! numbered single-select choices for permission approvals. The kit holds the answers, validation, navigation and
+//! keyboard; this maps the agent's schema or options onto it and turns what comes back into the answer the owner sends.
+//! Cancel and Skip answer a schema question as a whole, so they stay here, outside the kit.
 //!
 //! The kit fixes its schema once built. An ask that changes builds a new one in the same render, so no empty frame
 //! shows, and carries over the text inputs themselves, the choices still offered and the question on screen. An ask
-//! that changes anything but its schema builds nothing.
+//! that changes anything but its schema or options builds nothing.
 
 use crate::core::ui::access::Control as _;
 use crate::core::ui::access::control_ids::ask_control;
-use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::questionnaire::*;
+use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::{Map, Value, json};
 use std::rc::Rc;
 
+use super::answer_words::{is_deny, option_words};
 use super::form::AskForm;
-use super::payload::{AskChoice, AskField, AskInput, AskPayload, AskSchema};
+use super::payload::{AskInput, AskOption, AskPayload, AskSchema};
+
+#[path = "ask_questionnaire_build.rs"]
+mod build;
 
 /// What answering an ask calls: the owner's one answer path.
 pub type OnAnswer = Rc<dyn Fn(Value, &mut Window, &mut App)>;
@@ -33,6 +38,7 @@ pub fn legend(label: &str, required: bool) -> String {
 }
 
 const FLAG_ON: &str = "yes";
+const PERMISSION_ITEM: &str = "permission";
 
 /// A text input and the field its text answers: its own, or a choice's `<name>_custom`.
 #[derive(Clone)]
@@ -50,17 +56,22 @@ struct Question {
     typed: Option<TypedField>,
 }
 
+enum Mode {
+    Form(Vec<Question>),
+    Permission(Vec<AskOption>),
+}
+
 pub struct AskQuestionnaire {
     key: String,
     ask: AskPayload,
-    questions: Vec<Question>,
+    mode: Mode,
     state: Entity<QuestionnaireState>,
     on_answer: OnAnswer,
     _submitted: Subscription,
 }
 
 impl AskQuestionnaire {
-    /// The form for an open question with fields; `None` for anything else.
+    /// The questionnaire for an open question with fields, or an open permission with options; `None` otherwise.
     pub fn of(
         key: String,
         ask: &AskPayload,
@@ -68,14 +79,32 @@ impl AskQuestionnaire {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<Entity<Self>> {
+        if ask.kind == "permission" {
+            let options = build::unique_options(&ask.options);
+            if options.is_empty() {
+                return None;
+            }
+            return Some(cx.new(|cx| {
+                let (options, state) = build::build_permission(&options, cx);
+                let _submitted = submitted(&state, window, cx);
+                Self {
+                    key,
+                    ask: ask.clone(),
+                    mode: Mode::Permission(options),
+                    state,
+                    on_answer,
+                    _submitted,
+                }
+            }));
+        }
         let fields = ask.schema.as_ref().and_then(AskSchema::of)?;
         Some(cx.new(|cx| {
-            let (questions, state) = build(&fields, &[], window, cx);
+            let (questions, state) = build::build(&fields, &[], window, cx);
             let _submitted = submitted(&state, window, cx);
             Self {
                 key,
                 ask: ask.clone(),
-                questions,
+                mode: Mode::Form(questions),
                 state,
                 on_answer,
                 _submitted,
@@ -83,18 +112,56 @@ impl AskQuestionnaire {
         }))
     }
 
-    /// Takes the ask as it now stands. Only a changed schema builds the kit's state again.
+    /// Takes the ask as it now stands. Only a changed schema or option set builds the kit's state again.
     pub fn sync(&mut self, ask: &AskPayload, window: &mut Window, cx: &mut Context<Self>) {
+        if ask.kind == "permission" && matches!(self.mode, Mode::Permission(_)) {
+            let same = ask.options == self.ask.options;
+            self.ask = ask.clone();
+            if same {
+                return;
+            }
+            let options = build::unique_options(&ask.options);
+            if options.is_empty() {
+                return;
+            }
+            let old = self
+                .state
+                .read(cx)
+                .answer(PERMISSION_ITEM)
+                .map(|answer| answer.choices().to_vec());
+            let (options, state) = build::build_permission(&options, cx);
+            if let Some(previous) = old {
+                state.update(cx, |state, cx| {
+                    let kept: Vec<_> = previous
+                        .into_iter()
+                        .filter(|id| state.choice_definition(PERMISSION_ITEM, id).is_some())
+                        .collect();
+                    if !kept.is_empty() {
+                        let _ = state.set_answer(
+                            PERMISSION_ITEM,
+                            QuestionnaireAnswer::new().with_choices(kept),
+                            window,
+                            cx,
+                        );
+                    }
+                });
+            }
+            self._submitted = submitted(&state, window, cx);
+            self.mode = Mode::Permission(options);
+            self.state = state;
+            cx.notify();
+            return;
+        }
         let same = ask.schema == self.ask.schema;
         let fields = ask.schema.as_ref().and_then(AskSchema::of);
         self.ask = ask.clone();
-        let (false, Some(fields)) = (same, fields) else {
+        let (false, Some(fields), Mode::Form(existing)) = (same, fields, &self.mode) else {
             return;
         };
-        let (questions, state) = build(&fields, &self.questions, window, cx);
+        let (questions, state) = build::build(&fields, existing, window, cx);
         let (old, current) = {
             let old = self.state.read(cx);
-            let answers = (self.questions.iter())
+            let answers = (existing.iter())
                 .filter_map(|question| Some((question.name.clone(), old.answer(&question.name)?)))
                 .collect::<Vec<_>>();
             (answers, old.current_item().cloned())
@@ -116,9 +183,16 @@ impl AskQuestionnaire {
             }
         });
         self._submitted = submitted(&state, window, cx);
-        self.questions = questions;
+        self.mode = Mode::Form(questions);
         self.state = state;
         cx.notify();
+    }
+
+    fn questions(&self) -> &[Question] {
+        match &self.mode {
+            Mode::Form(questions) => questions,
+            Mode::Permission(_) => &[],
+        }
     }
 
     /// Next or Continue: an empty question that can be left out moves on, as the old form's Continue did, where the
@@ -129,7 +203,13 @@ impl AskQuestionnaire {
             return;
         };
         let _ = state.update(cx, |state, cx| state.clear_external_error(&current, cx));
-        let Some(question) = self.questions.iter().find(|q| q.name == current.as_ref()) else {
+        if matches!(self.mode, Mode::Permission(_)) {
+            state.update(cx, |state, cx| {
+                state.confirm_current(window, cx);
+            });
+            return;
+        }
+        let Some(question) = self.questions().iter().find(|q| q.name == current.as_ref()) else {
             return;
         };
         // The kit trims what it counts as typed, but spaces are a password: only an empty one is missing.
@@ -153,6 +233,17 @@ impl AskQuestionnaire {
     }
 
     fn finish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.mode, Mode::Permission(_)) {
+            let chosen = self
+                .state
+                .read(cx)
+                .answer(PERMISSION_ITEM)
+                .and_then(|answer| answer.choices().first().cloned());
+            if let Some(option_id) = chosen {
+                (self.on_answer.clone())(json!({ "optionId": option_id }), window, cx);
+            }
+            return;
+        }
         let (picked, texts) = self.filled(cx);
         match AskForm::answer(&self.ask, &picked, texts) {
             Ok(answer) => (self.on_answer.clone())(answer, window, cx),
@@ -168,7 +259,7 @@ impl AskQuestionnaire {
     fn filled(&self, cx: &App) -> (Map<String, Value>, Vec<(String, String)>) {
         let state = self.state.read(cx);
         let (mut picked, mut texts) = (Map::new(), Vec::new());
-        for question in &self.questions {
+        for question in self.questions() {
             let answer = state.answer(&question.name).unwrap_or_default();
             let chosen = answer.choices().iter().map(|choice| choice.to_string());
             match question.input {
@@ -214,7 +305,7 @@ impl AskQuestionnaire {
     }
 
     fn is_text_only(&self, name: &str) -> bool {
-        (self.questions.iter()).any(|question| {
+        (self.questions().iter()).any(|question| {
             question.name == name && matches!(question.input, AskInput::Text | AskInput::Secret)
         })
     }
@@ -237,7 +328,7 @@ impl AskQuestionnaire {
         let Some(current) = state.current_item() else {
             return false;
         };
-        (self.questions.iter()).any(|question| {
+        (self.questions().iter()).any(|question| {
             question.name == current.as_ref()
                 && !question.required
                 && matches!(question.input, AskInput::One(_))
@@ -251,8 +342,8 @@ impl AskQuestionnaire {
 fn question_part(state: &Entity<QuestionnaireState>, question: &Question) -> QuestionnaireItem {
     let name = question.name.clone();
     let choices = match &question.input {
-        AskInput::One(choices) | AskInput::Many(choices) => unique(choices),
-        AskInput::Flag => vec![flag_choice()],
+        AskInput::One(choices) | AskInput::Many(choices) => build::unique(choices),
+        AskInput::Flag => vec![build::flag_choice()],
         AskInput::Text | AskInput::Secret => Vec::new(),
     };
     QuestionnaireItem::new(state, name.clone())
@@ -274,6 +365,34 @@ fn question_part(state: &Entity<QuestionnaireState>, question: &Question) -> Que
 impl Render for AskQuestionnaire {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.state.clone();
+        if let Mode::Permission(options) = &self.mode {
+            let danger = cx.theme().danger;
+            return div().w_full().child(
+                Questionnaire::new(&state).small().child(
+                    QuestionnaireItem::new(&state, PERMISSION_ITEM)
+                        .child(QuestionnaireChoices::new(&state, PERMISSION_ITEM).children(
+                            options.iter().map(|option| {
+                                let choice = QuestionnaireChoice::new(
+                                    &state,
+                                    PERMISSION_ITEM,
+                                    option.option_id.clone(),
+                                );
+                                if is_deny(option) {
+                                    choice.child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(danger)
+                                            .child(option_words(option)),
+                                    )
+                                } else {
+                                    choice
+                                }
+                            }),
+                        ))
+                        .child(QuestionnaireError::new(&state, PERMISSION_ITEM)),
+                ),
+            );
+        }
         let many = state.read(cx).total() > 1;
         let navigation = state.read(cx).navigation_state();
         let on_continue = cx.listener(|form, _: &ClickEvent, window, cx| form.advance(window, cx));
@@ -302,7 +421,7 @@ impl Render for AskQuestionnaire {
                     .small()
                     .when(many, |form| form.child(QuestionnaireProgress::new(&state)))
                     .children(
-                        (self.questions.iter()).map(|question| question_part(&state, question)),
+                        (self.questions().iter()).map(|question| question_part(&state, question)),
                     )
                     .child(
                         QuestionnaireActions::new(&state)
@@ -358,181 +477,6 @@ fn submitted(
             _ => {}
         },
     )
-}
-
-/// The kit refuses a schema that repeats a choice; an agent's is not to be trusted that far.
-fn unique(choices: &[AskChoice]) -> Vec<AskChoice> {
-    let mut seen = Vec::new();
-    (choices.iter())
-        .filter(|choice| {
-            let new = !seen.contains(&&choice.value);
-            if new {
-                seen.push(&choice.value);
-            }
-            new
-        })
-        .cloned()
-        .collect()
-}
-
-fn flag_choice() -> AskChoice {
-    AskChoice {
-        value: FLAG_ON.into(),
-        title: Some("Yes".into()),
-        description: None,
-    }
-}
-
-fn typed_field(
-    name: String,
-    secret: bool,
-    placeholder: &'static str,
-    old: &[Question],
-    window: &mut Window,
-    cx: &mut App,
-) -> TypedField {
-    let kept = (old.iter())
-        .filter_map(|question| question.typed.as_ref())
-        .find(|typed| typed.name == name && typed.secret == secret)
-        .map(|typed| typed.input.clone());
-    let input = kept.unwrap_or_else(|| {
-        cx.new(|cx| {
-            InputState::new(window, cx)
-                .masked(secret)
-                .placeholder(placeholder)
-        })
-    });
-    TypedField {
-        name,
-        secret,
-        input,
-    }
-}
-
-/// The questions of a schema, and the kit's state for them. `<name>_custom` beside a field with choices is that
-/// field's free-text answer, not a question of its own.
-fn build(
-    fields: &AskSchema,
-    old: &[Question],
-    window: &mut Window,
-    cx: &mut App,
-) -> (Vec<Question>, Entity<QuestionnaireState>) {
-    let has_choices = |name: &str| {
-        (fields.properties.iter()).any(|(field, about)| {
-            field == name && matches!(about.input(), AskInput::One(_) | AskInput::Many(_))
-        })
-    };
-    let (mut questions, mut items) = (Vec::new(), Vec::new());
-    for (name, field) in &fields.properties {
-        let parent = name.strip_suffix("_custom");
-        if parent.is_some_and(has_choices) && field.input() == AskInput::Text {
-            continue;
-        }
-        let input = field.input();
-        let other = format!("{name}_custom");
-        let typed = match input {
-            AskInput::Text | AskInput::Secret => {
-                let placeholder = if parent.is_some() { "Other" } else { "" };
-                let secret = input == AskInput::Secret;
-                Some(typed_field(
-                    name.clone(),
-                    secret,
-                    placeholder,
-                    old,
-                    window,
-                    cx,
-                ))
-            }
-            AskInput::One(_) | AskInput::Many(_) => (fields.properties.iter())
-                .any(|(field, about)| *field == other && about.input() == AskInput::Text)
-                .then(|| typed_field(other, false, "Other", old, window, cx)),
-            AskInput::Flag => None,
-        };
-        let required = fields.required.contains(name);
-        let label = field.title.clone().unwrap_or_else(|| name.clone());
-        items.push(definition(
-            name,
-            &label,
-            required,
-            field,
-            &input,
-            typed.as_ref(),
-        ));
-        questions.push(Question {
-            name: name.clone(),
-            label,
-            required,
-            input,
-            typed,
-        });
-    }
-    let state = cx.new(|cx| {
-        QuestionnaireState::new(items, cx).expect("names and choices are unique, one default each")
-    });
-    (questions, state)
-}
-
-fn definition(
-    name: &str,
-    label: &str,
-    required: bool,
-    field: &AskField,
-    input: &AskInput,
-    typed: Option<&TypedField>,
-) -> QuestionnaireItemDefinition {
-    let heading = legend(label, required);
-    let mut item = QuestionnaireItemDefinition::new(name.to_string(), heading.clone());
-    if let Some(description) = field.description.clone() {
-        item = item.with_description(description);
-    }
-    if let Some(typed) = typed {
-        item = item.with_input(QuestionnaireInputDefinition::new(
-            typed.input.clone(),
-            heading,
-        ));
-    }
-    match input {
-        // A required choice starts on its first, as the old form's did: an answer the box shows is an answer it sends.
-        AskInput::One(choices) => {
-            item.with_required(required)
-                .with_choices(unique(choices).iter().enumerate().map(|(at, choice)| {
-                    choice_definition(choice).with_default_selected(required && at == 0)
-                }))
-        }
-        AskInput::Many(choices) => item
-            .with_required(required)
-            .with_multiple(true)
-            .with_choices(unique(choices).iter().map(choice_definition)),
-        // A check box always answers, so the kit never needs it filled.
-        AskInput::Flag => {
-            let on = field.default.as_ref().and_then(Value::as_bool) == Some(true);
-            item.with_multiple(true)
-                .with_choice(choice_definition(&flag_choice()).with_default_selected(on))
-        }
-        // The kit counts spaces as nothing, so `advance` checks a password itself.
-        AskInput::Secret => item,
-        AskInput::Text if field.numeric() => {
-            let whole = field.kind.as_deref() == Some("integer");
-            let why: SharedString = format!("{label} must be a number.").into();
-            item.with_required(required).with_validator(move |answer| {
-                let typed = answer.answer().freeform().map_or("", |text| text.trim());
-                match AskForm::number(typed, whole) {
-                    Some(_) => Ok(()),
-                    None => Err(why.clone()),
-                }
-            })
-        }
-        AskInput::Text => item.with_required(required),
-    }
-}
-
-fn choice_definition(choice: &AskChoice) -> QuestionnaireChoiceDefinition {
-    let label = choice.title.clone().unwrap_or(choice.value.clone());
-    let definition = QuestionnaireChoiceDefinition::new(choice.value.clone(), label);
-    match choice.description.clone() {
-        Some(description) => definition.with_description(description),
-        None => definition,
-    }
 }
 
 #[cfg(test)]

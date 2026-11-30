@@ -144,7 +144,13 @@
       <ProjectActionsPage />
     {:else}
       <div class="empty-hint">
-        <strong>{workbenchNavigationStore.activeRightTab}</strong> — Wave 1 lane mounts here (1:1 port of old app).
+        <strong>{workbenchNavigationStore.activeRightTab}</strong>
+        {#if workbenchNavigationStore.activeRightTab === 'notion-tasks' && workbenchNavigationStore.notionTaskRequest}
+          {@const req = workbenchNavigationStore.notionTaskRequest}
+          — opening {req.taskId ?? req.url} (Wave 2 Notion Tasks lane mounts here).
+        {:else}
+          — Wave 1/2 lane mounts here (1:1 port of old app).
+        {/if}
       </div>
     {/if}
   </div>

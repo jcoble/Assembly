@@ -81,6 +81,29 @@ fn split_number(text: &str, marks: bool) -> (&str, Option<u32>) {
     }
 }
 
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = intents, no_json)]
+pub struct OpenFileDiff {
+    pub session_id: String,
+    pub path: String,
+    pub expected_source: Option<ExpectedRowSource>,
+}
+
+impl OpenFileDiff {
+    pub fn link(
+        session: &str,
+        link: &str,
+        expected_source: Option<ExpectedRowSource>,
+    ) -> Option<OpenFileDiff> {
+        let open = OpenFile::link(session, link, expected_source)?;
+        Some(OpenFileDiff {
+            session_id: open.session_id,
+            path: open.path,
+            expected_source: open.expected_source,
+        })
+    }
+}
+
 /// A file opened by machine and real absolute path rather than through a session.
 #[derive(Clone, PartialEq, Debug)]
 pub struct OutsideFile {

@@ -47,9 +47,10 @@ public sealed class AtomicWriter : IAtomicWriter, IDisposable
         _topics = topics;
         _db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString());
         _db.Open();
-        Sql.Execute(_db, "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA wal_autocheckpoint = 0;", []);
+        Sql.Execute(_db, "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA wal_autocheckpoint = 0; PRAGMA cache_size = -2000;", []);
         _checkpointDb = new SqliteConnection(_db.ConnectionString);
         _checkpointDb.Open();
+        Sql.Execute(_checkpointDb, "PRAGMA cache_size = -1024;", []);
         Sql.Execute(_db, AuditSchema.Create, []);
         lock (_gate)
             Prune();
@@ -123,6 +124,7 @@ public sealed class AtomicWriter : IAtomicWriter, IDisposable
                     break;
             }
             Volatile.Write(ref _walFrames, frames);
+            Sql.Execute(_checkpointDb, "PRAGMA shrink_memory;", []);
         }
         catch (SqliteException error)
         {
@@ -138,6 +140,7 @@ public sealed class AtomicWriter : IAtomicWriter, IDisposable
         {
             var (frames, copied) = Pass(_db);
             _walFrames = copied == frames ? 0 : frames;
+            Sql.Execute(_db, "PRAGMA shrink_memory;", []);
         }
         catch (SqliteException error)
         {

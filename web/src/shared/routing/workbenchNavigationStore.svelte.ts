@@ -1,6 +1,7 @@
 import {
   type BottomDockId,
   type FullFrameScreenId,
+  type NotionTaskOpenRequest,
   type RightPanelTabId,
   type SecondaryTab,
   type SecondaryTabKind,
@@ -13,6 +14,7 @@ import { workbenchTargetKey, type WorkbenchTarget } from './workbenchTarget';
 function dedupeKeyFor(kind: SecondaryTabKind, payload?: SecondaryTabPayload): string | null {
   const targetKey = payload?.target ? workbenchTargetKey(payload.target) : 'active';
   if (kind === 'code-editor' && payload?.path) return `code-editor:${targetKey}:${payload.path}`;
+  if (kind === 'web-browser' && payload?.url) return `web-browser:${payload.url}`;
   if (kind === 'pull-requests' && payload?.number !== undefined) {
     return `pull-requests:${targetKey}:${payload.number}`;
   }
@@ -36,7 +38,9 @@ class WorkbenchNavigationStore {
   bottomDock = $state<BottomDockId | null>(null);
 
   selectSessionRequest = $state<SessionJumpRequest | null>(null);
+  notionTaskRequest = $state<NotionTaskOpenRequest | null>(null);
   #jumpSeq = 0;
+  #notionSeq = 0;
 
   get hasSecondaryPane(): boolean {
     return this.secondaryTabs.length > 0 && this.activeSecondaryTabId !== null;
@@ -81,12 +85,28 @@ class WorkbenchNavigationStore {
     this.openSecondaryTab('code-editor', label, args);
   }
 
-  openDiff(args: { target?: WorkbenchTarget | null; scope?: string }): void {
+  openDiff(args: { target?: WorkbenchTarget | null; scope?: string; path?: string }): void {
     this.openSecondaryTab('git-changes', 'Changes', args);
   }
 
   openPullRequest(args: { target?: WorkbenchTarget | null; number: number; title?: string }): void {
     this.openSecondaryTab('pull-requests', args.title ?? `PR #${args.number}`, args);
+  }
+
+  openBrowser(url: string): void {
+    let label = url;
+    try {
+      label = new URL(url).hostname || url;
+    } catch {
+      // Keep raw URL when not parseable.
+    }
+    this.openSecondaryTab('web-browser', label, { url });
+  }
+
+  openNotionTask(args: { taskId?: string | null; url?: string | null }): void {
+    this.fullFrameScreen = null;
+    this.selectRightTab('notion-tasks');
+    this.notionTaskRequest = { seq: ++this.#notionSeq, taskId: args.taskId ?? null, url: args.url ?? null };
   }
 
   selectSecondaryTab(id: string): void {

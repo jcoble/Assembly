@@ -10,6 +10,7 @@ use crate::core::theme::text::{TextRole, TextRoleExt as _};
 use crate::core::ui::access::Control as _;
 use crate::core::ui::access::control_ids::composer as ids;
 use gpui_kit::assets::IconName as Glyph;
+use gpui_kit::component::attachment::AttachmentGroup;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Textarea;
 use gpui_kit::component::{
@@ -104,8 +105,12 @@ impl Render for Composer {
                 )
             })
             .collect();
-        let cards = (!self.attachments.is_empty())
-            .then(|| h_flex().flex_wrap().gap_2().pb(px(2.)).children(cards));
+        let cards = (!self.attachments.is_empty()).then(|| {
+            AttachmentGroup::new("composer-attachments")
+                .gap_2()
+                .pb(px(2.))
+                .children(cards)
+        });
         let composer = cx.weak_entity();
         let focus = self.draft.read(cx).focus_handle(cx);
         let prompt = div()

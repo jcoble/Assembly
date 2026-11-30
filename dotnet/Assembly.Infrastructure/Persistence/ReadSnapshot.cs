@@ -15,15 +15,14 @@ public sealed class ReadSnapshot : IReadSnapshot
     {
         cancel.ThrowIfCancellationRequested();
         _cancel = cancel;
-        _connection = new(connectionString);
+        _connection = AppDatabase.OpenReadConnection(connectionString);
         try
         {
-            _connection.Open();
             _transaction = _connection.BeginTransaction(deferred: true);
         }
         catch
         {
-            _connection.Dispose();
+            AppDatabase.ReleaseReadConnection(_connection);
             throw;
         }
     }
@@ -42,6 +41,6 @@ public sealed class ReadSnapshot : IReadSnapshot
         if (_disposed) return;
         _disposed = true;
         try { _transaction.Dispose(); }
-        finally { _connection.Dispose(); }
+        finally { AppDatabase.ReleaseReadConnection(_connection); }
     }
 }

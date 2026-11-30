@@ -113,6 +113,8 @@ impl SessionPane {
                     self.open_folds.insert(run_id);
                     self.refresh(Change::Nothing, cx);
                 }
+                self.timeline
+                    .update(cx, |timeline, cx| timeline.redraw_row(&key, cx));
                 self.start_growing(key, cx);
             }
             SessionAction::Toggle { key } => {
@@ -313,30 +315,29 @@ impl SessionPane {
         let (now, still) = (Instant::now(), cx.reduce_motion());
         let growing: Vec<String> = self.growing.iter().cloned().collect();
         let mut shut = false;
-        for key in growing {
-            let kept = self.kept.get(&key);
+        for key in &growing {
+            let kept = self.kept.get(key);
             let moving = !still
                 && kept
                     .and_then(|kept| kept.toggled_at)
                     .is_some_and(|at| now.duration_since(at) < GROW);
-            let rows: Vec<String> = key
-                .strip_prefix("fold:")
-                .and_then(|run| self.folds.get(run))
-                .map(|fold| fold.work.iter().cloned().collect())
-                .unwrap_or_default();
-            self.timeline.update(cx, |timeline, cx| {
-                rows.iter().for_each(|row| timeline.redraw_row(row, cx))
-            });
+            self.timeline
+                .update(cx, |timeline, cx| timeline.redraw_row(key, cx));
             if !moving {
                 let open = kept.is_some_and(|kept| kept.open);
                 if let (Some(run), false) = (key.strip_prefix("fold:"), open) {
                     shut |= self.open_folds.remove(run);
                 }
-                self.growing.remove(&key);
+                self.growing.remove(key);
             }
         }
         if shut {
             self.refresh(Change::Nothing, cx);
+            self.timeline.update(cx, |timeline, cx| {
+                for key in &growing {
+                    timeline.redraw_row(key, cx);
+                }
+            });
         }
         if !self.growing.is_empty() {
             self.grow_asked = true;

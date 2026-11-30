@@ -31,19 +31,19 @@ impl RenderOnce for MessageMeta {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let copy = self.copy.clone();
         let look = Look::of(cx);
-        let (top, under) = if self.reply {
-            (px(6.), px(14.))
+        let (row_h, bottom_pad) = if self.reply {
+            (px(40.), px(10.))
         } else {
-            (px(3.), px(0.))
+            (px(30.), px(0.))
         };
-        // Borderless ghost copy icon + muted inline stats text, matching the streamlined hover footer.
+        // Borderless ghost copy icon + muted inline stats text on the 10 px grid.
         h_flex()
             .invisible()
             .group_hover(self.group, |style| style.visible())
+            .h(row_h)
+            .pb(bottom_pad)
             .items_center()
             .gap(px(8.))
-            .pt(top)
-            .pb(under)
             .text_role(TextRole::Meta, cx)
             .text_color(look.text_3)
             .child(

@@ -6,19 +6,19 @@
 use std::sync::Arc;
 
 use crate::core::theme::text::{TextRole, TextRoleExt as _};
-use gpui_kit::assets::IconName as Glyph;
+use crate::core::ui::spinner::WorkingSpinner;
+use gpui_kit::component::attachment::{Attachment as KitAttachment, AttachmentMedia};
 use gpui_kit::component::bubble::{Bubble, BubbleContent, BubbleVariant};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::message::MessageAlignment;
 use gpui_kit::component::text::TextView;
-use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::core::state::preferences::Preferences;
 use crate::core::theme::look::Look;
-use crate::core::theme::metrics::{CORNER_BUBBLE, CORNER_TILE};
+use crate::core::theme::metrics::CORNER_BUBBLE;
 
 use super::session_action::{OnAction, SessionAction};
 use crate::core::ui::access::Named as _;
@@ -27,9 +27,8 @@ use crate::core::ui::access::Named as _;
 const BUBBLE_WIDTH: Pixels = px(470.);
 const BUBBLE_PADDING_X: Pixels = px(12.);
 const BUBBLE_PADDING_Y: Pixels = px(7.);
-/// Rounded thumbnail tile dimensions for attached images sent in a prompt.
-const THUMB_WIDTH: Pixels = px(96.);
-const THUMB_HEIGHT: Pixels = px(72.);
+/// Square GPUIKit Attachment tile dimension (exact 8×10 px grid) for attached images sent in a prompt.
+const THUMB_TILE: Pixels = px(80.);
 /// A prompt folds past this many lines.
 pub const FOLD_LINES: usize = 10;
 
@@ -142,7 +141,8 @@ impl RenderOnce for SentMessage {
                         .into_any_element(),
                 }
             });
-        // Each attached image renders as a rounded thumbnail preview (falling back to an image icon while loading);
+        // Each attached image uses GPUIKit's Attachment control at a uniform 76x76 tile size: our neon WorkingSpinner
+        // while its thumbnail loads (preventing row-height jumps on decode) and the flush thumbnail once ready;
         // clicking opens the full-size lightbox.
         let images = self
             .images
@@ -151,47 +151,24 @@ impl RenderOnce for SentMessage {
             .map(|(at, (path, name, thumb))| {
                 let on_action = self.on_action.clone();
                 let file = super::lightbox::last_part(path).to_string();
-                let tooltip_name = name.clone();
-                let label = name.clone();
-                let tile = div()
-                    .id(SharedString::from(format!("{}:image:{at}", self.key)))
-                    .w(THUMB_WIDTH)
-                    .h(THUMB_HEIGHT)
-                    .rounded(CORNER_TILE)
-                    .overflow_hidden()
-                    .border_1()
-                    .border_color(look.hairline_strong)
-                    .bg(look.card)
+                let id = SharedString::from(format!("{}:image:{at}", self.key));
+                let media = match thumb {
+                    Some(image) => AttachmentMedia::new().src(image.clone()),
+                    None => AttachmentMedia::new()
+                        .child(WorkingSpinner::new(id.clone(), px(22.)).seed(path.clone())),
+                };
+                KitAttachment::new()
+                    .id(id)
+                    .axis(Axis::Vertical)
+                    .large()
+                    .size(THUMB_TILE)
                     .cursor_pointer()
-                    .hover(|tile| tile.border_color(look.line_selected))
-                    .tooltip(move |window, cx| Tooltip::new(tooltip_name.clone()).build(window, cx))
+                    .media(media)
+                    .tooltip(name.clone())
                     .on_click(move |_, window, cx| {
-                        let name = file.clone();
-                        on_action(SessionAction::ShowImage { name }, window, cx)
-                    });
-                match thumb {
-                    Some(image) => tile
-                        .child(img(image.clone()).size_full().object_fit(ObjectFit::Cover))
-                        .into_any_element(),
-                    None => tile
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .justify_center()
-                        .gap_1()
-                        .px_2()
-                        .child(Icon::new(Glyph::Image).small().text_color(look.text_3))
-                        .child(
-                            div()
-                                .w_full()
-                                .truncate()
-                                .text_center()
-                                .text_role(TextRole::Meta, cx)
-                                .text_color(look.text_3)
-                                .child(label),
-                        )
-                        .into_any_element(),
-                }
+                        on_action(SessionAction::ShowImage { name: file.clone() }, window, cx)
+                    })
+                    .into_any_element()
             });
         let has_bubble = !text.is_empty() || toggle.is_some();
         let text_id = SharedString::from(format!("{}:user-text", self.key));

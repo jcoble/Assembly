@@ -187,9 +187,13 @@ fn a_finished_turns_fold_opens_and_closes_by_its_run(cx: &mut TestAppContext) {
     let tool_shown = |entries: &[Entry], pane: &Entity<SessionPane>, cx: &mut VisualTestContext| {
         cx.update(|_, cx| {
             let items = &pane.read(cx).view.items;
-            entries
-                .iter()
-                .any(|entry| matches!(entry, Entry::Item(at) if items[*at].key == "tool:t1"))
+            entries.iter().any(|entry| match entry {
+                Entry::FoldHeading { open_items, .. } => {
+                    open_items.iter().any(|at| items[*at].key == "tool:t1")
+                }
+                Entry::Item(at) => items[*at].key == "tool:t1",
+                _ => false,
+            })
         })
     };
     let closed = entries(&pane, cx);
@@ -207,7 +211,7 @@ fn a_finished_turns_fold_opens_and_closes_by_its_run(cx: &mut TestAppContext) {
         cx,
     );
     assert!(tool_shown(&entries(&pane, cx), &pane, cx));
-    // Opened, its work grows in place: an item in an open fold, opening, toggled just now (g0-session#34).
+    // Opened, its work grows in place inside its fold heading, toggled just now (g0-session#34).
     let growing = |cx: &mut VisualTestContext| {
         cx.update(|_, cx| {
             let pane = pane.read(cx);
@@ -219,7 +223,7 @@ fn a_finished_turns_fold_opens_and_closes_by_its_run(cx: &mut TestAppContext) {
             )
         })
     };
-    assert_eq!(growing(cx), (Some(("tool:t1".into(), true)), true));
+    assert_eq!(growing(cx), (Some(("fold:r1".into(), true)), true));
     act(
         &pane,
         SessionAction::ToggleFold {
@@ -227,8 +231,8 @@ fn a_finished_turns_fold_opens_and_closes_by_its_run(cx: &mut TestAppContext) {
         },
         cx,
     );
-    // Shutting, its work stays on the list and grows shut, and goes once the ease is done.
-    assert_eq!(growing(cx), (Some(("tool:t1".into(), false)), true));
+    // Shutting, its work stays inside its fold heading while growing shut, and clears once the ease is done.
+    assert_eq!(growing(cx), (Some(("fold:r1".into(), false)), true));
     pane.update_in(cx, |pane, window, cx| {
         pane.kept.get_mut("fold:r1").unwrap().toggled_at = Some(Instant::now() - GROW);
         pane.grow_frame(window, cx);

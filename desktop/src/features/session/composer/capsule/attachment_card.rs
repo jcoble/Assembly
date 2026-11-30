@@ -1,16 +1,18 @@
-//! `AttachmentCard` is one image attached to the draft, above it in the box: its thumbnail, an × on the thumbnail that
-//! removes it, its name and size. A click on the thumbnail opens it full size. While it uploads a spinner sits on the
-//! thumbnail; one whose upload failed is red and says why on hover.
+//! `AttachmentCard` renders one draft attachment using GPUIKit's `Attachment` control: thumbnail media, filename and
+//! size metadata, click-to-preview, and hover-reveal corner remove button. Uploading uses our `gpui-fast`-isolated
+//! spinner and shimmer (`AttachmentStatus::Pending`) so uploads never drive uncapped redraws of the composer.
 
-use crate::core::theme::text::{TextRole, TextRoleExt as _};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use crate::core::ui::spinner::Spinner;
+use crate::core::ui::shimmer::Shimmer;
+use crate::core::ui::spinner::WorkingSpinner;
 use gpui_kit::assets::IconName as Glyph;
-use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::component::Icon;
+use gpui_kit::component::attachment::{
+    Attachment as KitAttachment, AttachmentContent, AttachmentDescription, AttachmentMedia,
+    AttachmentStatus, AttachmentTitle,
+};
 use gpui_kit::*;
 
 use crate::features::session::composer::attachment::{Attachment, AttachmentState};
@@ -50,109 +52,66 @@ impl AttachmentCard {
 }
 
 impl RenderOnce for AttachmentCard {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = cx.theme();
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let (on_open, on_remove) = (self.on_open, self.on_remove);
-        let thumbnail = div()
-            .id(("attachment-open", self.id))
-            .relative()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(theme.radius)
-            .overflow_hidden()
-            .bg(theme.muted)
-            .cursor_pointer()
-            .on_click(move |_, window, cx| on_open(window, cx))
-            .map(|thumbnail| match self.preview {
-                Some(image) => thumbnail.child(img(image).size_full().object_fit(ObjectFit::Cover)),
-                None => thumbnail.child(
-                    Icon::new(if self.failed.is_some() {
-                        Glyph::CircleAlert
-                    } else {
-                        Glyph::Image
-                    })
-                    .small()
-                    .text_color(theme.muted_foreground),
-                ),
-            })
-            .when(self.uploading, |thumbnail| {
-                thumbnail.child(
-                    div()
-                        .absolute()
-                        .size_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(Spinner::new().small()),
-                )
-            });
-        let name = self.name.clone();
-        let remove = div()
-            .id(("attachment-remove", self.id))
-            .absolute()
-            .top(px(3.))
-            .right(px(3.))
-            .size(px(20.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(theme.radius_full())
-            .cursor_pointer()
-            .bg(theme.background.opacity(0.72))
-            .text_color(theme.foreground)
-            .hover(|remove| remove.bg(theme.danger).text_color(theme.danger_foreground))
-            .tooltip(move |window, cx| Tooltip::new(format!("Remove {name}")).build(window, cx))
-            .on_click(move |_, window, cx| on_remove(window, cx))
-            .child(Icon::new(Glyph::X).size(px(13.)));
-        let failed = self.failed.clone();
-        h_flex()
-            .id(("attachment", self.id))
-            .min_w(px(210.))
-            .max_w(px(280.))
-            .gap_2()
-            .p(px(6.))
-            .border_1()
-            .border_color(theme.border)
-            .rounded(theme.radius)
-            .bg(theme.secondary)
-            .when_some(failed, |card, why| {
-                card.tooltip(move |window, cx| Tooltip::new(why.clone()).build(window, cx))
-            })
-            .child(
+        let status = if self.failed.is_some() {
+            AttachmentStatus::Failed
+        } else if self.uploading {
+            // Use `Pending` (dashed border, zero uncapped kit animations) and overlay our gpui-fast-isolated
+            // 20fps spinner + shimmer so uploading never forces full composer re-renders.
+            AttachmentStatus::Pending
+        } else {
+            AttachmentStatus::Complete
+        };
+        let mut media = match self.preview {
+            Some(image) => AttachmentMedia::new().src(image),
+            None => AttachmentMedia::new().child(Icon::new(if self.failed.is_some() {
+                Glyph::CircleAlert
+            } else {
+                Glyph::Image
+            })),
+        };
+        if self.uploading {
+            media = media.overlay(
                 div()
-                    .relative()
-                    .flex_none()
-                    .w(px(60.))
-                    .h(px(52.))
-                    .child(thumbnail)
-                    .child(remove),
-            )
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .truncate()
-                            .text_role(TextRole::Meta, cx)
-                            .text_color(if self.failed.is_some() {
-                                theme.danger
-                            } else {
-                                theme.foreground
-                            })
-                            .child(self.name),
-                    )
-                    .when(self.size > 0, |caption| {
-                        caption.child(
-                            div()
-                                .text_role(TextRole::Meta, cx)
-                                .text_color(theme.muted_foreground)
-                                .child(Attachment::size_text(self.size)),
-                        )
-                    }),
-            )
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(black().opacity(0.42))
+                    .child(WorkingSpinner::new(
+                        format!("attachment-upload:{}", self.id),
+                        px(18.),
+                    )),
+            );
+        }
+        let mut content = AttachmentContent::new();
+        if self.uploading {
+            content = content
+                .child(div().max_w_full().min_w_0().truncate().child(Shimmer::new(
+                    format!("attachment-shimmer:{}", self.id),
+                    self.name.clone(),
+                )))
+                .description(AttachmentDescription::new("Uploading…"));
+        } else {
+            content = content.title(AttachmentTitle::new(self.name.clone()));
+            if let Some(why) = &self.failed {
+                content = content.description(AttachmentDescription::new(why.clone()));
+            } else if self.size > 0 {
+                content = content
+                    .description(AttachmentDescription::new(Attachment::size_text(self.size)));
+            }
+        }
+        let card = KitAttachment::new()
+            .id(("attachment", self.id))
+            .status(status)
+            .media(media)
+            .content(content)
+            .on_click(move |_, window, cx| on_open(window, cx))
+            .on_remove(move |_, window, cx| on_remove(window, cx));
+        match self.failed {
+            Some(why) => card.tooltip(why),
+            None => card.tooltip(self.name),
+        }
     }
 }

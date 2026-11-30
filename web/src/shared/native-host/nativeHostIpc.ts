@@ -60,6 +60,35 @@ export type HybridHostEvent =
       id: string | null;
       code: string;
       message: string;
+    }
+  | {
+      type: 'openFile';
+      sessionId: string;
+      path: string;
+      line: number | null;
+      column: number | null;
+      machine: string | null;
+    }
+  | {
+      type: 'openDiff';
+      sessionId: string;
+      path: string;
+      machine: string | null;
+    }
+  | {
+      type: 'openNotionTask';
+      taskId: string | null;
+      url: string | null;
+    }
+  | {
+      type: 'openBrowser';
+      url: string;
+    }
+  | {
+      type: 'openPullRequest';
+      repo: string;
+      number: number;
+      url: string;
     };
 
 type HybridHostListener = (event: HybridHostEvent) => void;
@@ -88,6 +117,47 @@ function parseHybridHostEvent(raw: unknown): HybridHostEvent | null {
       id: typeof candidate.id === 'string' ? candidate.id : null,
       code: candidate.code,
       message: candidate.message
+    };
+  }
+  if (candidate.type === 'openFile' && typeof candidate.path === 'string') {
+    return {
+      type: 'openFile',
+      sessionId: typeof candidate.sessionId === 'string' ? candidate.sessionId : '',
+      path: candidate.path,
+      line: typeof candidate.line === 'number' ? candidate.line : null,
+      column: typeof candidate.column === 'number' ? candidate.column : null,
+      machine: typeof candidate.machine === 'string' ? candidate.machine : null
+    };
+  }
+  if (candidate.type === 'openDiff' && typeof candidate.path === 'string') {
+    return {
+      type: 'openDiff',
+      sessionId: typeof candidate.sessionId === 'string' ? candidate.sessionId : '',
+      path: candidate.path,
+      machine: typeof candidate.machine === 'string' ? candidate.machine : null
+    };
+  }
+  if (candidate.type === 'openNotionTask') {
+    const taskId = typeof candidate.taskId === 'string' ? candidate.taskId : null;
+    const url = typeof candidate.url === 'string' ? candidate.url : null;
+    if (taskId || url) {
+      return { type: 'openNotionTask', taskId, url };
+    }
+  }
+  if (candidate.type === 'openBrowser' && typeof candidate.url === 'string') {
+    return { type: 'openBrowser', url: candidate.url };
+  }
+  if (
+    candidate.type === 'openPullRequest' &&
+    typeof candidate.repo === 'string' &&
+    typeof candidate.number === 'number' &&
+    typeof candidate.url === 'string'
+  ) {
+    return {
+      type: 'openPullRequest',
+      repo: candidate.repo,
+      number: candidate.number,
+      url: candidate.url
     };
   }
   return null;

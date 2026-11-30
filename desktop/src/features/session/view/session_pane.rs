@@ -14,12 +14,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::grow::{grow, turn};
 use super::header::Header;
 use super::session_action::OnAction;
 use super::timeline::{RenderRow, Timeline, TimelineEvent};
 use crate::core::state::machines::GlobalMachines;
-use crate::core::theme::grow::{GROW, faded};
+use crate::core::theme::grow::GROW;
 use crate::core::ui::ask::ask_questionnaire::AskQuestionnaire;
 use crate::core::ui::expand_row::ExpandRow;
 #[cfg(test)]
@@ -351,7 +350,7 @@ impl SessionPane {
 
     /// Draws the item at `at` again, measured again, with the entries as they are.
     fn redraw(&mut self, at: usize, cx: &mut Context<Self>) {
-        let key = entry_key(&self.view.items[at], self.live_run());
+        let key = self.entry_key_of(at);
         self.timeline
             .update(cx, |timeline, cx| timeline.redraw_row(&key, cx));
     }
@@ -367,23 +366,31 @@ impl SessionPane {
         let pending_changed = self.sync_pending(cx);
         let active = self.view.active_run(self.known_run.as_deref());
         let folds = Fold::all(&self.view, active.as_deref());
-        // An item changed in place is measured again, and a running turn's card on any change: a step can arrive in
-        // it live or on an older page.
+        let (items, loading) = (&self.view.items, self.loading);
+        let entries = Entry::all(items, &folds, &self.open_folds, loading, active.as_deref());
+        // An item changed in place is measured again (resolving through ThoughtGroup/FoldHeading), and a running
+        // turn's card on any change so live steps update cleanly.
         let changed = match change {
-            Change::Updated(at) => Some(entry_key(&self.view.items[at], active.as_deref())),
+            Change::Updated(at) => entries
+                .iter()
+                .find(|entry| entry.contains_item(at))
+                .map(|entry| entry.key(items))
+                .or_else(|| Some(entry_key(&items[at], active.as_deref()))),
             _ => None,
         }
         .or_else(|| active.is_some().then(|| Entry::Working.key(&[])));
-        let (items, loading) = (&self.view.items, self.loading);
-        let entries = Entry::all(items, &folds, &self.open_folds, loading, active.as_deref());
+        let collapsed_thinking = self.collapse_finished_thinking(&entries, active.as_deref(), cx);
         self.folds = folds;
         self.timeline.update(cx, |timeline, cx| {
             let keyed = entries
                 .into_iter()
-                .map(|entry| (entry.key(items), entry))
+                .map(|entry| (entry.key(&self.view.items), entry))
                 .collect();
             timeline.set_entries(keyed, changed.as_deref(), cx);
             for key in pending_changed {
+                timeline.redraw_row(&key, cx);
+            }
+            for key in collapsed_thinking {
                 timeline.redraw_row(&key, cx);
             }
         });

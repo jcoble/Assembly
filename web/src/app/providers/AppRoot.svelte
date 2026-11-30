@@ -35,7 +35,72 @@
       const stopMachines = machineDirectoryStore.acquire();
       const stopProjects = projectDirectoryStore.acquire();
       const stopHostSync = subscribeHybridHostEvents((event) => {
-        sessionSelectionStore.syncFromNative(event);
+        if (event.type === 'sessionCommitted' || event.type === 'sessionOpenFailed') {
+          sessionSelectionStore.syncFromNative(event);
+          return;
+        }
+        const selected = sessionSelectionStore.selected;
+        const activeTarget = selected
+          ? {
+              kind: 'session' as const,
+              machine: selected.machine ?? 'local',
+              sessionId: selected.id,
+              projectId: selected.projectId ?? null,
+              checkoutRoot: selected.checkoutRoot ?? selected.root ?? null
+            }
+          : null;
+        if (event.type === 'openFile') {
+          const sessionId = event.sessionId || selected?.id || '';
+          const target = sessionId
+            ? {
+                kind: 'session' as const,
+                machine: event.machine ?? selected?.machine ?? 'local',
+                sessionId,
+                projectId: selected?.projectId ?? null,
+                checkoutRoot: selected?.checkoutRoot ?? selected?.root ?? null
+              }
+            : activeTarget;
+          workbenchNavigationStore.openFile({
+            target,
+            path: event.path,
+            line: event.line ?? undefined
+          });
+          return;
+        }
+        if (event.type === 'openDiff') {
+          const sessionId = event.sessionId || selected?.id || '';
+          const target = sessionId
+            ? {
+                kind: 'session' as const,
+                machine: event.machine ?? selected?.machine ?? 'local',
+                sessionId,
+                projectId: selected?.projectId ?? null,
+                checkoutRoot: selected?.checkoutRoot ?? selected?.root ?? null
+              }
+            : activeTarget;
+          workbenchNavigationStore.openDiff({
+            target,
+            path: event.path
+          });
+          return;
+        }
+        if (event.type === 'openNotionTask') {
+          workbenchNavigationStore.openNotionTask({
+            taskId: event.taskId,
+            url: event.url
+          });
+          return;
+        }
+        if (event.type === 'openBrowser') {
+          workbenchNavigationStore.openBrowser(event.url);
+          return;
+        }
+        if (event.type === 'openPullRequest') {
+          workbenchNavigationStore.openPullRequest({
+            target: activeTarget,
+            number: event.number
+          });
+        }
       });
 
       return () => {

@@ -128,7 +128,10 @@
           {@const secondary = workbenchNavigationStore.activeSecondaryTab}
           <section class="secondary-card">
             {#if secondary.kind === 'git-changes'}
-              <GitChangesPage target={secondary.payload?.target ?? null} />
+              <GitChangesPage
+                target={secondary.payload?.target ?? null}
+                focusPath={secondary.payload?.path ?? ''}
+              />
             {:else if secondary.kind === 'git-history'}
               <GitHistoryPage
                 target={secondary.payload?.target ?? null}
@@ -142,9 +145,18 @@
             {:else}
               <div class="secondary-placeholder">
                 <h3>{secondary.title}</h3>
+                {#if secondary.kind === 'code-editor' && secondary.payload?.path}
+                  <p class="muted">
+                    {secondary.payload.path}{secondary.payload.line
+                      ? `:${secondary.payload.line}`
+                      : ''}
+                  </p>
+                {:else if secondary.kind === 'web-browser' && secondary.payload?.url}
+                  <p class="muted">{secondary.payload.url}</p>
+                {/if}
                 <p class="muted">
                   Side-by-side split pane ({secondary.kind}) —
-                  Wave 1/2 page mounts here while native GPUIKit Chat stays live on the left.
+                  Wave 2 page mounts here while native GPUIKit Chat stays live on the left.
                 </p>
               </div>
             {/if}

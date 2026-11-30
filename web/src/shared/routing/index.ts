@@ -11,6 +11,7 @@ export {
   RIGHT_OVERFLOW_TABS,
   type BottomDockId,
   type FullFrameScreenId,
+  type NotionTaskOpenRequest,
   type RightCoreTabId,
   type RightOverflowTabId,
   type RightPanelTabId,

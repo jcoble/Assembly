@@ -261,8 +261,9 @@ impl Render for Timeline {
         .with_bottom_fade(surface)
         // The kit's space between rows sits outside them; the rows draw their own (RenderRow).
         .with_row_style(StyleRefinement::default().pb_0())
-        // Comfortable breathing room at the top and under the newest row when sitting at the live edge.
-        .with_list_style(StyleRefinement::default().pt(px(16.)).pb(px(18.)))
+        // Comfortable breathing room at the top and under the newest row on the 10 px grid.
+        .with_list_style(StyleRefinement::default().pt(px(20.)).pb(px(50.)))
+        .with_jump_button_style(StyleRefinement::default().bottom(px(8.)))
         .with_content_style(StyleRefinement::default().flex_1().h_auto())
         .flex()
         .flex_col()

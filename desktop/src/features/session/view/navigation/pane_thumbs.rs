@@ -108,23 +108,9 @@ impl SessionPane {
                 let image = Arc::new(image);
                 if self.thumb_wanted.iter().any(|(k, _)| k == &key_path) {
                     self.thumb_images.insert(key_path.clone(), image);
-                    // Remeasure every user row referencing this image so the thumbnail swaps in immediately.
-                    let affected: Vec<String> = self
-                        .view
-                        .items
-                        .iter()
-                        .filter_map(|item| match &item.kind {
-                            ItemKind::User { text, .. } if text.contains(&key_path) => {
-                                Some(item.key.clone())
-                            }
-                            _ => None,
-                        })
-                        .collect();
-                    self.timeline.update(cx, |timeline, cx| {
-                        for row_key in affected {
-                            timeline.redraw_row(&row_key, cx);
-                        }
-                    });
+                    // Sent-image tiles hold the exact same 80x80 footprint before and after decode, so notify the
+                    // timeline to repaint without calling `remeasure_items` (avoiding mid-scroll height resets).
+                    self.timeline.update(cx, |_, cx| cx.notify());
                     cx.notify();
                 } else {
                     cx.drop_image(image, None);

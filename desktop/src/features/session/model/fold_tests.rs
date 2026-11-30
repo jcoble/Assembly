@@ -130,7 +130,7 @@ fn cancelled_command_folds_as_terminal_work_without_adding_a_failed_call() {
 #[test]
 fn a_finished_turn_folds_its_work_not_its_prompt_reply_open_card_or_running_task() {
     let fold = &Fold::all(&fold_view(&turn(), stats()), None)["r1"];
-    let work: HashSet<String> = ["before", "t1", "t2", "t3"].map(String::from).into();
+    let work: HashSet<String> = ["t1", "t2", "t3"].map(String::from).into();
     assert_eq!(fold.work, work);
     assert_eq!(fold.reply.as_deref(), Some("reply"));
     assert_eq!(fold.summary, "ran a command · edited a file");

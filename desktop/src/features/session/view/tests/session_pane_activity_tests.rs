@@ -207,8 +207,20 @@ fn assert_fold_opens_to(
         cx.update(|_, cx| {
             let pane = pane.read(cx);
             pane.entries(cx)
-                .iter()
-                .map(|entry| entry.key(&pane.view.items))
+                .into_iter()
+                .flat_map(|entry| match entry {
+                    Entry::FoldHeading { ref open_items, .. } => {
+                        std::iter::once(entry.key(&pane.view.items))
+                            .chain(
+                                open_items
+                                    .iter()
+                                    .map(|at| pane.view.items[*at].key.clone())
+                                    .collect::<Vec<_>>(),
+                            )
+                            .collect::<Vec<_>>()
+                    }
+                    other => vec![other.key(&pane.view.items)],
+                })
                 .collect::<Vec<_>>()
         })
     };

@@ -14,6 +14,8 @@ use crate::core::ui::markdown::payload::{Block, Inline};
 
 /// Internal URI prefix distinguishing session file links from external URLs inside `TextView::on_link_click`.
 const FILE_LINK_SCHEME: &str = "assembly-file:";
+/// Internal URI prefix routing bare `TSK-XXXX` references to the Notion Tasks tab via `OpenUrl`.
+const NOTION_TASK_SCHEME: &str = "assembly-notion-task:";
 
 #[derive(IntoElement)]
 pub struct MarkdownView {
@@ -292,16 +294,39 @@ fn render_block(block: &Block, indent: &str, session: Option<&str>) -> String {
 }
 
 fn render_inlines(parts: &[Inline], session: Option<&str>) -> String {
+    render_inlines_inner(parts, session, false)
+}
+
+fn render_inlines_inner(parts: &[Inline], session: Option<&str>, in_link: bool) -> String {
     parts
         .iter()
         .map(|part| match part {
-            Inline::Text { value } => value.clone(),
-            Inline::Code { value } => format!("`{value}`"),
-            Inline::Strong { parts } => format!("**{}**", render_inlines(parts, session)),
-            Inline::Emphasis { parts } => format!("*{}*", render_inlines(parts, session)),
-            Inline::Strike { parts } => format!("~~{}~~", render_inlines(parts, session)),
+            Inline::Text { value } => {
+                if in_link {
+                    value.clone()
+                } else {
+                    link_notion_tasks(value)
+                }
+            }
+            Inline::Code { value } => {
+                if !in_link && is_notion_task_id(value.trim()) {
+                    let id = value.trim();
+                    format!("[`{id}`](<{NOTION_TASK_SCHEME}{id}>)")
+                } else {
+                    format!("`{value}`")
+                }
+            }
+            Inline::Strong { parts } => {
+                format!("**{}**", render_inlines_inner(parts, session, in_link))
+            }
+            Inline::Emphasis { parts } => {
+                format!("*{}*", render_inlines_inner(parts, session, in_link))
+            }
+            Inline::Strike { parts } => {
+                format!("~~{}~~", render_inlines_inner(parts, session, in_link))
+            }
             Inline::Link { href, parts } => {
-                let label = render_inlines(parts, session);
+                let label = render_inlines_inner(parts, session, true);
                 if label.is_empty() {
                     String::new()
                 } else {
@@ -309,7 +334,7 @@ fn render_inlines(parts: &[Inline], session: Option<&str>) -> String {
                 }
             }
             Inline::FileLink { path, parts } => {
-                let label = render_inlines(parts, session);
+                let label = render_inlines_inner(parts, session, true);
                 if label.is_empty() {
                     String::new()
                 } else if LinkTarget::File(path.clone()).opens(session) {
@@ -320,6 +345,47 @@ fn render_inlines(parts: &[Inline], session: Option<&str>) -> String {
             }
         })
         .collect()
+}
+
+/// True when `token` is a standalone Notion task id like `TSK-1734`.
+fn is_notion_task_id(token: &str) -> bool {
+    let Some(digits) = token.strip_prefix("TSK-") else {
+        return false;
+    };
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Converts standalone `TSK-<digits>` tokens in plain text into clickable Notion-task links.
+fn link_notion_tasks(text: &str) -> String {
+    if !text.contains("TSK-") {
+        return text.to_string();
+    }
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len() + 32);
+    let mut i = 0;
+    while i < bytes.len() {
+        let word_start = i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+        if word_start && text[i..].starts_with("TSK-") {
+            let mut end = i + 4;
+            while end < bytes.len() && bytes[end].is_ascii_digit() {
+                end += 1;
+            }
+            let word_end = end == bytes.len()
+                || !(bytes[end].is_ascii_alphanumeric()
+                    || bytes[end] == b'_'
+                    || bytes[end] == b'-');
+            if end > i + 4 && word_end {
+                let id = &text[i..end];
+                out.push_str(&format!("[{id}](<{NOTION_TASK_SCHEME}{id}>)"));
+                i = end;
+                continue;
+            }
+        }
+        let ch = text[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
 }
 
 #[cfg(test)]
