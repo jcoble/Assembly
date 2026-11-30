@@ -280,7 +280,7 @@ export function clearPendingOpenFileOperations(
     changed = true;
     return { ...file, loading: false, saving: false };
   });
-  return changed ? next : [...files];
+  return changed ? next : (files as OpenEditorFile[]);
 }
 
 export function needsRead(file: OpenEditorFile): boolean {
