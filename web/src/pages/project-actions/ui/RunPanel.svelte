@@ -286,6 +286,8 @@
                   onOpenSession={() => {
                     if (row.ownedId) void projectActionsStore.openActionSession(row.ownedId);
                   }}
+                  onStopProcess={(pid, command, procMachine) =>
+                    void projectActionsStore.stopExternalProcess(pid, command, procMachine)}
                 />
               {/each}
             </Card.Content>

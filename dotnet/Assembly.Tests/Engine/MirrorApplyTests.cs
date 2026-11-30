@@ -40,5 +40,16 @@ public sealed class MirrorApplyTests : IDisposable
     [Fact] public void Foreign_event_or_row_rolls_back_entire_page() { Assert.Throws<ArgumentException>(() => Events(0, 2, [Event(1), Event(2, "foreign")], [Row(2)])); Assert.Throws<ArgumentException>(() => Events(0, 1, [Event(1)], [Row(1, machine: "foreign")])); Assert.Equal(0, Cursor().Through); Assert.Equal(0, _f.Count("engine_event")); }
     [Fact] public void Mirror_apply_never_transitions_or_queues_effects() { _f.SeedSession(); var before = _f.Text("SELECT json_object('version',version,'state',state) FROM engine_session WHERE id='s'"); Events(0, 1, [Event(1)], [Row(5)]); Snapshot(1, [Row(9)]); Assert.Equal(before, _f.Text("SELECT json_object('version',version,'state',state) FROM engine_session WHERE id='s'")); Assert.Equal(0, _f.Count("engine_outbox")); Assert.Equal(0, _f.Count("engine_command_receipt")); }
     [Fact] public void Reset_and_cursor_publish_after_commit_only() { var notices = new List<JsonElement>(); var sub = _topics.Subscribe("__engine_mirrored", "w", _ => { }, (_, json) => notices.Add(JsonSerializer.Deserialize(json, EngineJson.Default.JsonElement))); try { Snapshot(10, [Row(1)]); Assert.True(Assert.Single(notices).GetProperty("reset").GetBoolean()); Assert.Equal(10, notices[0].GetProperty("through").GetInt64()); Assert.Equal(new CursorAt("changed", "s", 10), Cursor().At); Assert.Throws<InvalidOperationException>(() => Write<int>(s => { MirrorApply.BeginSnapshot(s, "w", 1000); MirrorApply.EndSnapshot(s, "w", 11, null, 1000); throw new InvalidOperationException(); })); Assert.Single(notices); Assert.Equal(10, Cursor().Through); } finally { _topics.Unsubscribe(sub); } }
+    [Fact]
+    public void Deleted_events_drop_mirrored_rows_and_ignore_stale_rows_in_the_same_page()
+    {
+        Events(0, 1, [Event(1)], [Row(1, "s"), Row(1, "keep")]);
+        Assert.Equal(2, Visible());
+        var deleted = new EngineEvent("w", 2, "session.deleted", "session", "s", 2, 1000, false, new("s", null, null, null, "deleted", 0));
+        Write(s => MirrorApply.Events(s, "w", 1, 2, new("session.deleted", "s", 2), [deleted], [Row(2, "s")], 1000));
+        Assert.Equal(1, Visible());
+        Assert.Equal(0, _f.Number("SELECT COUNT(*) FROM engine_mirror_row WHERE machine='w' AND entity_id='s'"));
+        Assert.Equal(1, _f.Number("SELECT COUNT(*) FROM engine_mirror_row WHERE machine='w' AND entity_id='keep'"));
+    }
     public void Dispose() => _f.Dispose();
 }

@@ -28,7 +28,10 @@
   let moving = $state(false);
 
   const items = $derived(buildSessionRowMenuItems(entry));
-  const projects = $derived(projectDirectoryStore.list);
+  const targetMachine = $derived(entry.machine ?? 'local');
+  const projects = $derived(
+    projectDirectoryStore.list.filter((project) => (project.machine || 'local') === targetMachine)
+  );
 
   onMount(() => {
     left = x;

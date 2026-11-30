@@ -158,6 +158,12 @@ internal sealed partial class RemoteMachine : IMachine, IAsyncDisposable
         return known;
     }
 
+    internal Task AcceptCreatedRunSessionAsync(string sessionId, SessionsFeature.CreatedSessionFacts facts,
+        string? projectId, OwnerConnectionBinding owner, ClientWebSocket socket,
+        EngineMirror.LiveMirrorBinding? live, CancellationToken ct) =>
+        AcceptCreatedSessionAsync(new SessionsFeature.Created(sessionId, ProjectId: projectId, Facts: facts),
+            owner, socket, live, ct, accepted: null);
+
     private async Task AcceptCreatedSessionAsync(SessionsFeature.Created created, OwnerConnectionBinding owner,
         ClientWebSocket socket, EngineMirror.LiveMirrorBinding? live, CancellationToken ct,
         Action<Assembly.Application.Common.Database.IWriteScope>? accepted)

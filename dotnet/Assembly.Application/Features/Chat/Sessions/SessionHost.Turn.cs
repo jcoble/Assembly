@@ -188,7 +188,7 @@ public sealed partial class SessionHost
                 // A refusal is safe to complete only after its real terminal/report/reply writer succeeds.
                 // Otherwise the worker could finalize E1 before Report has its owning inflight authority.
                 if (turn.AuthRequired) turn.Inserted.TrySetResult(new SendResult.AuthRequired(turn.UserRow, turn.RetryExecution));
-                title = _titlePending && ended is TurnEnded { StopReason: not "cancelled" };
+                title = !_shuttingDown && _titlePending && ended is TurnEnded { StopReason: not "cancelled" };
                 if (title)
                     _titlePending = false;
             }

@@ -38,6 +38,7 @@ internal sealed class TwoHosts : IAsyncDisposable
         public TopicSet Topics { get; } = new();
         public EngineFixture Fixture { get; }
         public EngineRuntime Runtime { get; private set; }
+        internal SessionCutover? Cutover { get; private set; }
         public SessionStore Sessions { get; private set; } = null!;
         public WebApplication App { get; private set; } = null!;
         public Uri Address { get; private set; } = null!;
@@ -81,9 +82,9 @@ internal sealed class TwoHosts : IAsyncDisposable
         private EngineRuntime StartRuntime()
         {
             Sessions = SessionStore.Open(Fixture.Db, Fixture.Time, _checkouts ?? Path.GetTempPath());
-            var cutover = _machineLauncher is null ? null : new SessionCutover(Fixture.Db, Sessions, _machineLauncher, _checkouts!, Fixture.Time, owningHome: _owningHome);
+            Cutover = _machineLauncher is null ? null : new SessionCutover(Fixture.Db, Sessions, _machineLauncher, _checkouts!, Fixture.Time, owningHome: _owningHome);
             var runtime = EngineRuntime.Start(new ObservedDatabase(Fixture.Db, () => RetentionCommitted?.Invoke()), Topics, Fixture.Time,
-                Fixture.Limits, _effects, cutover: cutover, isConfiguredProvider: _isConfiguredProvider);
+                Fixture.Limits, _effects, cutover: Cutover, isConfiguredProvider: _isConfiguredProvider);
             _needHub = new(RowStore.Open(Fixture.Db)); _needWork = new(Fixture.Time, TextWriter.Null);
             _needLauncher = _machineLauncher ?? new Assembly.Tests.Features.Chat.Sessions.FakeLauncher();
             _needHosts = new(_needHub, Sessions, _needLauncher, Fixture.Time, TextWriter.Null, _needWork,

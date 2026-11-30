@@ -76,7 +76,7 @@ public sealed partial class NewProjectTests
         internal string RemoteParent => Path.Combine(_root, "workbox-test");
         private readonly List<JsonElement> _changes = [];
         internal static async Task<Harness> Start(IGit? localGit = null, IGit? remoteGit = null,
-            Assembly.Application.Common.GitHub.IGh? localGhClient = null, Assembly.Application.Common.GitHub.IGh? remoteGhClient = null)
+            Assembly.Application.Common.GitHub.IGitHubApi? localGitHub = null, Assembly.Application.Common.GitHub.IGitHubApi? remoteGitHub = null)
         {
             var h = new Harness();
             try
@@ -93,8 +93,8 @@ public sealed partial class NewProjectTests
                 h.Hosts.Remote.AdditionalFeatures = calls =>
                 {
                     new FoldersFeature(remoteFolders).Register(calls);
-                    var gh = remoteGhClient ?? new GhCli();
-                    var remotePrReader = new PullRequestReader(remoteGit, gh, h.RemoteParent, new GitTextPatch(remoteGit));
+                    var gh = remoteGitHub ?? Assembly.Application.Common.GitHub.UnavailableGitHubApi.Instance;
+                    var remotePrReader = new PullRequestReader(remoteGit, gh, new GitTextPatch(remoteGit));
                     var prs = new PullRequestWriter(remoteGit, gh, remotePrReader);
                     var sessionOperations = new GitSessionOperations(h.Hosts.Remote.Sessions, remoteGit, prs, remoteWrites, h.RemoteOperations, new(remoteGit, new UnavailableUtility()), remotePrReader, h.Hosts.Remote.Fixture.Db);
                     var routes = new SourceControlFeature(h.Hosts.Remote.Sessions, h.Hosts.Remote.Fixture.Db, h.RemoteOperations, null, null, remoteGit);
@@ -105,14 +105,15 @@ public sealed partial class NewProjectTests
                         new Assembly.Infrastructure.Engine.Sessions.SessionRowSources(h.Hosts.Remote.Fixture.Db, h.Hosts.Remote.Sessions,
                             new Assembly.Application.Common.Machines.MachineSet(new Assembly.Tests.Draft.Base.Chat.FakeMachine(null, h.Hosts.Remote.Sessions))),
                         h.Hosts.Remote.Fixture.Machine, remotePrReader, null, null);
+                    new PullRequestsFeature(h.Hosts.Remote.Sessions, remotePrReader, routes, projectPrReads, remoteGit, remoteWrites).Register(calls);
                     new GitProjectOperations(h.RemoteOperations, new(remoteFolders, remoteWriter, remoteWrites, h.RemoteOperations), sessionOperations, routes,
                         new(projectPrReads, h.RemoteOperations, sessionOperations, null)).Register(calls);
                 };
                 await h.Hosts.Start(); await h.Hosts.StartMirror();
                 h.Store = new(h.Hosts.Mac.Fixture.Db, TimeProvider.System);
                 var coordinator = new NewProjectCoordinator(h.Store, h.Hosts.Mac.Fixture.Db, localFolders, localWriter, localWrites, h.LocalOperations, h.Hosts.Connections);
-                var localGh = localGhClient ?? new GhCli();
-                var localPrReader = new PullRequestReader(localGit, localGh, h.LocalParent, new GitTextPatch(localGit));
+                var localGh = localGitHub ?? Assembly.Application.Common.GitHub.UnavailableGitHubApi.Instance;
+                var localPrReader = new PullRequestReader(localGit, localGh, new GitTextPatch(localGit));
                 var localPrs = new PullRequestWriter(localGit, localGh, localPrReader);
                 var localSessionOperations = new GitSessionOperations(h.Hosts.Mac.Sessions, localGit, localPrs, localWrites, h.LocalOperations, new(localGit, new UnavailableUtility()), localPrReader, h.Hosts.Mac.Fixture.Db);
                 var routes = new SourceControlFeature(h.Hosts.Mac.Sessions, h.Hosts.Mac.Fixture.Db, h.LocalOperations, h.Hosts.Mac.Forwarder, h.Hosts.Connections, localGit);

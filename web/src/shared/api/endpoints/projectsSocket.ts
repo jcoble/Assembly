@@ -115,6 +115,25 @@ export async function removeProject(
   return await socketClient.call('projects', 'remove', { id, onlyIfEmpty }, options);
 }
 
+export async function removeProjectWithSessions(
+  id: string,
+  options: { signal?: AbortSignal } = {}
+): Promise<{ project: ProjectDto; deletedSessionIds: string[] }> {
+  return await socketClient.call('projects', 'removeWithSessions', { id }, options);
+}
+
+export async function pickNativeFolder(
+  initialPath: string | null = null,
+  options: { signal?: AbortSignal } = {}
+): Promise<{ path: string | null }> {
+  return await socketClient.call(
+    'projects',
+    'pickNativeFolder',
+    initialPath ? { initialPath } : {},
+    options
+  );
+}
+
 export async function listLocalFolders(path: string, options: { signal?: AbortSignal; key?: string } = {}): Promise<{ path: string; directories: string[]; truncated: boolean }> {
   return await socketClient.call('folders', 'list', { path }, options);
 }
@@ -123,6 +142,94 @@ export async function inspectLocalFolder(path: string, options: { signal?: Abort
   return await socketClient.call('folders', 'inspect', { path }, options);
 }
 
-export async function listSessionWorktrees(session: string, options: { signal?: AbortSignal; key?: string } = {}): Promise<{ worktrees: WorktreeDto[] }> {
-  return await socketClient.call('worktrees', 'list', { session }, options);
+export interface WorktreeTargetSourceDto {
+  machine: string;
+  generation: number;
+  routeMachine: string | null;
+}
+
+export async function listSessionWorktrees(
+  session: string,
+  options: { signal?: AbortSignal; key?: string; expectedSource?: WorktreeTargetSourceDto | null } = {}
+): Promise<{ worktrees: WorktreeDto[] }> {
+  const args: Record<string, unknown> = { session };
+  if (options.expectedSource) args.expectedSource = options.expectedSource;
+  return await socketClient.call('worktrees', 'list', args, { signal: options.signal, key: options.key });
+}
+
+export async function removeSessionWorktree(
+  args: {
+    path: string;
+    force?: boolean;
+    root?: string | null;
+    session?: string | null;
+    projectId?: string | null;
+    expectedSource?: WorktreeTargetSourceDto | null;
+  },
+  options: { signal?: AbortSignal } = {}
+): Promise<{ message: string; worktrees: WorktreeDto[] }> {
+  const payload: Record<string, unknown> = { path: args.path, force: Boolean(args.force) };
+  if (args.root) payload.root = args.root;
+  if (args.session) payload.session = args.session;
+  if (args.projectId) payload.projectId = args.projectId;
+  if (args.expectedSource) payload.expectedSource = args.expectedSource;
+  return await socketClient.call('worktrees', 'remove', payload, options);
+}
+
+export async function archiveSessionWorktree(
+  args: {
+    path: string;
+    root?: string | null;
+    session?: string | null;
+    projectId?: string | null;
+    expectedSource?: WorktreeTargetSourceDto | null;
+  },
+  options: { signal?: AbortSignal } = {}
+): Promise<{ message: string; archivePath: string; worktrees: WorktreeDto[] }> {
+  const payload: Record<string, unknown> = { path: args.path };
+  if (args.root) payload.root = args.root;
+  if (args.session) payload.session = args.session;
+  if (args.projectId) payload.projectId = args.projectId;
+  if (args.expectedSource) payload.expectedSource = args.expectedSource;
+  return await socketClient.call('worktrees', 'archive', payload, options);
+}
+
+export async function inspectWorktreeHelper(
+  args: {
+    facts: string;
+    session?: string | null;
+    expectedSource?: WorktreeTargetSourceDto | null;
+  },
+  options: { signal?: AbortSignal } = {}
+): Promise<{ answer: string }> {
+  const payload: Record<string, unknown> = { facts: args.facts };
+  if (args.session) payload.session = args.session;
+  if (args.expectedSource) payload.expectedSource = args.expectedSource;
+  return await socketClient.call('worktrees', 'inspectHelper', payload, options);
+}
+
+export async function startWorktreeSession(
+  args: {
+    title: string;
+    prompt: string;
+    cwd: string;
+    projectPath?: string | null;
+    session?: string | null;
+    projectId?: string | null;
+    agent?: string | null;
+    expectedSource?: WorktreeTargetSourceDto | null;
+  },
+  options: { signal?: AbortSignal } = {}
+): Promise<{ sessionId: string; messageId: string; agent: string }> {
+  const payload: Record<string, unknown> = {
+    title: args.title,
+    prompt: args.prompt,
+    cwd: args.cwd
+  };
+  if (args.projectPath) payload.projectPath = args.projectPath;
+  if (args.session) payload.session = args.session;
+  if (args.projectId) payload.projectId = args.projectId;
+  if (args.agent) payload.agent = args.agent;
+  if (args.expectedSource) payload.expectedSource = args.expectedSource;
+  return await socketClient.call('worktrees', 'startAgentSession', payload, options);
 }

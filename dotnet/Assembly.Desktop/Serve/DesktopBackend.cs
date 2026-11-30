@@ -52,7 +52,10 @@ using Assembly.Application.Common.Terminals;
 using Assembly.Infrastructure.Terminal;
 using Assembly.Infrastructure.Updates;
 using Assembly.Infrastructure.Git;
+using Assembly.Infrastructure.Native;
 using Assembly.Infrastructure.Projects;
+using Assembly.Infrastructure.Processes;
+using Assembly.Infrastructure.Phone;
 using Assembly.Application.Features.Chat.SourceControl.PullRequests;
 
 namespace Assembly.Desktop.Serve;
@@ -61,7 +64,7 @@ namespace Assembly.Desktop.Serve;
 /// The desktop backend, running: the row store and sessions list in <c>home/assembly.db</c>, the live hub, the local
 /// sessions and the API. Port 0 picks a free port (for tests).
 /// </summary>
-public sealed class DesktopBackend : IAsyncDisposable
+public sealed partial class DesktopBackend : IAsyncDisposable
 {
     private readonly Func<Task> _beginStop;
     private readonly Assembly.Infrastructure.Notion.NotionCalls _notion;
@@ -92,11 +95,17 @@ public sealed class DesktopBackend : IAsyncDisposable
     private readonly ProviderRuntimeSubscriptions _providerRuntimeSubscriptions;
     private readonly RemoteReleaseJobs _remoteReleases;
     private readonly HttpClient _releaseHttp;
+    private readonly DesktopSettingsFeatures _settingsFeatures;
+    private readonly DesktopGitHub _github;
+    private readonly PhoneHost _phone;
 
     private DesktopBackend(FileStream homeLock, AppDatabase db, LiveHub hub, SessionRegistry sessions, BackgroundWork work, RemoteConnections connections,
-        WebApplication app, TurnActivity activity, MachinesFeature machinesFeature, TerminalHost terminals, RoutedTerminals routedTerminals, BoardTools board, RemoteWorkflowMirror? boardMirror, Topics topics, Topics.Subscription? boardMachines, CancellationTokenSource hostStop, Func<Task> beginStop, NeedAnswers answers, EngineHelperCards helperCards, MachineCalls ownerMachineCalls, MachineRelay relay, HttpClient cliHttp, GitOperations gitOperations, ProviderRuntimeSubscriptions providerRuntimeSubscriptions, RemoteReleaseJobs remoteReleases, HttpClient releaseHttp, SignInRelay signInRelay, Assembly.Infrastructure.Notion.NotionCalls notion)
+        WebApplication app, TurnActivity activity, MachinesFeature machinesFeature, TerminalHost terminals, RoutedTerminals routedTerminals, BoardTools board, RemoteWorkflowMirror? boardMirror, Topics topics, Topics.Subscription? boardMachines, CancellationTokenSource hostStop, Func<Task> beginStop, NeedAnswers answers, EngineHelperCards helperCards, MachineCalls ownerMachineCalls, MachineRelay relay, HttpClient cliHttp, GitOperations gitOperations, ProviderRuntimeSubscriptions providerRuntimeSubscriptions, RemoteReleaseJobs remoteReleases, HttpClient releaseHttp, SignInRelay signInRelay, Assembly.Infrastructure.Notion.NotionCalls notion, DesktopSettingsFeatures settingsFeatures, DesktopGitHub github, PhoneHost phone)
     {
+        _phone = phone;
         _notion = notion;
+        _settingsFeatures = settingsFeatures;
+        _github = github;
         _cliHttp = cliHttp;
         _gitOperations = gitOperations;
         _providerRuntimeSubscriptions = providerRuntimeSubscriptions;
@@ -129,6 +138,7 @@ public sealed class DesktopBackend : IAsyncDisposable
 
     /// <summary>Where the API listens, as <c>http://127.0.0.1:port</c>.</summary>
     public Uri Address { get; }
+    internal Uri? PhoneAddress => _phone.Address;
 
     /// <summary>Whether App Nap is held, while any turn runs.</summary>
     internal bool ActivityHeld => _activity.Held;
@@ -208,6 +218,9 @@ public sealed class DesktopBackend : IAsyncDisposable
         RemoteReleaseJobs? remoteReleases = null;
         HttpClient? releaseHttp = null;
         Assembly.Infrastructure.Notion.NotionCalls? notion = null;
+        DesktopSettingsFeatures? settingsFeatures = null;
+        DesktopGitHub? github = null;
+        PhoneHost? phone = null;
         var activity = new TurnActivity();
         var tokens = new McpTokens();
         var endpoint = new McpEndpointReady(tokens);
@@ -229,7 +242,10 @@ public sealed class DesktopBackend : IAsyncDisposable
         {
             WorkflowSchema.Open(db);
             var preferences = new PreferenceStore(db);
-            var utility = new AcpUtilityModel(agentsFile is { } configuredAgents ? configuredAgents : launcher.Agents, () => preferences.Read("utilityModel"), TimeProvider.System, log);
+            hostStop = new CancellationTokenSource();
+            cliHttp = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false });
+            settingsFeatures = new DesktopSettingsFeatures(home, db, launcher, agentsFile, cliHttp, hostStop.Token, log);
+            var utility = settingsFeatures.UtilityModel;
             var sessionLimits = new SessionLimits(
                 () => SessionLimitPreferences.Depth(preferences.Read("sessions.depthLimit")),
                 () => SessionLimitPreferences.Children(preferences.Read("sessions.childLimit")));
@@ -279,7 +295,6 @@ public sealed class DesktopBackend : IAsyncDisposable
                 }
                 catch (CallFailed) { return false; }
             }
-            hostStop = new CancellationTokenSource();
             helperCards = new EngineHelperCards(db, TimeProvider.System, log, sessionStore);
             var owningHome = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
             var projectRoots = new ProjectRoots(projectStore);
@@ -335,7 +350,8 @@ public sealed class DesktopBackend : IAsyncDisposable
             helperCards.Start(registry.Helpers.Row);
             var gate = new McpGate(engine, sessionLimits, TimeProvider.System);
             answers = new NeedAnswers(gate, engine, registry, TimeProvider.System);
-            var machines = new MachineSet(new LocalMachine(hub, sessionStore, registry, attachments));
+            var localMachine = new LocalMachine(hub, sessionStore, registry, attachments);
+            var machines = new MachineSet(localMachine);
             machinesFeature = new MachinesFeature(machines, status, clock.Start, TimeProvider.System, store: profiles,
                 connection: (name, connect, cancel) => connections!.ConnectionAsync(name, connect, cancel));
             engineStarted?.Invoke(engine);
@@ -347,7 +363,12 @@ public sealed class DesktopBackend : IAsyncDisposable
                 {
                     cancel.ThrowIfCancellationRequested();
                     return Task.FromResult<(RemoteConfig, IAsyncDisposable?)>((remote, tunnel));
-                }, mirrored: helperCards.Mirrored, acceptanceEngine: engine, historySync: remoteHistorySync);
+                }, mirrored: (scope, machine) =>
+                {
+                    helperCards.Mirrored(scope, machine);
+                    scope.Publish(SessionsFeature.RailTopic, $"machine:{machine}",
+                        new SessionsFeature.RailChange($"machine:{machine}"), SessionsJson.Default.RailChange);
+                }, acceptanceEngine: engine, historySync: remoteHistorySync);
             // Follows GitHub's redirect to the release asset, which the shared client deliberately doesn't.
             releaseHttp = new HttpClient(new SocketsHttpHandler { UseCookies = false });
             var releaseFeed = new RemoteReleaseFeed(releaseHttp);
@@ -397,7 +418,6 @@ public sealed class DesktopBackend : IAsyncDisposable
                     new LinkTaskTool(gate), new GetSessionTitleTool(gate), new BoardUpdateTool(gate, board)]);
             var sessionSources = new Assembly.Infrastructure.Engine.Sessions.SessionRowSources(db, sessionStore, machines, connections, remoteHistorySync);
             var door = new EngineDoor(engine, sessionStore, machines, attachments, TimeProvider.System, answers, hub, sessionSources);
-            cliHttp = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false });
             var notionHttp = new Assembly.Infrastructure.Notion.NotionHttp(cliHttp);
             var notionSettings = new Assembly.Application.Features.Notion.NotionSettings(db, new Assembly.Infrastructure.Security.MacKeychain(), notionHttp, TimeProvider.System);
             notionHttp.Bind(notionSettings);
@@ -415,11 +435,11 @@ public sealed class DesktopBackend : IAsyncDisposable
             var git = new GitCli();
             branches = new SessionBranches(cutover, git, log);
             hub.Committed += branches.RowsCommitted;
-            var gh = new GhCli();
+            github = new DesktopGitHub(home, db, cliHttp);
             gitOperations = new GitOperations(work, topics, TimeProvider.System, engine.Machine);
             var patches = new GitTextPatch(git);
-            var prReader = new PullRequestReader(git, gh, home, patches);
-            var prWriter = new PullRequestWriter(git, gh, prReader);
+            var prReader = new PullRequestReader(git, github.Api, patches);
+            var prWriter = new PullRequestWriter(git, github.Api, prReader);
             var sessionGit = new GitSessionOperations(sessionStore, git, prWriter, checkoutWrites, gitOperations, new(git, utility), prReader, db);
             var localFolders = new LocalProjectFolders(git);
             var projectWriter = new GitWriter(git);
@@ -430,21 +450,36 @@ public sealed class DesktopBackend : IAsyncDisposable
             var projectPrReads = new ProjectPullRequestReads(db, projectRoots, sessionSources, engine.Machine, prReader, machineForward, connections);
             var projectPrActions = new ProjectPullRequestActions(projectPrReads, gitOperations, sessionGit, machineForward);
             var fileOwners = new FileOwner(sessionStore, db, projectRoots);
-            routedTerminals = new RoutedTerminals(terminals, sessionStore, machines, topics, work);
+            routedTerminals = new RoutedTerminals(terminals, sessionStore, machines, topics, work,
+                recordFirstUse: (session, ct) => connections.RecordFirstUseAsync(db, sessionStore, session, ct));
+            var railEngine = new Assembly.Infrastructure.Engine.Sessions.SessionRailEngineBridge(engine, cutover, db, TimeProvider.System);
+            var remoteRail = new Assembly.Infrastructure.Engine.Sessions.RemoteSessionRail(connections, db);
+            var railMutations = new Assembly.Application.Features.Chat.Sessions.Rail.SessionRailMutations(sessionStore, db, TimeProvider.System,
+                projectRoots, projectRoots, railEngine, remoteRail,
+                (session, ct) => connections.RecordFirstUseAsync(db, sessionStore, session, ct),
+                registry.CloseSessionsForDeleteAsync, () => launcher.Agents, engine.Machine);
+            var projectCleanup = new Assembly.Infrastructure.Engine.Sessions.ProjectSessionCleanup(railMutations, db, remoteRail);
+            var worktreeStarter = new WorktreeAgentStarter(engine, launcher, projectRoots, TimeProvider.System,
+                () => ReadPreferenceString(preferences, "defaultAgent"),
+                sessionId => sessionStore.Get(sessionId)?.ProjectId, sessionId => sessionStore.Get(sessionId)?.Agent, cutover, db);
+            var workflowRecovery = new WorkflowCommandRecovery(db, Path.Combine(home, "workflow-proof"));
+            phone = await PhoneHost.StartAsync(PhoneConfig.Load(), db, engine, door, answers, hub, store, sessionStore, summaries,
+                attachments, localMachine, terminals, git, checkoutWrites, prReader, topics, TimeProvider.System, log, branches, workflowRecovery, connections);
             app = ApiServer.Build(new ApiServices(hub, sessionStore, machines, attachments, token, mcp, db.Writer, topics,
-                [notion, new Assembly.Infrastructure.Remote.SshHostsFeature(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)), cliUpdates, updates, new InstalledCalls(launcher, TimeProvider.System), new ProviderRuntimeCalls(engine.Machine, agentsFile, machineForward, providerRuntimeSubscriptions), new Assembly.Infrastructure.Engine.Messages.MessagesCalls(engine, db, machineForward), new EngineCalls(engine, TimeProvider.System, answers, machineForward, starts, door, new WorkflowCommandRecovery(db, Path.Combine(home, "workflow-proof"))), new Assembly.Infrastructure.Engine.Workflows.WorkflowCalls(engine, machineForward, project => Assembly.Infrastructure.Engine.Workflows.WorkflowCalls.DefinitionRoot(new ProjectRoots(projectStore), project), projects: projectStore, connections: connections), ownerMachineCalls, new SessionTitleCalls(engine, sessionStore, machineForward), new Assembly.Infrastructure.Engine.Sessions.SessionOpenCalls(db, engine, sessionStore, machines, connections), new ProvidersFeature(challenges, localEngineMachine: engine.Machine, readRemoteChallenge: signInRelay.ReadChallengeAsync, submitRemoteCode: signInRelay.SubmitCodeAsync, acknowledgeRemoteUrl: signInRelay.AcknowledgeUrlAsync), new TerminalFeature(routedTerminals), workflowCalls, new PreferencesFeature(db), clock, new RowsFeature(hub, store, sessionStore, machines, new DiskPathProbe(), owningHome, sessionSources, remoteHistoryStore, remoteHistorySync), new SessionsFeature(sessionStore, machines, sessionSources, projectRoots, engine.Machine, owningHome,
+                [.. settingsFeatures.All, phone.AdminCalls, new NativeFeature(TimeProvider.System), notion, github.Feature, new Assembly.Infrastructure.Remote.SshHostsFeature(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)), cliUpdates, updates, new InstalledCalls(launcher, TimeProvider.System), new ProviderRuntimeCalls(engine.Machine, agentsFile, machineForward, providerRuntimeSubscriptions), new Assembly.Infrastructure.Engine.Messages.MessagesCalls(engine, db, machineForward), new EngineCalls(engine, TimeProvider.System, answers, machineForward, starts, door, workflowRecovery), new Assembly.Infrastructure.Engine.Workflows.WorkflowCalls(engine, machineForward, project => Assembly.Infrastructure.Engine.Workflows.WorkflowCalls.DefinitionRoot(new ProjectRoots(projectStore), project), projects: projectStore, connections: connections), ownerMachineCalls, new SessionTitleCalls(engine, sessionStore, machineForward), new Assembly.Infrastructure.Engine.Sessions.SessionOpenCalls(db, engine, sessionStore, machines, connections), new ProvidersFeature(challenges, localEngineMachine: engine.Machine, readRemoteChallenge: signInRelay.ReadChallengeAsync, submitRemoteCode: signInRelay.SubmitCodeAsync, acknowledgeRemoteUrl: signInRelay.AcknowledgeUrlAsync), new TerminalFeature(routedTerminals), new ProcessesFeature(db, engine, sessionStore, projectStore, terminals, TimeProvider.System, forward: machineForward, connections: connections), workflowCalls, new PreferencesFeature(db), clock, new RowsFeature(hub, store, sessionStore, machines, new DiskPathProbe(), owningHome, sessionSources, remoteHistoryStore, remoteHistorySync), new SessionsFeature(sessionStore, machines, sessionSources, projectRoots, engine.Machine, owningHome,
                         (args, call) => connections.CreateSessionAsync(db, projectStore, engine.Machine, args, call),
                         (args, call) => connections.ReadCreatedSessionAsync(db, projectStore, args, call), remoteFolders: localFolders,
-                        recordFirstUse: (session, ct) => connections.RecordFirstUseAsync(db, sessionStore, session, ct)),
+                        recordFirstUse: (session, ct) => connections.RecordFirstUseAsync(db, sessionStore, session, ct), mutations: railMutations),
                     new SendFeature(sessionStore, machines, hub, door), new Assembly.Application.Features.Chat.Sessions.Drafts.DraftsFeature(door), new ConfigFeature(sessionStore, machines, door), machinesFeature,
                     new AttachmentsFeature(sessionStore, machines, Path.Combine(home, "staging", "attachments"), sessionSources),
                     new FilesFeature(sessionStore, fileOwners, work, new FileRemoteRoutes(db, fileOwners, connections, work), sessionSources),
                     new Assembly.Application.Features.Workspaces.WorkspacesFeature(new Assembly.Application.Features.Workspaces.WorkspaceStore(db, TimeProvider.System)),
-                    new WorktreesFeature(sessionStore),
+                    new WorktreesFeature(sessionStore, git, checkoutWrites, gitRoutes, utility, worktreeStarter, TimeProvider.System,
+                        () => ReadPreferenceString(preferences, "defaultAgent")),
                     gitRoutes, new SourceControlWrites(sessionStore, git, checkoutWrites, TimeProvider.System, gitRoutes, branches),
-                    new PullRequestsFeature(sessionStore, prReader, gitRoutes, projectPrReads), new GitProjectOperations(gitOperations, projectFolders, sessionGit, gitRoutes, projectPrActions, projectCoordinator),
+                    new PullRequestsFeature(sessionStore, prReader, gitRoutes, projectPrReads, git, checkoutWrites), new GitProjectOperations(gitOperations, projectFolders, sessionGit, gitRoutes, projectPrActions, projectCoordinator),
                     new FoldersFeature(localFolders), new ProjectsFeature(projectStore,
-                        name => name == "local" ? localFolders : new RemoteProjectFolders(connections, name), db)], board, Engine: engine), port, out _);
+                        name => name == "local" ? localFolders : new RemoteProjectFolders(connections, name), db, projectCleanup, new NativeFolderPicker())], board, Engine: engine), port, out _);
             app.Lifetime.ApplicationStopping.Register(() => { _ = BeginStop(); });
             // A quit installs an update that's ready, never a crash, which only ends stdin, and never with a turn running.
             var windowGone = new System.Runtime.CompilerServices.StrongBox<bool>();
@@ -458,7 +493,7 @@ public sealed class DesktopBackend : IAsyncDisposable
                     { log.WriteLine($"update on quit: {error.Message}"); }
                 });
             await app.StartAsync();
-            var backend = new DesktopBackend(homeLock, db, hub, registry, work, connections, app, activity, machinesFeature, terminals, routedTerminals, board, boardMirror, topics, boardMachines, hostStop, BeginStop, answers, helperCards, ownerMachineCalls, relay, cliHttp, gitOperations, providerRuntimeSubscriptions, remoteReleases, releaseHttp, signInRelay, notion);
+            var backend = new DesktopBackend(homeLock, db, hub, registry, work, connections, app, activity, machinesFeature, terminals, routedTerminals, board, boardMirror, topics, boardMachines, hostStop, BeginStop, answers, helperCards, ownerMachineCalls, relay, cliHttp, gitOperations, providerRuntimeSubscriptions, remoteReleases, releaseHttp, signInRelay, notion, settingsFeatures, github, phone);
             backend._updates = updates;
             backend._branches = branches;
             backend._windowGone = windowGone;
@@ -470,12 +505,15 @@ public sealed class DesktopBackend : IAsyncDisposable
         catch
         {
             var stopping = BeginStop();
+            if (phone is not null) await phone.DisposeAsync();
             if (app is not null)
             {
                 await app.StopAsync();
                 await app.DisposeAsync();
             }
             if (notion is not null) await notion.DisposeAsync();
+            if (github is not null) await github.DisposeAsync();
+            settingsFeatures?.Dispose();
             if (remoteReleases is not null) await remoteReleases.DisposeAsync();
             releaseHttp?.Dispose();
             if (answers is not null) await answers.DisposeAsync();
@@ -503,58 +541,5 @@ public sealed class DesktopBackend : IAsyncDisposable
             db.Dispose();
             throw;
         }
-    }
-
-    public Task WaitForShutdownAsync() => _app.WaitForShutdownAsync();
-
-    /// <summary>
-    /// Stops it, as SIGTERM does, once <paramref name="input"/> ends: the window's launcher holds this process's stdin
-    /// open for its whole life, so its quit or crash ends this backend too. The dispose cancels the read.
-    /// </summary>
-    public void StopAtEndOf(Stream input) => _work.Start("stdin", async stop =>
-    {
-        var buffer = new byte[256];
-        // WaitAsync, as a console stream's read doesn't see the token.
-        while (await input.ReadAsync(buffer, stop).AsTask().WaitAsync(stop) > 0)
-        {
-        }
-        _windowGone.Value = true;
-        _app.Lifetime.StopApplication();
-    });
-
-    public async ValueTask DisposeAsync()
-    {
-        var stopping = _beginStop();
-        await _app.StopAsync();
-        await _app.DisposeAsync();
-        await _notion.DisposeAsync();
-        await _remoteReleases.DisposeAsync();
-        _releaseHttp.Dispose();
-        await _answers.DisposeAsync();
-        await _relay.DisposeAsync();
-        await _ownerMachineCalls.DisposeAsync();
-        await stopping;
-        if (_boardMachines is not null) _topics.Unsubscribe(_boardMachines);
-        if (_boardMirror is not null) await _boardMirror.DisposeAsync();
-        await _board.DisposeAsync();
-        await _gitOperations.DisposeAsync();
-        _hostStop.Dispose();
-        // Before the remote, so no probe is still out on it.
-        await _providerRuntimeSubscriptions.DisposeAsync();
-        await _routedTerminals.DisposeAsync();
-        await _signInRelay.DisposeAsync();
-        await _connections.DisposeAsync();
-        await _machinesFeature.DisposeAsync();
-        await _terminals.DisposeAsync();
-        await _helperCards.DisposeAsync();
-        await _sessions.DisposeAsync();
-        if (_branches is not null) await _branches.DisposeAsync();
-        // After the sessions, so a stop's cancel fails fast; before the database, which a write still finishing needs.
-        await _work.DisposeAsync();
-        _cliHttp.Dispose();
-        _hub.Dispose();
-        _activity.Hold(false);
-        _db.Dispose();
-        _homeLock.Dispose();
     }
 }

@@ -35,6 +35,7 @@ import { createGitRepositoryWrites } from './gitRepositoryWrites';
 import {
   clearExpectedSourceCache,
   invalidateExpectedSourceIfStale,
+  resolveExpectedSourceForProject,
   resolveExpectedSourceForTarget
 } from './gitSourceGuard';
 import {
@@ -442,13 +443,14 @@ export function createGitRepositoryService(state: GitPanelState = gitPanel): Git
 
     async listWorktrees(signal?: AbortSignal): Promise<{ path: string; branch: string | null }[] | null> {
       const sessionField = state.sessionField;
-      if (!sessionField) return null;
+      const target = state.target;
+      if (!sessionField || !target || target.kind !== 'session') return null;
       try {
-        const expectedSource = await expectedSourceForCurrent(signal);
+        const expectedSource = await resolveExpectedSourceForProject(target.machine, signal);
         const res = await fetchGitCheckouts(sessionField, { signal, expectedSource });
         return (res.worktrees ?? []).map((wt) => ({ path: wt.path, branch: wt.branch ?? null }));
       } catch (error) {
-        invalidateExpectedSourceIfStale(error, state.target?.machine);
+        invalidateExpectedSourceIfStale(error, target.machine);
         throw error;
       }
     },

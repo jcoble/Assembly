@@ -396,7 +396,7 @@
           ></textarea>
         </label>
 
-        <div class="flex items-center gap-2">
+        <div class="flex items-center justify-between gap-2">
           <label
             class="flex shrink-0 items-center gap-1.5 text-sm text-muted-foreground"
             title="Rewrite the last commit instead of adding one. Never do this to a commit that is already pushed and shared."
@@ -426,6 +426,9 @@
             {/if}
             Draft
           </Button>
+        </div>
+
+        <div class="flex items-center gap-2">
           <Button
             variant="secondary"
             size="sm"

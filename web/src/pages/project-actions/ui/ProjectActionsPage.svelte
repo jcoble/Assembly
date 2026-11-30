@@ -3,6 +3,7 @@
   import { projectDirectoryStore } from '@/entities/project';
   import { sessionInspectedTargetStore, sessionSelectionStore } from '@/entities/session';
   import { PREFERENCE_KEYS, preferencesStore } from '@/shared/config';
+  import { resolveProjectActionContextMachine } from '../model/projectActionMachine';
   import { projectActionsStore } from '../model/projectActionsStore.svelte';
   import RunPanel from './RunPanel.svelte';
 
@@ -36,11 +37,23 @@
       : (selectedProject?.title ?? selectedSession?.project ?? '')
   );
 
+  const machine = $derived(resolveProjectActionContextMachine(target, selectedSession));
+  const projectId = $derived(target?.kind === 'session' ? target.projectId : null);
+
   $effect(() => {
     const activeRoot = root || null;
     const name = projectName;
+    const targetMachine = machine;
+    const sessionId = ownedId;
+    const activeProjectId = projectId;
     untrack(() => {
-      projectActionsStore.activate({ activeRoot, projectName: name });
+      projectActionsStore.activate({
+        activeRoot,
+        projectName: name,
+        machine: targetMachine,
+        sessionId,
+        projectId: activeProjectId
+      });
     });
   });
 

@@ -12,6 +12,8 @@ import {
 export interface StartedTerminalInfo {
   id: string;
   exitCode?: number | null;
+  sessionId?: string | null;
+  machine?: string | null;
 }
 
 export interface ProjectActionTerminalOps {
@@ -78,7 +80,7 @@ export async function startOrReplaceProjectAction(
     if (run.stackId === definition.id) continue;
     nextRuns[run.ownedId] = run;
   }
-  nextRuns[info.id] = {
+  const record: ProjectActionRunRecord = {
     ownedId: info.id,
     stackId: definition.id,
     startedAt: (ops.now ?? Date.now)(),
@@ -86,6 +88,9 @@ export async function startOrReplaceProjectAction(
     exitCode: info.exitCode ?? null,
     signal: null
   };
+  if (info.sessionId) record.sessionId = info.sessionId;
+  if (info.machine && info.machine !== 'local') record.machine = info.machine;
+  nextRuns[info.id] = record;
 
   return { info, nextRuns };
 }

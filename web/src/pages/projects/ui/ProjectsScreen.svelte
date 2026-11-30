@@ -198,11 +198,13 @@
     const project = removing;
     removing = null;
     if (!project) return;
-    await applyProjectChange((signal) =>
-      deleteSessions
-        ? removeRegisteredProjectWithSessions(project.id)
-        : removeRegisteredProject(project.id, signal)
-    );
+    await applyProjectChange(async (signal) => {
+      if (deleteSessions) {
+        await removeRegisteredProjectWithSessions(project.id, signal);
+      } else {
+        await removeRegisteredProject(project.id, signal);
+      }
+    });
   }
 
   function handleMenuOpenChange(key: string, next: boolean): void {

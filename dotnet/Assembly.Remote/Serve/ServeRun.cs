@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Assembly.Application.Features.Projects;
 using Assembly.Application.Common.Database;
 using Assembly.Infrastructure.Engine.Workflows;
@@ -44,8 +45,14 @@ using Assembly.Application.Common.Terminals;
 using Assembly.Infrastructure.Terminal;
 using Assembly.Infrastructure.Git;
 using Assembly.Infrastructure.Projects;
+using Assembly.Infrastructure.Processes;
 using Assembly.Infrastructure.Chat.SourceControl;
+using Assembly.Infrastructure.Chat.Worktrees;
+using Assembly.Application.Common.GitHub;
 using Assembly.Application.Features.Chat.SourceControl.PullRequests;
+using Assembly.Infrastructure.Updates;
+using Assembly.Infrastructure.Phone;
+using Assembly.Remote.Cli;
 
 namespace Assembly.Remote.Serve;
 
@@ -111,6 +118,7 @@ public static class ServeRun
         MachinesFeature? machinesFeature = null;
         MachineCalls? ownerMachineCalls = null;
         SessionBranches? branches = null;
+        PhoneHost? phone = null;
         WebApplication? app = null;
         var stopGate = new object();
         Task? stopped = null;
@@ -197,7 +205,8 @@ public static class ServeRun
             helperCards.Start(registry.Helpers.Row);
             var gate = new McpGate(engine, sessionLimits, TimeProvider.System);
             answers = new NeedAnswers(gate, engine, registry, TimeProvider.System);
-            var machines = new MachineSet(new LocalMachine(hub, sessionStore, registry, attachments));
+            var localMachine = new LocalMachine(hub, sessionStore, registry, attachments);
+            var machines = new MachineSet(localMachine);
             board = new BoardTools(sessionStore, registry, boardTransitions, boardQueries, hostStop.Token);
             var workflowCalls = new Assembly.Infrastructure.Workflows.WorkflowCalls(boardQueries, board.AnswerAsync);
             machinesFeature = new MachinesFeature(machines, new MachineStatus(topics, []), () => { }, TimeProvider.System);
@@ -214,26 +223,55 @@ public static class ServeRun
             var git = new GitCli();
             branches = new SessionBranches(cutover, git, Console.Out);
             hub.Committed += branches.RowsCommitted;
-            var gh = new GhCli();
             gitOperations = new GitOperations(work, topics, TimeProvider.System, engine.Machine);
             var patches = new GitTextPatch(git);
-            var prReader = new PullRequestReader(git, gh, options.Home, patches);
-            var prWriter = new PullRequestWriter(git, gh, prReader);
+            var prReader = new PullRequestReader(git, UnavailableGitHubApi.Instance, patches);
+            var prWriter = new PullRequestWriter(git, UnavailableGitHubApi.Instance, prReader);
             var sessionGit = new GitSessionOperations(sessionStore, git, prWriter, checkoutWrites, gitOperations, new(git, utility), prReader, db);
             var localFolders = new LocalProjectFolders(git);
             var projectFolders = new ProjectFolderCreation(localFolders, new GitWriter(git), checkoutWrites, gitOperations);
             var gitRoutes = new SourceControlFeature(sessionStore, db, gitOperations, null, null, git);
             var projectPrReads = new ProjectPullRequestReads(db, projectRoots, sessionSources, engine.Machine, prReader, null, null);
             var projectPrActions = new ProjectPullRequestActions(projectPrReads, gitOperations, sessionGit, null);
+            var railEngine = new Assembly.Infrastructure.Engine.Sessions.SessionRailEngineBridge(engine, cutover, db, TimeProvider.System);
+            var railMutations = new Assembly.Application.Features.Chat.Sessions.Rail.SessionRailMutations(sessionStore, db, TimeProvider.System,
+                projects: null, projectUse: null, railEngine: railEngine, remote: null, recordFirstUse: null,
+                stopLocalRuns: registry.CloseSessionsForDeleteAsync, configuredAgents: () => launcher.Agents, owningMachine: engine.Machine);
+            var worktreeStarter = new WorktreeAgentStarter(engine, launcher, projects: null, TimeProvider.System,
+                () => ReadPreferenceString(preferences, "defaultAgent"),
+                sessionId => sessionStore.Get(sessionId)?.ProjectId,
+                sessionId => sessionStore.Get(sessionId)?.Agent,
+                cutover, db);
+            RemoteCliLocator? cliLocator = null;
+            if (File.Exists(options.AgentsFile))
+            {
+                try
+                {
+                    var installationId = await RemoteCliOwnerIdentity.ReadOrCreateAsync(options.Home, cancellationToken);
+                    var captureFile = Path.Combine(options.Home, "cli-capture.json");
+                    var capture = await RemoteCliCaptureFactory.PublishAsync(options, launcher, engine.Machine, installationId, captureFile, cancellationToken);
+                    cliLocator = RemoteCliCapture.Locator(capture, captureFile);
+                }
+                catch (CallFailed error)
+                {
+                    Console.Error.WriteLine($"CLI locator publication unavailable: {error.Reason ?? error.Message}");
+                }
+            }
+            var workflowRecovery = new WorkflowCommandRecovery(db, Path.Combine(options.Home, "workflow-proof"));
+            phone = await PhoneHost.StartAsync(PhoneConfig.Load(), db, engine, door, answers, hub, store, sessionStore, summaries,
+                attachments, localMachine, terminals, git, checkoutWrites, prReader, topics, TimeProvider.System, Console.Out,
+                branches, workflowRecovery, ct: cancellationToken);
             app = ApiServer.Build(new ApiServices(hub, sessionStore, machines, attachments, token, mcp, db.Writer, topics,
-                [new Assembly.Infrastructure.Engine.Messages.MessagesCalls(engine, db), new EngineCalls(engine, TimeProvider.System, answers, door, new WorkflowCommandRecovery(db, Path.Combine(options.Home, "workflow-proof"))), new Assembly.Infrastructure.Engine.Workflows.WorkflowCalls(engine, resolveProject: project => Assembly.Infrastructure.Engine.Workflows.WorkflowCalls.DefinitionRoot(new ProjectRoots(projectStore), project), projects: projectStore), new SessionTitleCalls(engine, sessionStore), new Assembly.Infrastructure.Engine.Sessions.SessionOpenCalls(db, engine, sessionStore, machines), ownerMachineCalls,
-                    new ProvidersFeature(challenges, localEngineMachine: engine.Machine), new ProviderRuntimeCalls(engine.Machine, agents), new Assembly.Infrastructure.Updates.InstalledCalls(launcher, TimeProvider.System), new TerminalFeature(terminals), workflowCalls,
-                    new RowsFeature(hub, store, sessionStore, machines, new DiskPathProbe(), owningHome, sessionSources), new SessionsFeature(sessionStore, machines, sessionSources, projectRoots, engine.Machine, owningHome, remoteFolders: localFolders),
+                [new Assembly.Infrastructure.Engine.Messages.MessagesCalls(engine, db), new EngineCalls(engine, TimeProvider.System, answers, door, workflowRecovery), new Assembly.Infrastructure.Engine.Workflows.WorkflowCalls(engine, resolveProject: project => Assembly.Infrastructure.Engine.Workflows.WorkflowCalls.DefinitionRoot(new ProjectRoots(projectStore), project), projects: projectStore), new SessionTitleCalls(engine, sessionStore), new Assembly.Infrastructure.Engine.Sessions.SessionOpenCalls(db, engine, sessionStore, machines), ownerMachineCalls,
+                    phone.AdminCalls, new ProvidersFeature(challenges, localEngineMachine: engine.Machine), new ProviderRuntimeCalls(engine.Machine, agents), new InstalledCalls(launcher, TimeProvider.System), new RemoteCliLocatorCalls(() => cliLocator!), new TerminalFeature(terminals), new ProcessesFeature(db, engine, sessionStore, projectStore, terminals, TimeProvider.System, trustedRemoteHost: true), workflowCalls,
+                    new RowsFeature(hub, store, sessionStore, machines, new DiskPathProbe(), owningHome, sessionSources), new SessionsFeature(sessionStore, machines, sessionSources, projectRoots, engine.Machine, owningHome, remoteFolders: localFolders, mutations: railMutations),
                     new SendFeature(sessionStore, machines, hub, door), new Assembly.Application.Features.Chat.Sessions.Drafts.DraftsFeature(door), new ConfigFeature(sessionStore, machines, door), machinesFeature,
                     new AttachmentsFeature(sessionStore, machines, Path.Combine(options.Home, "staging", "attachments"), sessionSources),
                     new FilesFeature(sessionStore, new FileOwner(sessionStore, db), work, sources: sessionSources),
+                    new WorktreesFeature(sessionStore, git, checkoutWrites, gitRoutes, utility, worktreeStarter, TimeProvider.System,
+                        () => ReadPreferenceString(preferences, "defaultAgent")),
                     gitRoutes, new SourceControlWrites(sessionStore, git, checkoutWrites, TimeProvider.System, gitRoutes, branches),
-                    new PullRequestsFeature(sessionStore, prReader, gitRoutes, projectPrReads), new FoldersFeature(localFolders),
+                    new PullRequestsFeature(sessionStore, prReader, gitRoutes, projectPrReads, git, checkoutWrites), new FoldersFeature(localFolders),
                     new GitProjectOperations(gitOperations, projectFolders, sessionGit, gitRoutes, projectPrActions)],
                 board, Engine: engine), options.Port, out _);
             using var stopping = app.Lifetime.ApplicationStopping.Register(() => { _ = BeginStop(); });
@@ -251,6 +289,7 @@ public static class ServeRun
         finally
         {
             var stopping = BeginStop();
+            if (phone is not null) await phone.DisposeAsync();
             if (app is not null)
             {
                 await app.StopAsync(CancellationToken.None);
@@ -266,5 +305,12 @@ public static class ServeRun
             if (sessions is not null) await sessions.DisposeAsync();
             if (branches is not null) await branches.DisposeAsync();
         }
+    }
+
+    private static string? ReadPreferenceString(PreferenceStore preferences, string key)
+    {
+        if (preferences.Read(key) is not { } raw) return null;
+        try { using var doc = JsonDocument.Parse(raw); return doc.RootElement.ValueKind == JsonValueKind.String ? doc.RootElement.GetString() : null; }
+        catch (JsonException) { return null; }
     }
 }

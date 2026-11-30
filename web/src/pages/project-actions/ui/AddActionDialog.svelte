@@ -50,11 +50,13 @@
   let draftScript = $state('');
   let draftPreviewUrl = $state('');
   let draftFolder = $state('');
+  let draftMachine = $state('');
   let draftEnv = $state('');
   let draftRunOnWorktreeCreation = $state(false);
   let draftOpenPreviewOnRun = $state(false);
   /** Set when a save was refused, so the reason sits under the fields. */
   let refusal = $state<string | null>(null);
+  let saving = $state(false);
 
   const env = $derived(readEnvLines(draftEnv));
   const problem = $derived(
@@ -77,33 +79,42 @@
     draftScript = action?.script ?? '';
     draftPreviewUrl = action?.previewUrl ?? '';
     draftFolder = action?.cwd ?? defaultFolder;
+    draftMachine = action ? (action.machine ?? '') : (projectActionsStore.activeMachine ?? '');
     draftEnv = formatEnvLines(action?.env);
     draftRunOnWorktreeCreation = action?.runOnWorktreeCreation === true;
     draftOpenPreviewOnRun = action?.openPreviewOnRun === true;
     refusal = null;
+    saving = false;
     open = true;
   }
 
   async function save(): Promise<void> {
+    if (saving) return;
+    saving = true;
     const draft = {
       name: draftName,
       script: draftScript,
       cwd: draftFolder,
+      machine: draftMachine || undefined,
       env: env.variables,
       keybinding: draftKeybinding,
       previewUrl: draftPreviewUrl,
       runOnWorktreeCreation: draftRunOnWorktreeCreation,
       openPreviewOnRun: draftOpenPreviewOnRun
     };
-    const saved = editing
-      ? await projectActionsStore.updateAction(editing.id, draft)
-      : await projectActionsStore.addAction(draft);
-    if (!saved) {
-      refusal = describeProjectActionProblem(draft) ?? 'That could not be saved.';
-      return;
+    try {
+      const saved = editing
+        ? await projectActionsStore.updateAction(editing.id, draft)
+        : await projectActionsStore.addAction(draft);
+      if (!saved) {
+        refusal = describeProjectActionProblem(draft) ?? 'That could not be saved.';
+        return;
+      }
+      open = false;
+      onSaved?.(saved.id);
+    } finally {
+      saving = false;
     }
-    open = false;
-    onSaved?.(saved.id);
   }
 </script>
 
@@ -289,7 +300,7 @@
       <Button variant="ghost" size="sm" class="text-[13px]" onclick={() => (open = false)}>
         Cancel
       </Button>
-      <Button size="sm" class="text-[13px]" disabled={problem !== null} onclick={save}>
+      <Button size="sm" class="text-[13px]" disabled={problem !== null || saving} onclick={save}>
         {editing ? 'Save changes' : 'Save it'}
       </Button>
     </Dialog.Footer>

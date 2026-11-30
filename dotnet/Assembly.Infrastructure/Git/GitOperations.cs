@@ -149,6 +149,11 @@ public sealed partial class GitOperations : IAsyncDisposable
 
     internal static bool ProjectPrAction(string? action) => action is "draftReview" or "review" or "reply" or "comment" or "merge";
 
+    internal bool Has(Guid operationId)
+    {
+        lock (_gate) return _entries.ContainsKey(operationId);
+    }
+
     public GitOperationStatus Status(Guid operationId)
     {
         GitOperationStatus status;

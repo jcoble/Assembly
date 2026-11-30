@@ -1,4 +1,6 @@
 export { default as RemoteConnections } from './ui/RemoteConnections.svelte';
+export { default as PairPhonePanel } from './ui/PairPhonePanel.svelte';
+export { pairingQrPayload, type PhoneDevice, type PhonePairing, type PhonePanel, type PhoneTarget } from './model/phonePairing';
 export {
   buildSaveMachineArgs,
   canInstallRemoteBackend,

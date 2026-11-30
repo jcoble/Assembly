@@ -36,6 +36,7 @@
   import { utilityModelStore } from '../model/utilityModelStore.svelte';
   import HelperSessionSettings from './HelperSessionSettings.svelte';
   import ProviderList from './ProviderList.svelte';
+  import SettingsGitHubCard from './SettingsGitHubCard.svelte';
   import SettingsPreferenceControls from './SettingsPreferenceControls.svelte';
   import SettingsUpdatesControls from './SettingsUpdatesControls.svelte';
   import SettingsUtilityModelControls from './SettingsUtilityModelControls.svelte';
@@ -127,9 +128,9 @@
     const before = settings.intelligence.languageServers;
     settings.intelligence.languageServers = enabled;
     try {
-      await setLanguageServersEnabled(enabled);
+      const result = await setLanguageServersEnabled(enabled);
       languageServersSupported = true;
-      languageServersNote = null;
+      languageServersNote = result.message || null;
     } catch (error) {
       settings.intelligence.languageServers = before;
       languageServersNote = presentError(error).summary;
@@ -140,9 +141,8 @@
     const before = settings.intelligence.languageServerEnabled[id];
     settings.intelligence.languageServerEnabled[id] = enabled;
     try {
-      await setLanguageServerEnabled(id, enabled);
-      const { [id]: _cleared, ...rest } = languageServerNotes;
-      languageServerNotes = rest;
+      const result = await setLanguageServerEnabled(id, enabled);
+      languageServerNotes = { ...languageServerNotes, [id]: result.message };
     } catch (error) {
       settings.intelligence.languageServerEnabled[id] = before;
       languageServerNotes = { ...languageServerNotes, [id]: presentError(error).summary };
@@ -340,6 +340,8 @@
                   {#each card.rowIds as id (id)}
                     {#if id === 'providers'}
                       <ProviderList />
+                    {:else if id === 'github-account'}
+                      <SettingsGitHubCard />
                     {:else if id === 'api-endpoints' || id === 'plugins'}
                       <EmptyState
                         title={id === 'plugins' ? 'No plugins installed' : 'No API endpoints'}

@@ -47,12 +47,13 @@ public static partial class SessionTransitions
         if (current is null)
             return Refused(context, "bad_args");
         if (scope.QueryFirst("SELECT checkout_state FROM engine_session WHERE id=$id", row => row.Text(0),
-                new SqlArg("$id", context.EntityId)) == "pending" && command is not (ReportSessionTitle or ReportSessionModel))
+                new SqlArg("$id", context.EntityId)) == "pending" && command is not (ReportSessionTitle or ReportSessionModel or MoveSessionProject))
             return Refused(context, "checkout_pending", current);
         return command switch
         {
             ChangeCheckout checkout => Change(scope, context, current, checkout),
             AssignProject assignment => Assign(scope, context, current, assignment, projectProjection),
+            MoveSessionProject move => MoveProject(scope, context, current, move),
             SetSessionState fact => SetState(scope, context, current, fact, expiryPolicy),
             ReportCapabilities capabilities => Capabilities(scope, context, current, capabilities),
             StopSession => Stop(scope, context, current),

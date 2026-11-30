@@ -65,10 +65,16 @@ internal sealed class MachineUpdates(IUpdateSource source, MachineStatus status,
             source.AppStarted();
             return Task.FromResult(new UpdateChecked(true));
         });
-        calls.Read("updates", "check", UpdatesJson.Default.InstallArgs, UpdatesJson.Default.UpdateChecked, async (args, call) =>
+        calls.Read("updates", "check", UpdatesJson.Default.CheckArgs, UpdatesJson.Default.UpdateChecked, async (args, call) =>
         {
             if (call.Peer is not OwnerPeer) throw new CallFailed("Owner access is required.", "forbidden");
             await CheckNowAsync(args.Machine, call.Cancellation);
+            return new UpdateChecked(true);
+        });
+        calls.Read("updates", "checkLocal", UpdatesJson.Default.InstalledArgs, UpdatesJson.Default.UpdateChecked, async (_, call) =>
+        {
+            if (call.Peer is not OwnerPeer) throw new CallFailed("Owner access is required.", "forbidden");
+            await CheckNowAsync(null, call.Cancellation);
             return new UpdateChecked(true);
         });
     }
@@ -76,12 +82,14 @@ internal sealed class MachineUpdates(IUpdateSource source, MachineStatus status,
     /// <summary>
     /// The same check, because someone asked: it reads the release again rather than what was kept, and an old failure gives
     /// way to the answer. It installs nothing itself; a remote on an older version updates by itself, as after any check.
+    /// Null, empty, or "local" checks this machine.
     /// </summary>
-    internal async Task CheckNowAsync(string machine, CancellationToken stop)
+    internal async Task CheckNowAsync(string? machine, CancellationToken stop)
     {
-        if (status.Items.All(item => item.Name != machine)) throw new CallFailed("Unknown remote machine.", "unknown_machine");
-        await CheckAsync(machine, stop, fresh: true);
-        if (!Updating(machine)) status.Updating(machine, false, null);
+        var target = string.IsNullOrEmpty(machine) || machine == "local" ? null : machine;
+        if (target is not null && status.Items.All(item => item.Name != target)) throw new CallFailed("Unknown remote machine.", "unknown_machine");
+        await CheckAsync(target, stop, fresh: true);
+        if (!Updating(target)) status.Updating(target, false, null);
     }
 
     /// <summary>Calls off everything downloading in the run. False once an install has started, or with nothing to call off.</summary>

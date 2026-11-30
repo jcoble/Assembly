@@ -2,12 +2,17 @@
  * Svelte 5 runes store for Project Actions (the Run tab of the right panel).
  *
  * Persists definitions and run records through `.NET` `preferences` (`preferencesStore`),
- * spawns and stops real owner-less local command terminals via `/socket/terminal`,
- * and surfaces typed `BackendGapError` calmly for listening-port discovery (`processes/listRuntimeContexts`)
- * and standalone rail run-sessions (`sessions/createRunSession`).
+ * creates standalone Run sessions via `sessions/createRunSession`, spawns and stops
+ * local or remote (`workbox-test`) command terminals over `/socket/terminal`,
+ * discovers live listening TCP ports via `processes/listRuntimeContexts`, and safely
+ * terminates verified PIDs via `processes/kill`.
+ *
+ * ZERO IDLE POLLING: nothing runs on a timer; process discovery only runs when the Run tab
+ * is activated, on explicit refresh, or right after a start/stop/kill/exit, and cancels
+ * immediately when the Run tab is hidden (`deactivate()`).
  */
 
-import { BackendGapError, isSocketAbort } from '@/shared/api';
+import { isSocketAbort } from '@/shared/api';
 import { PREFERENCE_KEYS, preferencesStore } from '@/shared/config';
 import { createAbortScope } from '@/shared/lib';
 import { workbenchNavigationStore } from '@/shared/routing';
@@ -21,11 +26,12 @@ import {
   type ProjectScanTarget
 } from '../api/projectActionsSocket';
 import {
-  STORAGE_WRITE_FAILED_MESSAGE,
   buildProjectActionFromDraft,
   buildProjectActionRows,
+  commandWithEnv,
   describeProjectActionProblem,
   folderName,
+  isInsideRoot,
   mintProjectActionId,
   parseProjectActionDefinitions,
   parseProjectActionRuns,
@@ -37,6 +43,11 @@ import {
   type ProjectActionRow,
   type ProjectActionRunRecord
 } from './projectActionDefinitions';
+import {
+  normalizeProjectActionMachine,
+  resolveProjectActionDefinitionMachine
+} from './projectActionMachine';
+import { persistProjectActionPreference } from './projectActionPersistence';
 import {
   startOrReplaceProjectAction,
   stopLiveRunsForAction
@@ -50,6 +61,9 @@ class ProjectActionsStore {
   hydrated = $state(false);
   activated = $state(false);
   activeRoot = $state<string | null>(null);
+  activeMachine = $state<string | null>(null);
+  activeSessionId = $state<string | null>(null);
+  activeProjectId = $state<string | null>(null);
   projectName = $state('');
   definitions = $state<ProjectActionDefinition[]>([]);
   runs = $state<Record<string, ProjectActionRunRecord>>({});
@@ -88,9 +102,18 @@ class ProjectActionsStore {
     this.busyIds = next;
   }
 
-  setContext(input: { activeRoot: string | null; projectName?: string }): void {
+  setContext(input: {
+    activeRoot: string | null;
+    projectName?: string;
+    machine?: string | null;
+    sessionId?: string | null;
+    projectId?: string | null;
+  }): void {
     this.#disposed = false;
     this.activeRoot = input.activeRoot;
+    this.activeMachine = normalizeProjectActionMachine(input.machine);
+    this.activeSessionId = input.sessionId ?? null;
+    this.activeProjectId = input.projectId ?? null;
     this.projectName = (input.projectName ?? '').trim() || folderName(input.activeRoot);
   }
 
@@ -110,49 +133,75 @@ class ProjectActionsStore {
     this.hydrated = true;
   }
 
-  activate(input: { activeRoot: string | null; projectName?: string }): void {
+  activate(input: {
+    activeRoot: string | null;
+    projectName?: string;
+    machine?: string | null;
+    sessionId?: string | null;
+    projectId?: string | null;
+  }): void {
+    const prevKey = `${this.activeMachine ?? 'local'}:${this.activeRoot ?? ''}`;
     this.#disposed = false;
     this.setContext(input);
     this.syncFromPreferences();
-    if (!this.activated) {
+    const nextKey = `${this.activeMachine ?? 'local'}:${this.activeRoot ?? ''}`;
+    if (!this.activated || prevKey !== nextKey) {
       this.activated = true;
       void this.refresh();
     }
   }
 
-  async #persistDefinitions(): Promise<boolean> {
-    try {
-      await preferencesStore.set(
-        PREFERENCE_KEYS.projectActions,
-        toPersistedDefinitions(this.definitions)
-      );
-      return true;
-    } catch {
-      this.notice = STORAGE_WRITE_FAILED_MESSAGE;
-      return false;
-    }
+  #persist(key: (typeof PREFERENCE_KEYS)[keyof typeof PREFERENCE_KEYS], value: unknown): Promise<boolean> {
+    return persistProjectActionPreference({
+      write: () => preferencesStore.set(key, value),
+      isAbortError: isSocketAbort,
+      getNotice: () => this.notice,
+      setNotice: (next) => {
+        this.notice = next;
+      }
+    });
   }
 
-  async #persistRuns(): Promise<boolean> {
-    try {
-      await preferencesStore.set(
-        PREFERENCE_KEYS.projectActionRuns,
-        toPersistedRuns(Object.values(this.runs))
-      );
-      return true;
-    } catch {
-      this.notice = STORAGE_WRITE_FAILED_MESSAGE;
-      return false;
-    }
+  #persistDefinitions(): Promise<boolean> {
+    return this.#persist(PREFERENCE_KEYS.projectActions, toPersistedDefinitions(this.definitions));
   }
 
-  #projectsToScan(): ProjectScanTarget[] {
-    const paths = new Set<string>();
+  #persistRuns(): Promise<boolean> {
+    return this.#persist(PREFERENCE_KEYS.projectActionRuns, toPersistedRuns(Object.values(this.runs)));
+  }
+
+  #projectIdFor(cwd: string, targetMachine: string | null): string | null {
+    if (!this.activeProjectId || !this.activeRoot) return null;
+    if (targetMachine !== this.activeMachine) return null;
+    return isInsideRoot(cwd, this.activeRoot) ? this.activeProjectId : null;
+  }
+
+  #machineForDefinition(definition: ProjectActionDefinition): string | null {
+    return resolveProjectActionDefinitionMachine(definition);
+  }
+
+  #projectsToScanByMachine(): Array<{ machine: string | null; projects: ProjectScanTarget[] }> {
+    const byMachine = new Map<string, Set<string>>();
     for (const definition of this.definitions) {
       const path = definition.cwd.trim();
-      if (path) paths.add(path);
+      if (!path) continue;
+      const key = this.#machineForDefinition(definition) ?? '';
+      let paths = byMachine.get(key);
+      if (!paths) {
+        paths = new Set<string>();
+        byMachine.set(key, paths);
+      }
+      paths.add(path);
     }
-    return [...paths].map((path) => ({ id: path, name: folderName(path) || path, path }));
+
+    const groups: Array<{ machine: string | null; projects: ProjectScanTarget[] }> = [];
+    for (const [key, paths] of byMachine) {
+      groups.push({
+        machine: key || null,
+        projects: [...paths].map((path) => ({ id: path, name: folderName(path) || path, path }))
+      });
+    }
+    return groups;
   }
 
   async refresh(): Promise<void> {
@@ -167,28 +216,43 @@ class ProjectActionsStore {
       await this.#reconcileLiveTerminals(signal);
       if (signal.aborted || this.#disposed || ticket !== this.#requestId) return;
 
-      const projects = this.#projectsToScan();
-      if (projects.length === 0) {
+      const groups = this.#projectsToScanByMachine();
+      if (groups.length === 0) {
         this.processes = [];
         this.loading = false;
         return;
       }
 
-      const processes = await fetchListeningProcesses(projects);
+      const collected: ProjectActionProcess[] = [];
+      let firstError: string | null = null;
+      for (const group of groups) {
+        if (signal.aborted || this.#disposed || ticket !== this.#requestId) return;
+        try {
+          const found = await fetchListeningProcesses(group.projects, {
+            machine: group.machine,
+            session: group.machine && group.machine === this.activeMachine ? this.activeSessionId : null,
+            signal,
+            key: `processes:list:${group.machine ?? 'local'}`
+          });
+          collected.push(...found);
+        } catch (err) {
+          if (signal.aborted || this.#disposed || ticket !== this.#requestId || isSocketAbort(err)) {
+            return;
+          }
+          firstError ??= describeError(err);
+        }
+      }
       if (signal.aborted || this.#disposed || ticket !== this.#requestId) return;
-      this.processes = processes;
+      this.processes = collected;
       this.loading = false;
+      if (firstError && collected.length === 0) {
+        this.error = `Could not read running processes: ${firstError}`;
+      }
     } catch (err) {
       if (signal.aborted || this.#disposed || ticket !== this.#requestId || isSocketAbort(err)) {
         return;
       }
       this.loading = false;
-      if (err instanceof BackendGapError) {
-        this.processes = [];
-        this.unavailableReason =
-          'Listening-port detection is not wired in the .NET backend yet (processes/listRuntimeContexts). Commands run and stream output live.';
-        return;
-      }
       this.error = `Could not read running processes: ${describeError(err)}`;
     }
   }
@@ -196,10 +260,40 @@ class ProjectActionsStore {
   async #reconcileLiveTerminals(signal: AbortSignal): Promise<void> {
     const activeRuns = Object.values(this.runs).filter((run) => !run.exited);
     if (activeRuns.length === 0) return;
-    const terminals = await listProjectActionTerminals({ signal });
-    if (signal.aborted || this.#disposed) return;
 
-    const byId = new Map(terminals.map((info) => [info.id, info]));
+    const byId = new Map<string, { id: string; exitCode?: number | null }>();
+    const checkedOwners = new Set<string>();
+    let needsGlobalList = false;
+
+    for (const run of activeRuns) {
+      if (run.sessionId) {
+        if (checkedOwners.has(run.sessionId)) continue;
+        checkedOwners.add(run.sessionId);
+        try {
+          const listed = await listProjectActionTerminals({ owner: run.sessionId, signal });
+          if (signal.aborted || this.#disposed) return;
+          for (const info of listed) byId.set(info.id, info);
+        } catch (err) {
+          if (signal.aborted || this.#disposed || isSocketAbort(err)) return;
+          // Remote host may be temporarily offline; leave this run unchanged rather than marking it exited.
+          byId.set(run.ownedId, { id: run.ownedId, exitCode: null });
+        }
+      } else {
+        needsGlobalList = true;
+      }
+    }
+
+    if (needsGlobalList) {
+      try {
+        const listed = await listProjectActionTerminals({ signal });
+        if (signal.aborted || this.#disposed) return;
+        for (const info of listed) byId.set(info.id, info);
+      } catch (err) {
+        if (signal.aborted || this.#disposed || isSocketAbort(err)) return;
+        return;
+      }
+    }
+
     let changed = false;
     const nextRuns: Record<string, ProjectActionRunRecord> = { ...this.runs };
 
@@ -233,6 +327,9 @@ class ProjectActionsStore {
     if (!(await this.#persistDefinitions())) {
       this.definitions = before;
       return null;
+    }
+    if (this.activated) {
+      void this.refresh();
     }
     return definition;
   }
@@ -292,11 +389,28 @@ class ProjectActionsStore {
     this.#setBusy(actionId, true);
     this.error = null;
     try {
-      // Stop any live PTY for this action before spawning a replacement over `.NET` `/socket/terminal`.
-      // If `dispose()` fires while `startTerminal` is in flight, `startOrReplaceProjectAction`
-      // immediately closes the newly created PTY best-effort so no command is orphaned.
+      const targetMachine = this.#machineForDefinition(definition);
       const result = await startOrReplaceProjectAction(definition, () => this.runs, {
-        startTerminal: startProjectActionTerminal,
+        startTerminal: async (cwd, cmd) => {
+          const created = await createRunSession({
+            stackId: definition.id,
+            cwd,
+            script: cmd,
+            title: definition.name,
+            machine: targetMachine,
+            session: targetMachine && targetMachine === this.activeMachine ? this.activeSessionId : null,
+            projectId: this.#projectIdFor(cwd, targetMachine)
+          });
+          const terminal = await startProjectActionTerminal(cwd, cmd, {
+            owner: created.sessionId
+          });
+          return {
+            id: terminal.id,
+            exitCode: terminal.exitCode ?? null,
+            sessionId: created.sessionId,
+            machine: created.machine ?? targetMachine
+          };
+        },
         stopTerminal: stopProjectActionTerminal,
         isAbortError: isSocketAbort,
         isCancelled: () => this.#disposed
@@ -347,37 +461,81 @@ class ProjectActionsStore {
     }
   }
 
-  async stopExternalProcess(pid: number, expectedCommand?: string): Promise<void> {
+  async stopExternalProcess(
+    pid: number,
+    expectedCommand?: string,
+    machine?: string | null
+  ): Promise<void> {
+    this.error = null;
+    const targetMachine = normalizeProjectActionMachine(machine);
     try {
-      await killListeningProcess(pid, expectedCommand);
-    } catch (err) {
-      if (err instanceof BackendGapError) {
-        this.notice = err.message;
-        return;
+      const outcome = await killListeningProcess(pid, expectedCommand, {
+        machine: targetMachine,
+        session: targetMachine && targetMachine === this.activeMachine ? this.activeSessionId : null
+      });
+      if (this.#disposed) return;
+      this.notice = outcome.message;
+      if (outcome.ok) {
+        await this.refresh();
       }
-      this.error = `Could not stop process ${pid}: ${describeError(err)}`;
+    } catch (err) {
+      if (!this.#disposed && !isSocketAbort(err)) {
+        this.error = `Could not stop process ${pid}: ${describeError(err)}`;
+      }
     }
   }
 
   async openActionSession(ownedId: string): Promise<void> {
     const run = this.runs[ownedId];
     const definition = run ? this.definitions.find((item) => item.id === run.stackId) : null;
-    try {
-      // Standalone rail run-sessions are not wired in .NET yet; check via typed backendGap.
-      await createRunSession({
-        stackId: run?.stackId ?? ownedId,
-        cwd: definition?.cwd ?? '',
-        script: definition?.script ?? '',
-        title: definition?.name ?? 'Run'
+    this.error = null;
+
+    if (run?.sessionId) {
+      workbenchNavigationStore.jumpToSession({
+        id: run.sessionId,
+        machine: run.machine ?? null,
+        title: definition?.name ?? null
       });
-      workbenchNavigationStore.jumpToSession({ id: ownedId, title: definition?.name ?? null });
-    } catch (err) {
-      if (err instanceof BackendGapError) {
-        this.notice =
-          'Standalone run sessions in the session rail are not wired in the .NET backend yet (sessions/createRunSession); live output streams below.';
-        return;
+      return;
+    }
+
+    const cwd = (definition?.cwd ?? this.activeRoot ?? '').trim();
+    if (!cwd) {
+      this.notice = 'Pick a folder for this action before opening it as a session.';
+      return;
+    }
+    const targetMachine = definition ? this.#machineForDefinition(definition) : this.activeMachine;
+    try {
+      const created = await createRunSession({
+        stackId: run?.stackId ?? ownedId,
+        cwd,
+        script: definition ? commandWithEnv(definition.script, definition.env) : '',
+        title: definition?.name ?? 'Run',
+        machine: targetMachine,
+        session: targetMachine && targetMachine === this.activeMachine ? this.activeSessionId : null,
+        projectId: this.#projectIdFor(cwd, targetMachine)
+      });
+      if (this.#disposed) return;
+      if (run) {
+        this.runs = {
+          ...this.runs,
+          [ownedId]: {
+            ...run,
+            sessionId: created.sessionId,
+            machine: created.machine ?? targetMachine
+          }
+        };
+        await this.#persistRuns();
       }
-      this.error = describeError(err);
+      workbenchNavigationStore.jumpToSession({
+        id: created.sessionId,
+        machine: created.machine ?? targetMachine,
+        title: created.title
+      });
+    } catch (err) {
+      if (!this.#disposed && !isSocketAbort(err)) {
+        this.error = describeError(err);
+      }
     }
   }
 
@@ -408,7 +566,7 @@ class ProjectActionsStore {
   }
 
   /**
-   * Cancels in-flight panel read polls when the Run tab is hidden without marking the
+   * Cancels in-flight panel read calls when the Run tab is hidden without marking the
    * shared store disposed, so global saved shortcuts keep working from other tabs.
    */
   deactivate(): void {

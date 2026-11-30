@@ -100,11 +100,11 @@ export function buildSessionRowMenuItems(entry: RailEntry): SessionRowMenuItem[]
     {
       id: 'copy-resume-command',
       label: 'Copy resume command',
-      enabled: Boolean(resumeCommand),
-      disabledReason: resumeCommand ? undefined : 'This session has no resume command',
+      enabled: Boolean(resumeCommand || entry.sessionId),
+      disabledReason: resumeCommand || entry.sessionId ? undefined : 'This session has no resume command',
       hint: resumeCommand
         ? `${resumeCommand}\nDo not keep the session open in the app and the CLI at the same time; both would write to it.`
-        : undefined
+        : 'Copy the provider CLI resume command for this session'
     },
     {
       id: 'copy-worktree-path',

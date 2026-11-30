@@ -113,6 +113,14 @@ pub enum HybridIpcMessage {
         #[serde(default)]
         canvas_color: Option<String>,
     },
+    /// Opens an `http://` or `https://` URL in the user's system browser through GPUI's `OpenInBrowser` handler.
+    OpenExternalUrl { url: String },
+}
+
+/// True only for plain `http://` and `https://` web addresses without control characters or whitespace.
+/// Prevents SvelteKit IPC messages from launching arbitrary OS URL schemes (such as `file:` or `javascript:`).
+pub(crate) fn is_allowed_external_url(url: &str) -> bool {
+    crate::core::intents::open_url::is_web_page(url)
 }
 
 /// Built hybrid surface + shared handles handed back to `SharedWebView`.
@@ -514,77 +522,5 @@ mod macos_hit_test {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{HoleGeometry, HybridIpcMessage, LogicalRect};
-
-    #[test]
-    fn passes_through_only_inside_unoccluded_chat_hole() {
-        let hole = LogicalRect {
-            x: 260.0,
-            y: 52.0,
-            width: 800.0,
-            height: 700.0,
-        };
-        let popup = LogicalRect {
-            x: 300.0,
-            y: 60.0,
-            width: 240.0,
-            height: 220.0,
-        };
-        let geometry = HoleGeometry {
-            hole: Some(hole),
-            occluders: vec![popup],
-            drag_rects: vec![LogicalRect {
-                x: 420.0,
-                y: 0.0,
-                width: 300.0,
-                height: 44.0,
-            }],
-        };
-
-        // Inside left SvelteKit sidebar -> stays in WKWebView.
-        assert!(!geometry.passes_through(100.0, 200.0));
-        // Inside top bar button area (outside drag strip) -> stays in WKWebView.
-        assert!(!geometry.passes_through(120.0, 20.0));
-        // Inside empty top bar drag strip -> passes through to GPUI native window drag.
-        assert!(geometry.passes_through(500.0, 20.0));
-        // Inside unoccluded Chat hole -> passes straight through to GPUI SessionPane!
-        assert!(geometry.passes_through(700.0, 400.0));
-        // Inside SvelteKit dropdown floating OVER Chat -> stays in WKWebView!
-        assert!(!geometry.passes_through(350.0, 120.0));
-
-        // When Editor/Git tab covers Chat (`hole: None`) -> nothing passes through.
-        let editor_mode = HoleGeometry::default();
-        assert!(!editor_mode.passes_through(700.0, 400.0));
-    }
-
-    #[test]
-    fn parses_slot_and_select_session_ipc_messages() {
-        let slot: HybridIpcMessage = serde_json::from_str(
-            r#"{"t":"slot","hole":{"x":240,"y":48,"width":600,"height":500},"occluders":[{"x":300,"y":50,"width":200,"height":150}],"drag_rects":[{"x":420,"y":0,"width":240,"height":44}]}"#,
-        )
-        .unwrap();
-        assert!(
-            matches!(slot, HybridIpcMessage::Slot { hole: Some(_), occluders, drag_rects } if occluders.len() == 1 && drag_rects.len() == 1)
-        );
-
-        let pick: HybridIpcMessage =
-            serde_json::from_str(r#"{"t":"select_session","id":"sess-42"}"#).unwrap();
-        assert_eq!(
-            pick,
-            HybridIpcMessage::SelectSession {
-                id: "sess-42".into(),
-                machine: None
-            }
-        );
-
-        let new_session: HybridIpcMessage = serde_json::from_str(r#"{"t":"new_session"}"#).unwrap();
-        assert_eq!(new_session, HybridIpcMessage::NewSession);
-
-        let ready: HybridIpcMessage = serde_json::from_str(r#"{"t":"ready"}"#).unwrap();
-        assert_eq!(ready, HybridIpcMessage::Ready);
-
-        let focus_web: HybridIpcMessage = serde_json::from_str(r#"{"t":"focus_web"}"#).unwrap();
-        assert_eq!(focus_web, HybridIpcMessage::FocusWeb);
-    }
-}
+#[path = "passthrough_surface_tests.rs"]
+mod tests;

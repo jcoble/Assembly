@@ -6,6 +6,7 @@
   import GitPullRequestDraft from '@lucide/svelte/icons/git-pull-request-draft';
   import Plus from '@lucide/svelte/icons/plus';
   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
+  import { GitHubSignInCard } from '@/features/github-auth';
   import type { PullRequestSummaryDto } from '@/shared/api';
   import { backendClockStore, exactLocalTime, formatAge } from '@/shared/lib';
   import type { WorkbenchTarget } from '@/shared/routing';
@@ -44,6 +45,7 @@
     loading: boolean;
     loaded: boolean;
     error: string | null;
+    needsGitHubSignIn?: boolean;
     searchInput: string;
     stateFilter: PullRequestState;
     scope: PullRequestScope;
@@ -68,6 +70,7 @@
     loading,
     loaded,
     error,
+    needsGitHubSignIn = false,
     searchInput = $bindable(''),
     stateFilter,
     scope,
@@ -155,7 +158,7 @@
       type="search"
       class="search"
       aria-label="Search pull requests"
-      placeholder="Search title, branch, author or #number (press Enter)"
+      placeholder="Search title, branch, author or #number"
       maxlength={150}
       bind:value={searchInput}
       onkeydown={onSearchKey}
@@ -193,7 +196,7 @@
         <span class="truncate">{projectLabel}</span>
       </Select.Trigger>
       <Select.Content>
-        <Select.Item value="*" label="All projects" />
+        <Select.Item value="*" label="All local projects" />
         {#each projectOptions as option (option.id)}
           <Select.Item value={option.id} label={option.title} />
         {/each}
@@ -201,13 +204,15 @@
     </Select.Root>
   </div>
 
-  {#if error}
+  {#if needsGitHubSignIn}
+    <GitHubSignInCard />
+  {:else if error}
     <p class="notice error" role="alert">{error}</p>
   {/if}
   {#if loading && items.length === 0}
     <p class="notice"><WorkingSpinner size={12} /> Loading pull requests…</p>
   {/if}
-  {#if loaded && items.length === 0 && !loading && !error}
+  {#if loaded && items.length === 0 && !loading && !error && !needsGitHubSignIn}
     <p class="notice">No pull requests match these filters.</p>
   {/if}
 

@@ -4,28 +4,33 @@ using Assembly.Application.Common.Machines;
 
 namespace Assembly.Infrastructure.Updates;
 
-/// <summary>Only the owner-selected CLI component check on its exact machine; no coordinator or update actions.</summary>
+/// <summary>Owner-selected CLI component check and verified CLI update on its exact machine.</summary>
 internal sealed class UpdateCalls(IAgentLauncher launcher, string machine, HttpClient http, TimeProvider time,
     CancellationToken hostStop, Func<string, CancellationToken, RemoteCliProfile?> remoteLocator,
     RemoteCliClient remoteClient) : IFeature
 {
-    public void Register(ICallRegistry calls) => calls.Read("updates", "checkCli", UpdatesJson.Default.CliCheckArgs,
-        UpdatesJson.Default.CliCheckResult, CheckAsync);
+    private readonly Lock _updatingGate = new();
+    private readonly HashSet<(string MachineId, string ProviderId)> _updating = [];
+
+    public void Register(ICallRegistry calls)
+    {
+        calls.Read("updates", "checkCli", UpdatesJson.Default.CliCheckArgs, UpdatesJson.Default.CliCheckResult, CheckAsync);
+        calls.Read("updates", "updateCli", UpdatesJson.Default.CliUpdateArgs, UpdatesJson.Default.CliUpdateResult, UpdateCliAsync);
+    }
 
     internal async Task<CliCheckResult> CheckAsync(CliCheckArgs args, CallContext call)
     {
         if (call.Peer is not OwnerPeer) throw Refuse("forbidden");
-        if (string.IsNullOrEmpty(args.MachineId)) throw Refuse("wrong_machine");
-        if (string.IsNullOrEmpty(args.ProviderId) || !AccountContext.IsValid(args.AccountContext) ||
-            args.ConfigurationTargetId is null || args.ConfigurationTargetId.Length != 64 ||
-            args.ConfigurationTargetId.Any(c => c is not (>= '0' and <= '9' or >= 'a' and <= 'f')))
-            throw Refuse("invalid_selection");
+        ValidateSelection(args.MachineId, args.ProviderId, args.AccountContext, args.ConfigurationTargetId, Refuse);
         if (args.MachineId != machine)
         {
             using var remoteStop = CancellationTokenSource.CreateLinkedTokenSource(call.Cancellation, call.Closed, hostStop);
             remoteStop.Token.ThrowIfCancellationRequested();
-            var binding = RemoteBinding(args, remoteStop.Token) ?? throw Refuse("configuration_unavailable");
-            return await remoteClient.CheckAsync(binding, args, () => RemoteBinding(args, remoteStop.Token), remoteStop.Token, hostStop);
+            var binding = RemoteBinding(args.MachineId, args.ProviderId, args.AccountContext, args.ConfigurationTargetId, remoteStop.Token, Refuse)
+                ?? throw Refuse("configuration_unavailable");
+            return await remoteClient.CheckAsync(binding, args,
+                () => RemoteBinding(args.MachineId, args.ProviderId, args.AccountContext, args.ConfigurationTargetId, remoteStop.Token, Refuse),
+                remoteStop.Token, hostStop);
         }
         var captured = ConfigTargetIdentity.Capture(launcher, args.ProviderId, args.ConfigurationTargetId);
         CliCommand.RequireSelectedConfiguration(launcher, captured.Descriptor, captured.Environment);
@@ -64,20 +69,89 @@ internal sealed class UpdateCalls(IAgentLauncher launcher, string machine, HttpC
             installed?.Version, installed?.Manager ?? "unknown", installed?.Source ?? "unknown", candidate, comparison, reason);
     }
 
-    private RemoteCliBinding? RemoteBinding(CliCheckArgs args, CancellationToken cancel)
+    internal async Task<CliUpdateResult> UpdateCliAsync(CliUpdateArgs args, CallContext call)
     {
-        var saved = remoteLocator(args.MachineId, cancel);
-        if (saved is null || saved.Locator.MachineId != args.MachineId) return null;
+        if (call.Peer is not OwnerPeer) throw RefuseUpdate("forbidden");
+        ValidateSelection(args.MachineId, args.ProviderId, args.AccountContext, args.ConfigurationTargetId, RefuseUpdate);
+        var slot = (args.MachineId, args.ProviderId);
+        lock (_updatingGate)
+        {
+            if (!_updating.Add(slot))
+                throw new CallFailed("An update for this provider CLI is already running.", "update_in_progress");
+        }
+        try
+        {
+            if (args.MachineId != machine)
+            {
+                using var remoteStop = CancellationTokenSource.CreateLinkedTokenSource(call.Cancellation, call.Closed, hostStop);
+                remoteStop.Token.ThrowIfCancellationRequested();
+                var binding = RemoteBinding(args.MachineId, args.ProviderId, args.AccountContext, args.ConfigurationTargetId, remoteStop.Token, RefuseUpdate)
+                    ?? throw RefuseUpdate("configuration_unavailable");
+                return await remoteClient.UpdateAsync(binding, args,
+                    () => RemoteBinding(args.MachineId, args.ProviderId, args.AccountContext, args.ConfigurationTargetId, remoteStop.Token, RefuseUpdate),
+                    remoteStop.Token, hostStop);
+            }
+            var captured = ConfigTargetIdentity.Capture(launcher, args.ProviderId, args.ConfigurationTargetId);
+            CliCommand.RequireSelectedConfiguration(launcher, captured.Descriptor, captured.Environment);
+            if (AccountContext.Of(captured.Descriptor, key => captured.Environment.GetValueOrDefault(key)) != args.AccountContext)
+                throw RefuseUpdate("selection_changed");
+            if (!CliCommand.Supports(captured.Descriptor.VendorFamily)) throw RefuseUpdate("unsupported_provider");
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(28), time);
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(call.Cancellation, call.Closed, hostStop, deadline.Token);
+            try
+            {
+                string? targetVersion = null;
+                if (!CliCommand.UpdatesItself(captured.Descriptor.VendorFamily!))
+                {
+                    try { targetVersion = (await new CliReleaseSource(http, time).LatestAsync(captured.Descriptor.VendorFamily!, stop.Token)).Version; }
+                    catch (CallFailed) { throw new CallFailed("Verified release version is unavailable.", "release_unverified"); }
+                }
+                CliCommand.RequireSelectedConfiguration(launcher, captured.Descriptor, captured.Environment);
+                if (AccountContext.Of(captured.Descriptor, key => captured.Environment.GetValueOrDefault(key)) != args.AccountContext)
+                    throw RefuseUpdate("selection_changed");
+                var outcome = await new CliCommand(time).UpdateAsync(launcher, captured.Descriptor, captured.Environment, targetVersion, stop.Token);
+                stop.Token.ThrowIfCancellationRequested();
+                return new(args.MachineId, args.ProviderId, args.AccountContext, args.ConfigurationTargetId,
+                    outcome.PreviousVersion, outcome.InstalledVersion, outcome.Updated, outcome.Message);
+            }
+            catch (OperationCanceledException)
+            {
+                call.Cancellation.ThrowIfCancellationRequested(); call.Closed.ThrowIfCancellationRequested(); hostStop.ThrowIfCancellationRequested();
+                throw new CallFailed("CLI update timed out.", "timeout");
+            }
+        }
+        finally
+        {
+            lock (_updatingGate) _updating.Remove(slot);
+        }
+    }
+
+    private static void ValidateSelection(string? machineId, string? providerId, string? accountContext,
+        string? configurationTargetId, Func<string, CallFailed> refuse)
+    {
+        if (string.IsNullOrEmpty(machineId)) throw refuse("wrong_machine");
+        if (string.IsNullOrEmpty(providerId) || !AccountContext.IsValid(accountContext) ||
+            configurationTargetId is null || configurationTargetId.Length != 64 ||
+            configurationTargetId.Any(c => c is not (>= '0' and <= '9' or >= 'a' and <= 'f')))
+            throw refuse("invalid_selection");
+    }
+
+    private RemoteCliBinding? RemoteBinding(string machineId, string providerId, string accountContext,
+        string configurationTargetId, CancellationToken cancel, Func<string, CallFailed> refuse)
+    {
+        var saved = remoteLocator(machineId, cancel);
+        if (saved is null || saved.Locator.MachineId != machineId) return null;
         var locator = saved.Locator;
         locator.Validate();
-        var target = locator.Targets.SingleOrDefault(target => target.ProviderId == args.ProviderId &&
-            target.AccountContext == args.AccountContext && target.ConfigurationTargetId == args.ConfigurationTargetId);
+        var target = locator.Targets.SingleOrDefault(target => target.ProviderId == providerId &&
+            target.AccountContext == accountContext && target.ConfigurationTargetId == configurationTargetId);
         if (target is null) return null;
-        if (!CliCommand.Supports(target.VendorFamily)) throw Refuse("unsupported_provider");
+        if (!CliCommand.Supports(target.VendorFamily)) throw refuse("unsupported_provider");
         return new(saved.Profile.Profile, locator.MachineId, locator.InstallationId, locator.CaptureFile,
             new(locator.HelperExecutable, locator.HelperArguments.ToArray(), locator.HelperWorkingDirectory),
             target.VendorFamily, target.ProviderId, target.AccountContext, target.ConfigurationTargetId, saved.Profile.Generation);
     }
 
     private static CallFailed Refuse(string reason) => new("CLI check unavailable.", reason);
+    private static CallFailed RefuseUpdate(string reason) => new("CLI update unavailable.", reason);
 }

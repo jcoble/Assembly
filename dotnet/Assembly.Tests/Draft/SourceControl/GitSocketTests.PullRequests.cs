@@ -1,6 +1,7 @@
 using System.Net.WebSockets;
 using System.Text.Json;
 using Assembly.Application.Common.GitHub;
+
 namespace Assembly.Tests.Draft.SourceControl;
 
 public sealed partial class GitSocketTests
@@ -22,8 +23,17 @@ public sealed partial class GitSocketTests
         Assert.Equal(7, detail.RootElement.GetProperty("result").GetProperty("number").GetInt32());
         Assert.Equal("owner/repo", detail.RootElement.GetProperty("result").GetProperty("repository").GetString());
     }
-    private sealed class SocketGh : IGh
+
+    private sealed class SocketGitHub : IGitHubApi
     {
-        public Task<GhRun> RunAsync(string folder, IReadOnlyList<string> args, string? input, TimeSpan limit, CancellationToken ct) => Task.FromResult(new GhRun(0, args[0] == "pr" ? """{"number":7,"title":"PR","headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","baseRefOid":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","state":"OPEN"}""" : "[]", ""));
+        public void RequireSignedIn() { }
+        public Task<JsonElement> PostGraphQlAsync(JsonElement body, CancellationToken ct) =>
+            Parse("""{"data":{"repository":{"pullRequest":{"number":7,"title":"PR","headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","baseRefOid":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","state":"OPEN"}}}}""");
+        public Task<JsonElement> GetJsonAsync(string path, CancellationToken ct) => Parse("[]");
+        public Task<ReadOnlyMemory<byte>> ReadRawAsync(string path, CancellationToken ct) =>
+            Task.FromResult<ReadOnlyMemory<byte>>(Array.Empty<byte>());
+        public Task<JsonElement> SendWriteAsync(HttpMethod method, string path, JsonElement body, CancellationToken ct) =>
+            throw new NotSupportedException();
+        private static Task<JsonElement> Parse(string json) { using var doc = JsonDocument.Parse(json); return Task.FromResult(doc.RootElement.Clone()); }
     }
 }

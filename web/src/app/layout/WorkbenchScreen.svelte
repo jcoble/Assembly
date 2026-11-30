@@ -1,15 +1,26 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { onDestroy, tick, untrack } from 'svelte';
+  import { sessionInspectedTargetStore, sessionSelectionStore } from '@/entities/session';
   import { workflowRunStore } from '@/entities/workflow-run';
-  import { ProviderUpdateControl } from '@/features/provider-updates';
+  import { createSessionOverrideInvalidator } from '@/features/other-project-picker';
+  import { ProviderCliUpdateControl, ProviderUpdateControl } from '@/features/provider-updates';
   import { RemoteConnections } from '@/features/remote-connections';
   import { SessionRail } from '@/features/session-rail';
+  import { CodeEditorPage } from '@/pages/code-editor';
+  import { AgentMailPage } from '@/pages/agent-mail';
+  import { BuildBoardPage } from '@/pages/build-board';
   import { GitChangesPage } from '@/pages/git-changes';
   import { GitHistoryPage } from '@/pages/git-history';
+  import { ProblemsPage } from '@/pages/problems';
   import { ProjectsPage } from '@/pages/projects';
   import { PullRequestsPage } from '@/pages/pull-requests';
+  import { ResourceManagerPage, type ResourceManagerTab } from '@/pages/resource-manager';
   import { SettingsPage } from '@/pages/settings';
+  import { UsagePage } from '@/pages/usage';
+  import { WebBrowserPage } from '@/pages/web-browser';
+  import { WorkflowsPage } from '@/pages/workflows';
   import { engineStreamStore, socketConnectionStore } from '@/shared/api';
+  import { appSettingsStore } from '@/shared/config';
   import { getNativeChatSlotBridge } from '@/shared/native-host';
   import { workbenchNavigationStore } from '@/shared/routing';
   import { SplitSash } from '@/shared/ui/split-sash';
@@ -21,14 +32,125 @@
   const nativeBridge = getNativeChatSlotBridge();
   let chatSlotEl = $state<HTMLDivElement | null>(null);
   let centerAreaEl = $state<HTMLElement | null>(null);
+  let resourceOverlayTab = $state<ResourceManagerTab | null>(null);
+  let usageOverlayOpen = $state(false);
 
   let dragStartRailWidth = 0;
   let dragStartRightWidth = 0;
   let dragStartChatRatio = 0.46;
+  let problemsDockHeight = $state(220);
+  let dockDragPreviewHeight = $state(220);
+  let dockDragging = $state(false);
+  let dockSashEl = $state<HTMLDivElement | null>(null);
+  let dockDragStartY = 0;
+  let dockDragStartHeight = 220;
+  let dockDragPointerId: number | null = null;
+  let syncedInitialProblemsDock = false;
 
   const chatVisible = $derived(
     workbenchNavigationStore.fullFrameScreen === null && !workbenchNavigationStore.secondaryExpanded
   );
+
+  const showProblemsDock = $derived(
+    workbenchNavigationStore.fullFrameScreen === null &&
+      workbenchNavigationStore.bottomDock === 'problems'
+  );
+
+  const sessionOverrideInvalidator = createSessionOverrideInvalidator(
+    untrack(() => sessionSelectionStore.selectedId),
+    () => sessionInspectedTargetStore.clearFolderOverride()
+  );
+
+  $effect(() => {
+    const currentSessionId = sessionSelectionStore.selectedId;
+    untrack(() => {
+      sessionOverrideInvalidator.sync(currentSessionId);
+    });
+  });
+
+  $effect(() => {
+    if (!appSettingsStore.hydrated || syncedInitialProblemsDock) return;
+    syncedInitialProblemsDock = true;
+    untrack(() => {
+      if (appSettingsStore.settings.panels.problemsLocation === 'bottom') {
+        workbenchNavigationStore.bottomDock = 'problems';
+      }
+    });
+  });
+
+  function startDockDrag(event: PointerEvent): void {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    dockDragStartY = event.clientY;
+    dockDragStartHeight = problemsDockHeight;
+    dockDragPreviewHeight = problemsDockHeight;
+    dockDragPointerId = event.pointerId;
+    dockDragging = true;
+    // setDragShield(true) emits the full-window occluder synchronously in one IPC frame.
+    nativeBridge?.setDragShield(true);
+    try {
+      (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+    } catch {
+      // Window and shield pointer listeners still drive and terminate the drag cleanly.
+    }
+  }
+
+  function moveDockDrag(event: PointerEvent): void {
+    if (!dockDragging) return;
+    if (event.buttons === 0) {
+      endDockDrag(event);
+      return;
+    }
+    const deltaY = dockDragStartY - event.clientY;
+    dockDragPreviewHeight = Math.max(120, Math.min(520, dockDragStartHeight + deltaY));
+  }
+
+  async function releaseDragShieldAfterLayout(): Promise<void> {
+    await tick();
+    if (!dockDragging) nativeBridge?.setDragShield(false);
+  }
+
+  function endDockDrag(event: PointerEvent | MouseEvent | undefined = undefined): void {
+    if (!dockDragging) return;
+    const pointerId =
+      event && 'pointerId' in event ? event.pointerId : dockDragPointerId;
+    dockDragging = false;
+    dockDragPointerId = null;
+    problemsDockHeight = dockDragPreviewHeight;
+    if (pointerId !== null && dockSashEl) {
+      try {
+        if (dockSashEl.hasPointerCapture(pointerId)) {
+          dockSashEl.releasePointerCapture(pointerId);
+        }
+      } catch {
+        // Ignore release failures when pointer capture was already lost.
+      }
+    }
+    void releaseDragShieldAfterLayout();
+  }
+
+  $effect(() => {
+    if (!showProblemsDock && dockDragging) {
+      untrack(() => endDockDrag());
+    }
+  });
+
+  onDestroy(() => {
+    if (dockDragging) {
+      dockDragging = false;
+      dockDragPointerId = null;
+      nativeBridge?.setDragShield(false);
+    }
+  });
+
+  function handleWindowKeyDown(event: KeyboardEvent): void {
+    if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === 'm') {
+      event.preventDefault();
+      workbenchNavigationStore.toggleBottomDock('problems');
+      appSettingsStore.settings.panels.problemsLocation =
+        workbenchNavigationStore.bottomDock === 'problems' ? 'bottom' : 'hidden';
+    }
+  }
 
   $effect(() => {
     const machine = socketConnectionStore.localEngineMachine;
@@ -52,6 +174,15 @@
   });
 </script>
 
+<svelte:window
+  onkeydown={handleWindowKeyDown}
+  onpointermove={moveDockDrag}
+  onpointerup={endDockDrag}
+  onmouseup={endDockDrag}
+  onpointercancel={endDockDrag}
+  onblur={() => endDockDrag()}
+/>
+
 <div class="workbench">
   <WorkbenchTopBar />
 
@@ -68,16 +199,34 @@
       />
     {/if}
 
-    <main class="center-area" bind:this={centerAreaEl}>
+    <div class="center-column">
+      <main class="center-area" bind:this={centerAreaEl}>
       {#if workbenchNavigationStore.fullFrameScreen === 'projects'}
         <section class="full-frame-card">
           <ProjectsPage />
+        </section>
+      {:else if workbenchNavigationStore.fullFrameScreen === 'workflows'}
+        <section class="full-frame-card">
+          <WorkflowsPage
+            root={sessionSelectionStore.selected?.checkoutRoot ?? sessionSelectionStore.selected?.root ?? ''}
+            machine={sessionSelectionStore.selected?.machine ?? null}
+            onBack={() => workbenchNavigationStore.openFullFrame(null)}
+          />
+        </section>
+      {:else if workbenchNavigationStore.fullFrameScreen === 'build-board'}
+        <section class="full-frame-card">
+          <BuildBoardPage onBack={() => workbenchNavigationStore.openFullFrame(null)} />
+        </section>
+      {:else if workbenchNavigationStore.fullFrameScreen === 'agent-mail'}
+        <section class="full-frame-card">
+          <AgentMailPage onBack={() => workbenchNavigationStore.openFullFrame(null)} />
         </section>
       {:else if workbenchNavigationStore.fullFrameScreen === 'settings'}
         {#snippet remoteConnections()}
           <RemoteConnections>
             {#snippet remoteProviders(machineName)}
               <ProviderUpdateControl profileId={machineName} {machineName} />
+              <ProviderCliUpdateControl profileId={machineName} {machineName} />
             {/snippet}
           </RemoteConnections>
         {/snippet}
@@ -127,7 +276,14 @@
         {#if workbenchNavigationStore.hasSecondaryPane && workbenchNavigationStore.activeSecondaryTab}
           {@const secondary = workbenchNavigationStore.activeSecondaryTab}
           <section class="secondary-card">
-            {#if secondary.kind === 'git-changes'}
+            {#if secondary.kind === 'code-editor'}
+              <CodeEditorPage
+                target={secondary.payload?.target ?? null}
+                path={secondary.payload?.path ?? null}
+                line={secondary.payload?.line ?? null}
+                tabId={secondary.id}
+              />
+            {:else if secondary.kind === 'git-changes'}
               <GitChangesPage
                 target={secondary.payload?.target ?? null}
                 focusPath={secondary.payload?.path ?? ''}
@@ -142,6 +298,8 @@
                 target={secondary.payload?.target ?? null}
                 prNumber={secondary.payload?.number ?? null}
               />
+            {:else if secondary.kind === 'web-browser'}
+              <WebBrowserPage initialUrl={secondary.payload?.url ?? ''} />
             {:else}
               <div class="secondary-placeholder">
                 <h3>{secondary.title}</h3>
@@ -163,7 +321,44 @@
           </section>
         {/if}
       {/if}
-    </main>
+      </main>
+
+      {#if showProblemsDock}
+        <div
+          class="dock-sash"
+          class:dragging={dockDragging}
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label="Resize problems panel"
+          bind:this={dockSashEl}
+          onpointerdown={startDockDrag}
+          onpointermove={moveDockDrag}
+          onpointerup={endDockDrag}
+          onpointercancel={endDockDrag}
+          onlostpointercapture={endDockDrag}
+        >
+          <div class="dock-sash-line"></div>
+        </div>
+        {#if dockDragging}
+          <div
+            class="dock-drag-guide"
+            style:bottom={`${dockDragPreviewHeight + 3}px`}
+            aria-hidden="true"
+          ></div>
+          <div
+            class="dock-resize-shield"
+            aria-hidden="true"
+            onpointermove={moveDockDrag}
+            onpointerup={endDockDrag}
+            onmouseup={endDockDrag}
+            onpointercancel={endDockDrag}
+          ></div>
+        {/if}
+        <section class="bottom-dock-card" style:height={`${problemsDockHeight}px`}>
+          <ProblemsPage onReset={() => (problemsDockHeight = 220)} />
+        </section>
+      {/if}
+    </div>
 
     {#if workbenchNavigationStore.rightPanelOpen}
       <SplitSash
@@ -178,14 +373,41 @@
     {/if}
   </div>
 
-  <WorkbenchStatusStrip />
+  <WorkbenchStatusStrip
+    onOpenResourceWorkspace={(tab) => {
+      usageOverlayOpen = false;
+      resourceOverlayTab = tab;
+    }}
+    onOpenUsageWorkspace={() => {
+      resourceOverlayTab = null;
+      usageOverlayOpen = true;
+    }}
+  />
+
+  {#if resourceOverlayTab !== null}
+    <ResourceManagerPage
+      initialTab={resourceOverlayTab}
+      onClose={() => (resourceOverlayTab = null)}
+    />
+  {/if}
+
+  {#if usageOverlayOpen}
+    <UsagePage onClose={() => (usageOverlayOpen = false)} />
+  {/if}
 </div>
 
 <style>
   .workbench { display: flex; flex-direction: column; width: 100%; height: 100%; background: transparent; overflow: hidden; }
   .body-row { display: flex; flex: 1; min-height: 0; padding: 0 6px; background: transparent; }
   .rail-card { display: flex; flex-direction: column; background: var(--color-rail); border-radius: var(--radius-md); overflow: hidden; flex-shrink: 0; min-height: 0; }
+  .center-column { position: relative; display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; background: transparent; }
   .center-area { display: flex; flex: 1; min-width: 0; min-height: 0; background: transparent; }
+  .bottom-dock-card { flex-shrink: 0; min-height: 120px; background: var(--color-surface-solid); border-radius: var(--radius-md); overflow: hidden; display: flex; flex-direction: column; }
+  .dock-sash { position: relative; height: 8px; flex: 0 0 8px; cursor: row-resize; display: flex; align-items: center; justify-content: stretch; user-select: none; touch-action: none; z-index: 20; }
+  .dock-sash-line { height: 2px; width: 100%; margin: 0 4px; border-radius: 999px; background: transparent; transition: background 80ms ease, height 80ms ease; }
+  .dock-sash:hover .dock-sash-line, .dock-sash.dragging .dock-sash-line { height: 3px; background: var(--color-accent); }
+  .dock-drag-guide { position: absolute; left: 4px; right: 4px; height: 3px; border-radius: 999px; background: var(--color-accent); box-shadow: 0 0 8px rgba(30, 215, 96, 0.45); pointer-events: none; z-index: 1001; }
+  .dock-resize-shield { position: fixed; inset: 0; z-index: 1000; cursor: row-resize; background: transparent; }
   .native-chat-slot { min-width: 280px; min-height: 0; background: transparent; border-radius: var(--radius-md); pointer-events: none; }
   .full-frame-card { flex: 1; min-width: 0; min-height: 0; position: relative; display: flex; flex-direction: column; border-radius: var(--radius-md); overflow: hidden; background: var(--color-bg); }
   .secondary-card { flex: 1; min-width: 0; min-height: 0; background: var(--color-surface-solid); border-radius: var(--radius-md); overflow: hidden; display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; }

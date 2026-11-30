@@ -17,7 +17,7 @@ use crate::core::intents::open_file::{OpenFile, OpenFileDiff};
 use crate::core::intents::open_url::{OpenInBrowser, OpenUrl, is_mail_link, is_web_page};
 use crate::core::intents::session_open::SessionOpenResult;
 use crate::core::native_views::native_view_id::NativeViewId;
-use crate::core::native_views::passthrough_surface::HybridIpcMessage;
+use crate::core::native_views::passthrough_surface::{HybridIpcMessage, is_allowed_external_url};
 use crate::core::native_views::shared_webview::SharedWebView;
 use crate::core::native_views::views::NativeViews;
 use crate::core::navigation::deep_links::handle_address;
@@ -167,6 +167,9 @@ impl HybridFrame {
                             cx,
                         );
                         cx.notify();
+                    }
+                    HybridIpcMessage::OpenExternalUrl { url } => {
+                        dispatch_open_external_url(url, window, cx);
                     }
                 });
                 if updated.is_err() {
@@ -405,6 +408,16 @@ fn push_open_url(address: &str, cx: &mut App) {
     }
 }
 
+/// Dispatches an `OpenInBrowser` action for validated `http://`/`https://` URLs received over hybrid IPC (such as
+/// GitHub/Notion OAuth sign-in pages), so they always open in the OS browser instead of the in-app browser tab.
+/// Uses `window.dispatch_action` rather than `cx.dispatch_action`: inside `this.update_in`, GPUI temporarily
+/// removes the active window from `cx`, so `cx.dispatch_action` would fail to re-borrow it and silently drop it.
+fn dispatch_open_external_url(url: String, window: &mut Window, cx: &mut App) {
+    if is_allowed_external_url(&url) {
+        window.dispatch_action(Box::new(OpenInBrowser { url }), cx);
+    }
+}
+
 impl Render for HybridFrame {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = Look::of(cx);
@@ -412,21 +425,10 @@ impl Render for HybridFrame {
             .size_full()
             .relative()
             // Intercept Chat link actions ahead of legacy dock handlers so hybrid tabs open Editor, Diff, Tasks, PRs, and Browser.
+            // `OpenInBrowser` intentionally falls through to `open_url_handler` so OS-browser flows (OAuth) stay external.
             .on_action(|intent: &OpenFile, _, cx| push_open_file(intent, cx))
             .on_action(|intent: &OpenFileDiff, _, cx| push_open_diff(intent, cx))
             .on_action(|intent: &OpenUrl, _, cx| push_open_url(&intent.url, cx))
-            .on_action(|intent: &OpenInBrowser, _, cx| {
-                if is_web_page(&intent.url) {
-                    SharedWebView::push_hybrid_event(
-                        &serde_json::json!({
-                            "type": "openBrowser",
-                            "url": intent.url,
-                        }),
-                        cx,
-                    );
-                    SharedWebView::focus_webview(cx);
-                }
-            })
             // Match SvelteKit's active outer canvas (`--color-canvas`) so panel gutters and rounded Chat corners blend seamlessly.
             .bg(self.canvas_bg.unwrap_or_else(|| rgb(0x000000).into()))
             // Record full-window bounds for the transparent WKWebView BEFORE painting Chat so nothing sits above
@@ -458,3 +460,7 @@ impl Render for HybridFrame {
             })
     }
 }
+
+#[cfg(test)]
+#[path = "hybrid_frame_tests.rs"]
+mod tests;
