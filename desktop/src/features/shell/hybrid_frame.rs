@@ -23,6 +23,7 @@ use crate::core::native_views::views::NativeViews;
 use crate::core::state::selected_session::SelectedSession;
 use crate::core::theme::look::Look;
 use crate::features::files::hybrid::{FilesTarget, HybridFilesPane};
+use crate::features::projects::projects::Projects;
 use crate::features::session::client::socket_session_client::SocketSessionClient;
 use crate::features::session::view::session_pane::SessionPane;
 use crate::features::sessions::new_session_form::{Created, DraftEvent, NewSessionForm};
@@ -66,6 +67,8 @@ pub struct HybridFrame {
     browser: Entity<BrowserHost>,
     /// Active new-session draft shown inside `chat` when triggered by SvelteKit's `+` button.
     creating: Option<(Entity<NewSessionForm>, [Subscription; 2])>,
+    /// In-flight lookup when Projects ▶ opens a draft before the project cache has loaded that ID.
+    _pending_project: Option<Task<()>>,
     /// The single full-window transparent WebView registered with `NativeViews`.
     webview_id: Option<NativeViewId>,
     /// Current `#native-chat-slot` bounds reported by SvelteKit's `ResizeObserver`.
@@ -153,6 +156,7 @@ impl HybridFrame {
                         }
                     }
                     HybridIpcMessage::SelectSession { id, machine } => {
+                        frame._pending_project = None;
                         frame.creating = None;
                         frame.chat.update(cx, |pane, cx| {
                             pane.open_for_hybrid(id, machine, window, cx);
@@ -198,8 +202,8 @@ impl HybridFrame {
                             pane.handle_command(action, path, destination, window, cx);
                         });
                     }
-                    HybridIpcMessage::NewSession => {
-                        frame.show_new_session(window, cx);
+                    HybridIpcMessage::NewSession { project_id } => {
+                        frame.show_new_session(project_id, window, cx);
                     }
                     HybridIpcMessage::Ready => {
                         SharedWebView::push_backend(cx);
@@ -250,6 +254,7 @@ impl HybridFrame {
             files,
             browser,
             creating: None,
+            _pending_project: None,
             webview_id,
             chat_rect: None,
             files_rect: None,
@@ -262,13 +267,21 @@ impl HybridFrame {
         }
     }
 
-    /// Shows the native GPUIKit `NewSessionForm` inside the Chat slot (reusing an open draft if one exists).
-    fn show_new_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Shows the native GPUIKit `NewSessionForm` inside the Chat slot (reusing an open draft if one exists),
+    /// optionally pre-selecting a registered project by ID.
+    fn show_new_session(
+        &mut self,
+        project_id: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self._pending_project = None;
         let form = match &self.creating {
             Some((form, _)) => form.clone(),
             None => {
                 let form = cx.new(|cx| NewSessionForm::in_center(window, cx));
                 let made = cx.subscribe(&form, |frame, form, Created, cx| {
+                    frame._pending_project = None;
                     frame.chat.update(cx, |pane, cx| {
                         pane.clear_draft(form.entity_id(), cx);
                     });
@@ -280,6 +293,7 @@ impl HybridFrame {
                     window,
                     |frame, form, event: &DraftEvent, window, cx| match event {
                         DraftEvent::Discard => {
+                            frame._pending_project = None;
                             frame.chat.update(cx, |pane, cx| {
                                 pane.clear_draft(form.entity_id(), cx);
                             });
@@ -303,6 +317,35 @@ impl HybridFrame {
         self.chat.update(cx, |pane, cx| {
             pane.set_draft(form.clone().into(), cx);
         });
+        if let Some(project_id) = project_id.filter(|id| !id.is_empty())
+            && let Some(projects) = Projects::get(cx)
+        {
+            if let Some(project) = projects.read(cx).by_id(&project_id) {
+                form.update(cx, |form, cx| form.fill_project(project, window, cx));
+            } else {
+                let lookup =
+                    projects.update(cx, |projects, cx| projects.fetch_by_id(project_id, cx));
+                let target_form = form.downgrade();
+                self._pending_project = Some(cx.spawn_in(window, async move |frame, cx| {
+                    let Some(project) = lookup.await else {
+                        return;
+                    };
+                    let _ = frame.update_in(cx, |frame, window, cx| {
+                        frame._pending_project = None;
+                        let Some(form) = target_form.upgrade() else {
+                            return;
+                        };
+                        if frame
+                            .creating
+                            .as_ref()
+                            .is_some_and(|(active, _)| active.entity_id() == form.entity_id())
+                        {
+                            form.update(cx, |form, cx| form.fill_project(project, window, cx));
+                        }
+                    });
+                }));
+            }
+        }
         form.update(cx, |form, cx| form.focus_start(window, cx));
         cx.notify();
     }

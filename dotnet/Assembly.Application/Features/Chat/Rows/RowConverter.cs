@@ -182,6 +182,9 @@ public sealed class RowConverter
 
     private void StartTurn(RowBatch batch, TurnStarted started)
     {
+        // Drop finished-this-turn tool records on a new turn; keep _endedTools so late
+        // updates for tools closed at an earlier turn's end still route to their original run.
+        _finishedTools.Clear();
         _turn = new OpenTurn(started.RunId, started.At, _sessionCost);
         var paths = PromptPaths.Of(started.Text);
         Add(batch, null, RowKind.User, new UserPayload(started.Text, started.FromSessionId, started.ClientId, SenderLabel: started.SenderLabel,
@@ -314,6 +317,11 @@ public sealed class RowConverter
                 batch.Rows.Add(new NewRow(item.Run, item.Item, RowKind.Thinking,
                     JsonSerializer.SerializeToElement(new ThinkingPayload(text, Done: true), RowJsonContext.Rows.ThinkingPayload), at));
         }
+        // Completed turns are persisted in SQLite; release turn-scoped replacement buffers immediately.
+        _replacedText.Clear();
+        _replacedThought.Clear();
+        _messageItems.Clear();
+        _thoughtItems.Clear();
 
         if (error is not null)
             Add(batch, null, RowKind.Error, error, RowJsonContext.Rows.ErrorPayload, at);

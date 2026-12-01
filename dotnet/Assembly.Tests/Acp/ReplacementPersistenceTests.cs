@@ -66,4 +66,18 @@ public sealed class ReplacementPersistenceTests
         if (thinking) Assert.True(updated.Payload.GetProperty("done").GetBoolean());
         Assert.Contains(rows, row => row.ItemId == (tool ? "tool" : thinking ? "other" : "other:thinking"));
     }
+
+    [Fact]
+    public void Starting_a_new_turn_releases_completed_tools_from_earlier_turns()
+    {
+        var converter = new RowConverter();
+        converter.Apply(new TurnStarted(0, "r1", "first"));
+        converter.Apply(new ToolCallChanged(1, "t1", true, new ToolCallFields(Name: "Read", Status: "completed")));
+        Assert.True(converter.KnowsTool("t1"));
+        converter.Apply(new TurnEnded(2, "end_turn", null));
+        Assert.True(converter.KnowsTool("t1"));
+
+        converter.Apply(new TurnStarted(3, "r2", "second"));
+        Assert.False(converter.KnowsTool("t1"));
+    }
 }
