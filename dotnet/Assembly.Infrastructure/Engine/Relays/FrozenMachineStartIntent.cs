@@ -42,8 +42,7 @@ internal sealed class FrozenMachineStartIntent
         Command = request with { Command = prepared.Command };
         Ack = new(request.CommandId, request.FromMachine, request.EntityId, request.ExpectedVersion, request.Epoch, MachineStartCanonical.FromPrepared(prepared));
         _facts = StartTitlePayload.Facts((StartSession)prepared.Command); _title = prepared.TitleUtf8!;
-        TitleRequest = new(1, binding.Machine, Ack, new(_facts.LongLength, RelayHash.Sha(_facts)), new(_title.LongLength, RelayHash.Sha(_title)),
-            request.ParentVendorFamily, request.ParentModel);
+        TitleRequest = new(1, binding.Machine, Ack, new(_facts.LongLength, RelayHash.Sha(_facts)), new(_title.LongLength, RelayHash.Sha(_title)));
     }
     internal static FrozenMachineStartIntent Create(RemoteMachine owner, RemoteMachine.OwnerConnectionBinding binding,
         MachineCommand command, EngineMirror.LiveMirrorBinding? live = null)

@@ -5,10 +5,10 @@ using Assembly.Domain.Sessions;
 
 namespace Assembly.Tests.Infrastructure.Remote;
 
-internal sealed class RelayTestLauncher(IReadOnlyList<AgentDescriptor>? agents = null) : IAgentLauncher
+internal sealed class RelayTestLauncher : IAgentLauncher
 {
     internal int ProviderCalls;
-    public IReadOnlyList<AgentDescriptor> Agents { get; } = agents ?? [new("codex", "Codex", "unused", [], null)];
+    public IReadOnlyList<AgentDescriptor> Agents => [new("codex", "Codex", "unused", [], null)];
     public void ValidateFolder(string folder)
     {
         if (!Path.IsPathFullyQualified(folder) || !Directory.Exists(folder)) throw new CallFailed("Invalid folder");

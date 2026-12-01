@@ -56,9 +56,8 @@ internal sealed partial class MachineStarts
         if (context.Machine != _runtime.Machine || context.CommandId == Guid.Empty || !Guid.TryParse(context.EntityId, out _) ||
             context.ExpectedVersion != 0 || context.Epoch != 0 || targetMachine == _runtime.Machine || string.IsNullOrWhiteSpace(targetMachine))
             throw Refused("bad_args");
-        var parentVendorFamily = _resolveVendorFamily?.Invoke(source.Parent.Provider);
         if (!AccountContext.AllowsSubAgent(command.Provider, _resolveVendorFamily?.Invoke(command.Provider), command.Model,
-            source.Parent.Provider, parentVendorFamily, source.Parent.Model))
+            source.Parent.Provider, _resolveVendorFamily?.Invoke(source.Parent.Provider), source.Parent.Model))
             throw new McpRefused(new("bad_args", new Dictionary<string, string> { ["field"] = "provider", ["problem"] = "Antigravity sub-agents can only be started by Gemini models running Gemini models (TOS restriction until Dec 2)" }));
         if (command.RunId is not null || (caller is null ? context.Actor != new EngineActor(ActorKind.Window, "owner") :
                 context.Actor != new EngineActor(ActorKind.Session, caller.SessionId)) || command.ParentId != source.Parent.Id)
@@ -78,8 +77,7 @@ internal sealed partial class MachineStarts
                 }
                 : command with { RepoUrl = null, ManagedCheckout = false };
             var intent = FrozenMachineStartIntent.Create(target.Remote, target.Live.OwnerBinding,
-                new(context.CommandId, _runtime.Machine, context.EntityId, context.ExpectedVersion, context.Epoch, prepared,
-                    parentVendorFamily, source.Parent.Model), target.Live);
+                new(context.CommandId, _runtime.Machine, context.EntityId, context.ExpectedVersion, context.Epoch, prepared), target.Live);
             while (true)
             {
                 titles ??= await StartTitleSources.CaptureAsync(this, source, targetMachine, caller, ct);
