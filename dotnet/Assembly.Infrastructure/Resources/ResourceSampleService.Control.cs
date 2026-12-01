@@ -241,7 +241,7 @@ internal sealed partial class ResourceSampleService
             if (!byPid.TryGetValue(pid, out var raw)) continue;
             var p = MeasureFootprint(raw);
             var ports = listeningPorts.TryGetValue(pid, out var found) ? found : [];
-            var rssOrFootprint = OperatingSystem.IsMacOS() ? p.PhysicalFootprintBytes : p.RssBytes;
+            var rssOrFootprint = p.PhysicalFootprintBytes;
             totalCpu += p.CpuPercent;
             totalRss += rssOrFootprint;
             rows.Add(new ResourceProcessDto(

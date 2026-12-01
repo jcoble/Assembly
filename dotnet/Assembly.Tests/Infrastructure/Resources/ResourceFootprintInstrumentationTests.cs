@@ -85,6 +85,7 @@ public sealed class ResourceFootprintInstrumentationTests
             {
                 new(400, 1, 400, 1.0, RssBytes: 40_000, PhysicalFootprintBytes: 40_000, 50, "00:50", "dev", "assembly-desktop", "/app/assembly-desktop"),
                 new(500, 400, 500, 2.0, RssBytes: 30_000, PhysicalFootprintBytes: 30_000, 45, "00:45", "dev", "Assembly.Desktop", "/app/Assembly.Desktop"),
+                new(550, 500, 550, 1.5, RssBytes: 35_000, PhysicalFootprintBytes: 35_000, 42, "00:42", "dev", "node", "node acp-adapter.js"),
                 new(900, 1, 900, 0.5, RssBytes: 20_000, PhysicalFootprintBytes: 20_000, 40, "00:40", "dev", "Xvfb", "Xvfb -displayfd 3 -screen 0 1710x990x24"),
                 new(999, 1, 999, 9.0, RssBytes: 99_000, PhysicalFootprintBytes: 99_000, 99, "01:39", "dev", "unrelated", "/usr/bin/unrelated")
             };
@@ -92,6 +93,7 @@ public sealed class ResourceFootprintInstrumentationTests
             {
                 [400] = 22_000,
                 [500] = 18_000,
+                [550] = 15_000,
                 [900] = 11_000,
                 [999] = 99_000
             };
@@ -101,18 +103,24 @@ public sealed class ResourceFootprintInstrumentationTests
 
             var sample = await feature.ReadSampleAsync(new(), owner);
             var totals = await feature.ReadTotalsAsync(new(), owner);
+            var snapshot = await feature.ReadSnapshotAsync(new(), owner);
 
-            // Only attributed PIDs (400, 500, 900) are measured — never unrelated PID 999.
+            // Only attributed PIDs (400, 500, 550, 900) are measured — never unrelated PID 999.
             Assert.Contains(400, system.MeasuredPids);
             Assert.Contains(500, system.MeasuredPids);
+            Assert.Contains(550, system.MeasuredPids);
             Assert.Contains(900, system.MeasuredPids);
             Assert.DoesNotContain(999, system.MeasuredPids);
 
-            Assert.Equal(3, sample.Totals.ProcessCount);
-            Assert.Equal(22_000 + 18_000 + 11_000, sample.Totals.PhysicalFootprintBytes);
-            Assert.Equal(40_000 + 30_000 + 20_000, sample.Totals.RssBytes);
+            Assert.Equal(4, sample.Totals.ProcessCount);
+            Assert.Equal(22_000 + 18_000 + 15_000 + 11_000, sample.Totals.PhysicalFootprintBytes);
+            Assert.Equal(40_000 + 30_000 + 35_000 + 20_000, sample.Totals.RssBytes);
             Assert.Equal(sample.Totals.PhysicalFootprintBytes, totals.PhysicalFootprintBytes);
-            Assert.Equal(3, totals.ProcessCount);
+            Assert.Equal(4, totals.ProcessCount);
+
+            // ReadSnapshotAsync uses measured physical footprint (Pss + SwapPss on Linux) rather than discarding it for raw RSS.
+            Assert.Equal(15_000, Assert.Single(snapshot.Processes, proc => proc.Pid == 550).RssBytes);
+            Assert.Equal(15_000, snapshot.TotalRssBytes);
 
             var xvfbPart = Assert.Single(sample.App.Parts, part => part.Pid == 900);
             Assert.Equal("Display server (Xvfb)", xvfbPart.Label);
