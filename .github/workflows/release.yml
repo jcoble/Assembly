@@ -91,7 +91,7 @@ jobs:
           dotnet-version: 10.0.x
 
       - name: Verify package contracts
-        run: node --test scripts/release-version.test.ts scripts/remote-backend-release.test.ts
+        run: node --test scripts/release-version.test.ts scripts/remote-backend-release.test.ts scripts/sign-release.test.ts
 
       - name: Build remote backend package
         env:
@@ -133,20 +133,22 @@ jobs:
       - name: Publish signed release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          ASSEMBLY_SIGNING_PRIVATE_KEY: ${{ secrets.ASSEMBLY_SIGNING_PRIVATE_KEY }}
+          ASSEMBLY_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.ASSEMBLY_SIGNING_PRIVATE_KEY_PASSWORD }}
           VERSION: ${{ needs.version.outputs.version }}
           TAG: ${{ needs.version.outputs.tag }}
           NOTES: Download the signed Assembly update for macOS.
         run: |
+          if [ -z "${ASSEMBLY_SIGNING_PRIVATE_KEY:-}" ]; then
+            echo "::error::ASSEMBLY_SIGNING_PRIVATE_KEY secret is missing or empty"
+            exit 1
+          fi
           ARCHIVE="release-assets/Assembly_${VERSION}_aarch64.app.tar.gz"
           REMOTE="release-assets/assembly-remote-backend-${VERSION}-x86_64-unknown-linux-gnu.tar.gz"
           test -f "$ARCHIVE"
           test -f "$REMOTE"
           test -f "$REMOTE.download.json"
-          for file in "$ARCHIVE" "$REMOTE" "$REMOTE.download.json"; do
-            npm exec --yes --package=@tauri-apps/cli@2.11.2 -- tauri signer sign "$file"
-          done
+          node scripts/sign-release.ts sign "$ARCHIVE" "$REMOTE" "$REMOTE.download.json"
           gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --draft --latest=false --target "$GITHUB_SHA" --title "Assembly v$VERSION" \
             --notes "Download the signed Assembly update for macOS and the signed remote backend package for Linux x86-64."
           gh release upload "$TAG" --clobber release-assets/*

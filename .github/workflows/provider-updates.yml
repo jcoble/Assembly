@@ -8,11 +8,13 @@ on:
     paths:
       - '.github/workflows/provider-updates.yml'
       - 'scripts/package-adapters*'
+      - 'scripts/sign-release*'
       - 'dotnet/scripts/agents-file.sh'
   pull_request:
     paths:
       - '.github/workflows/provider-updates.yml'
       - 'scripts/package-adapters*'
+      - 'scripts/sign-release*'
       - 'dotnet/scripts/agents-file.sh'
 permissions:
   contents: read
@@ -34,7 +36,7 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 24
-      - run: node --test scripts/package-adapters.test.ts
+      - run: node --test scripts/package-adapters.test.ts scripts/sign-release.test.ts
       - id: versions
         run: node scripts/package-adapters.ts resolve
       - id: behind
@@ -99,12 +101,14 @@ jobs:
           path: adapters
       - name: Sign each adapter manifest
         env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          ASSEMBLY_SIGNING_PRIVATE_KEY: ${{ secrets.ASSEMBLY_SIGNING_PRIVATE_KEY }}
+          ASSEMBLY_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.ASSEMBLY_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
-          for manifest in adapters/assembly-adapters-*.json; do
-            npm exec --yes --package=@tauri-apps/cli@2.11.2 -- tauri signer sign "$manifest"
-          done
+          if [ -z "${ASSEMBLY_SIGNING_PRIVATE_KEY:-}" ]; then
+            echo "::error::ASSEMBLY_SIGNING_PRIVATE_KEY secret is missing or empty"
+            exit 1
+          fi
+          node scripts/sign-release.ts sign adapters/assembly-adapters-*.json
       - name: Publish one complete immutable release
         env:
           GH_TOKEN: ${{ github.token }}

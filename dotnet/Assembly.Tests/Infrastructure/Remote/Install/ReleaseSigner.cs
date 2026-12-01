@@ -6,7 +6,7 @@ using Org.BouncyCastle.Crypto.Signers;
 
 namespace Assembly.Tests.Infrastructure.Remote;
 
-/// <summary>A throwaway Minisign key, signing the way <c>tauri signer sign</c> does. Never the release key.</summary>
+/// <summary>A throwaway Minisign key, producing base64-wrapped Minisign signatures like <c>scripts/sign-release.ts</c>. Never the release key.</summary>
 internal sealed class ReleaseSigner
 {
     private readonly Ed25519PrivateKeyParameters _key = new(RandomNumberGenerator.GetBytes(32));

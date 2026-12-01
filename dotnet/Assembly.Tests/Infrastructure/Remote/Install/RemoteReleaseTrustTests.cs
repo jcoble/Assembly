@@ -68,4 +68,21 @@ public sealed class RemoteReleaseTrustTests
         changed.Add([0]);
         Assert.Equal("release_untrusted", Assert.Throws<CallFailed>(() => RemoteReleaseTrust.Verify(changed, (ReadOnlySpan<byte>)signature, signer.PublicKey)).Reason);
     }
+
+    // Shared deterministic throwaway encrypted-key vector produced by scripts/sign-release.ts
+    // (also re-derived byte-for-byte in scripts/sign-release.test.ts), so ci/dotnet stays Node-free.
+    [Fact]
+    public void Accepts_a_signature_produced_by_sign_release_script_with_an_encrypted_key()
+    {
+        const string publicKey = "RWSfimCQhqx87w6uLP29heKKd/5ZYpHrObCckZJX3HF46fDlMAKXq0/X";
+        var payload = Encoding.UTF8.GetBytes("assembly-sign-release-interop-vector\n");
+        var signature = Encoding.UTF8.GetBytes(
+            "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIGFzc2VtYmx5IHNlY3JldCBrZXkKUlVTZmltQ1FocXg4N3c1QlhQbXEyaUt4VnFUVzc3UytCQlcxY2tsTzl6UVhRSjBEalBwMmY3dnZoNko4RE5DYmtzYnQ2Rk12WWNHTWVpQlg3a3psbVlZZ0cvUGZPYWptMUFzPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MTUzMDAwCWZpbGU6YXNzZW1ibHktcmVsZWFzZS50YXIuZ3oKNGQ4OEFseFM4THJ1WnQvQVl5TGc4aWxVVUE2enlFL1NSUmxYMkwvYTJUWDJtUWNQOUFHNTBNMkhvVk82U3hjSkwwQ1BNOXZjN3FIc2wvdDRIeGF1Q1E9PQo=");
+
+        RemoteReleaseTrust.Verify(payload, signature, publicKey);
+
+        payload[0] ^= 1;
+        var failed = Assert.Throws<CallFailed>(() => RemoteReleaseTrust.Verify(payload, signature, publicKey));
+        Assert.Equal("release_untrusted", failed.Reason);
+    }
 }
