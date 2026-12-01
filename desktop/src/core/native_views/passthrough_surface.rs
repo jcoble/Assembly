@@ -62,9 +62,11 @@ impl LogicalRect {
 pub struct HoleGeometry {
     /// The transparent Chat slot rectangle; `None` when a non-Chat SvelteKit view covers the center.
     pub hole: Option<LogicalRect>,
+    /// The transparent native Files slot rectangle; `None` when the Files tab is hidden or closed.
+    pub files_hole: Option<LogicalRect>,
     /// The active visible embedded browser viewport rectangle; `None` when no native browser tab is visible.
     pub browser_hole: Option<LogicalRect>,
-    /// Floating SvelteKit popups, menus, dialogs, or modal backdrops that must intercept clicks over Chat and Browser.
+    /// Floating SvelteKit popups, menus, dialogs, or modal backdrops that must intercept clicks over Chat, Files, and Browser.
     pub occluders: Vec<LogicalRect>,
     /// Empty top-bar window-drag strips (`[data-window-drag-region]`) that pass clicks straight through
     /// to GPUI's native macOS titlebar drag handler for zero-lag window movement and double-click zoom.
@@ -73,13 +75,15 @@ pub struct HoleGeometry {
 
 impl HoleGeometry {
     /// True when a pointer at window top-left logical `(x, y)` should pass through the transparent
-    /// `WKWebView` directly to GPUI Chat, an underlying embedded browser child view, or a titlebar drag strip.
+    /// `WKWebView` directly to GPUI Chat, GPUI Files, an underlying embedded browser child view, or a titlebar drag strip.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn passes_through(&self, x: f64, y: f64) -> bool {
         let in_hole = self.hole.is_some_and(|hole| hole.contains(x, y));
+        let in_files = self.files_hole.is_some_and(|hole| hole.contains(x, y));
         let in_browser = self.browser_hole.is_some_and(|hole| hole.contains(x, y));
         let in_drag = self.drag_rects.iter().any(|rect| rect.contains(x, y));
-        (in_hole || in_browser || in_drag) && !self.occluders.iter().any(|rect| rect.contains(x, y))
+        (in_hole || in_files || in_browser || in_drag)
+            && !self.occluders.iter().any(|rect| rect.contains(x, y))
     }
 }
 
@@ -87,9 +91,11 @@ impl HoleGeometry {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum HybridIpcMessage {
-    /// Updates the transparent Chat slot bounds, floating SvelteKit overlays, and top-bar drag strips.
+    /// Updates the transparent Chat and Files slot bounds, floating SvelteKit overlays, and top-bar drag strips.
     Slot {
         hole: Option<LogicalRect>,
+        #[serde(default)]
+        files_hole: Option<LogicalRect>,
         #[serde(default)]
         occluders: Vec<LogicalRect>,
         #[serde(default)]
@@ -100,6 +106,31 @@ pub enum HybridIpcMessage {
         id: String,
         #[serde(default)]
         machine: Option<String>,
+    },
+    /// Updates the active session or folder-view target displayed in native GPUIKit `HybridFilesPane`.
+    SetFilesTarget {
+        #[serde(default)]
+        session_id: Option<String>,
+        #[serde(default)]
+        machine: Option<String>,
+        #[serde(default)]
+        checkout_root: Option<String>,
+        #[serde(default)]
+        folder_view_id: Option<String>,
+        #[serde(default)]
+        read_only_reason: Option<String>,
+    },
+    /// Focuses the native GPUIKit Files filter input (e.g. from the top-bar shortcut).
+    FocusFilesFilter,
+    /// Refreshes the native GPUIKit Files tree after SvelteKit edits a file or changes git state.
+    RefreshFiles,
+    /// Executes a file action triggered from SvelteKit's `[data-occludes-chat]` context menu or confirmation dialog.
+    FilesCommand {
+        action: String,
+        #[serde(default)]
+        path: Option<String>,
+        #[serde(default)]
+        destination: Option<String>,
     },
     /// Opens the native GPUIKit `NewSessionForm` draft composer inside `#native-chat-slot`.
     NewSession,
@@ -176,6 +207,7 @@ impl PassthroughSurface {
             // Update `hitTest:` state synchronously so popups, drag strips, and resizes take effect immediately.
             if let HybridIpcMessage::Slot {
                 hole,
+                files_hole,
                 occluders,
                 drag_rects,
             } = &message
@@ -183,10 +215,11 @@ impl PassthroughSurface {
             {
                 if debug_enabled() {
                     eprintln!(
-                        "[hybrid] slot update: hole={hole:?} occluders={occluders:?} drag_rects={drag_rects:?}"
+                        "[hybrid] slot update: hole={hole:?} files_hole={files_hole:?} occluders={occluders:?} drag_rects={drag_rects:?}"
                     );
                 }
                 guard.hole = *hole;
+                guard.files_hole = *files_hole;
                 guard.occluders = occluders.clone();
                 guard.drag_rects = drag_rects.clone();
             }
@@ -195,6 +228,8 @@ impl PassthroughSurface {
 
         builder = builder.with_url(hybrid_url());
 
+        #[cfg(target_os = "linux")]
+        let parent_xid = super::linux_passthrough::parent_x11_window_id(window);
         #[cfg(target_os = "linux")]
         let raw = super::linux_passthrough::build_webview(builder, window)?;
         #[cfg(not(target_os = "linux"))]
@@ -208,7 +243,11 @@ impl PassthroughSurface {
         let mac_host = macos_hit_test::mount(&webview, geometry.clone(), is_dark);
 
         #[cfg(target_os = "linux")]
-        let linux_shape = super::linux_passthrough::LinuxShapeState::new(geometry.clone());
+        let linux_shape = {
+            let state = super::linux_passthrough::LinuxShapeState::new(geometry.clone());
+            state.set_parent_xid(parent_xid);
+            state
+        };
 
         #[cfg(not(target_os = "macos"))]
         {
@@ -292,11 +331,11 @@ impl NativeSurface for PassthroughSurface {
 pub(super) fn focus_webview(webview: &wry::WebView) {
     #[cfg(target_os = "macos")]
     macos_hit_test::focus_webview(webview);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    super::linux_passthrough::focus_webview_window_untracked(webview);
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = webview.focus();
-        #[cfg(target_os = "linux")]
-        super::linux_passthrough::pump_events();
     }
 }
 

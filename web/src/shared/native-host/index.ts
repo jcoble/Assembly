@@ -7,18 +7,23 @@ export {
 } from './chatOcclusion';
 export {
   NativeBrowserIpcError,
+  focusNativeFilesFilter,
   focusNativeWebView,
   hasNativeHostIpc,
   invokeBrowserHostCommand,
   openExternalUrl,
   openNativeNewSession,
   postHybridIpc,
+  refreshNativeFiles,
   requestBackendPush,
   selectNativeSession,
+  sendNativeFilesCommand,
+  setNativeFilesTarget,
   subscribeBrowserHostEvents,
   subscribeHybridHostEvents,
   type HybridHostEvent,
-  type NativeBrowserHostEvent
+  type NativeBrowserHostEvent,
+  type NativeFilesTargetPayload
 } from './nativeHostIpc';
 export {
   createNativeChatSlotBridge,

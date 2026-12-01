@@ -28,6 +28,33 @@ pub enum Row<'a> {
     },
 }
 
+/// One line drawn by the hybrid Files pane, including an explicit empty-folder row when an expanded folder has no items.
+#[derive(Debug)]
+pub enum HybridRow<'a> {
+    Entry {
+        entry: &'a FileEntry,
+        depth: usize,
+        open: bool,
+    },
+    /// An expanded folder whose loaded listing has zero entries.
+    Empty {
+        depth: usize,
+    },
+    /// The folder above is loading.
+    Loading {
+        depth: usize,
+    },
+    Failed {
+        depth: usize,
+        message: &'a str,
+    },
+    /// The folder above held more than the backend answers at once.
+    Truncated {
+        depth: usize,
+        dir: &'a str,
+    },
+}
+
 pub enum RevealStep {
     Load {
         dir: String,
@@ -218,6 +245,190 @@ impl FileTree {
     /// Whether the root's load failed, so showing the tree again retries it (its folder may exist by now).
     pub fn root_failed(&self) -> bool {
         self.failed.contains_key("")
+    }
+
+    /// The root folder's failure message, if the root failed to load.
+    pub fn root_error(&self) -> Option<&str> {
+        self.failed.get("").map(String::as_str)
+    }
+
+    /// True once the root directory listing has been loaded into the tree.
+    pub fn is_root_loaded(&self) -> bool {
+        self.loaded.contains_key("")
+    }
+
+    /// True when the root directory has loaded with zero entries and is neither loading nor failed.
+    pub fn is_root_empty(&self) -> bool {
+        self.loaded
+            .get("")
+            .is_some_and(|listing| listing.entries.is_empty())
+            && !self.loading.contains("")
+            && !self.failed.contains_key("")
+    }
+
+    /// True while any directory in the tree has an in-flight load.
+    pub fn is_loading(&self) -> bool {
+        !self.loading.is_empty()
+    }
+
+    /// Stops displaying loading placeholders after an explicit user stop or cancellation.
+    pub fn clear_loading(&mut self) {
+        self.loading.clear();
+    }
+
+    /// Clones every loaded directory listing so warm workspace switching can paint the tree in one frame.
+    pub fn snapshot_listings(&self) -> HashMap<String, FileListing> {
+        self.loaded.clone()
+    }
+
+    /// Commits a batched directory restore atomically so all saved expanded folders appear together in one frame.
+    /// Expanded paths whose folder or ancestor is missing from `listings` are pruned automatically.
+    pub fn restore_atomic(
+        &mut self,
+        listings: HashMap<String, FileListing>,
+        expanded: impl IntoIterator<Item = String>,
+    ) {
+        self.loaded = listings;
+        self.loading.clear();
+        self.failed.clear();
+        self.open.clear();
+        for dir in expanded {
+            if !dir.is_empty() && self.loaded.contains_key(&dir) && self.ancestors_present(&dir) {
+                self.open.insert(dir);
+            }
+        }
+    }
+
+    /// Silently refreshes loaded folders from a background batch without collapsing or flickering open folders.
+    /// Any directory reported in `missing` (and its descendants) is removed from both `loaded` and `open`.
+    pub fn merge_listings(&mut self, listings: HashMap<String, FileListing>, missing: &[String]) {
+        for dir in missing {
+            let prefix = format!("{dir}/");
+            self.loaded
+                .retain(|path, _| path != dir && !path.starts_with(&prefix));
+            self.open
+                .retain(|path| path != dir && !path.starts_with(&prefix));
+            self.loading
+                .retain(|path| path != dir && !path.starts_with(&prefix));
+            self.failed
+                .retain(|path, _| path != dir && !path.starts_with(&prefix));
+        }
+        for (dir, listing) in listings {
+            self.loading.remove(&dir);
+            self.failed.remove(&dir);
+            self.loaded.insert(dir, listing);
+        }
+        // Drop any open folder whose parent listing no longer reports it as a directory.
+        let keep_open: HashSet<String> = self
+            .open
+            .iter()
+            .filter(|dir| self.ancestors_present(dir))
+            .cloned()
+            .collect();
+        self.open = keep_open;
+    }
+
+    fn ancestors_present(&self, dir: &str) -> bool {
+        let mut parent = String::new();
+        for part in dir.split('/').filter(|part| !part.is_empty()) {
+            let target = if parent.is_empty() {
+                part.to_string()
+            } else {
+                format!("{parent}/{part}")
+            };
+            let Some(listing) = self.loaded.get(&parent) else {
+                return false;
+            };
+            let in_page = listing
+                .entries
+                .iter()
+                .any(|entry| entry.path == target && entry.is_directory);
+            // When `parent` is truncated (>500 entries), a saved expanded subfolder past entry 500
+            // won't appear in page 1 even though `files/listBatch` returned its listing in `self.loaded`.
+            let confirmed_beyond_page = listing.truncated && self.loaded.contains_key(&target);
+            if !in_page && !confirmed_beyond_page {
+                return false;
+            }
+            parent = target;
+        }
+        true
+    }
+
+    /// The lines drawn by `HybridFilesPane`, including `HybridRow::Empty` inside expanded empty directories.
+    pub fn hybrid_rows(&self) -> Vec<HybridRow<'_>> {
+        let mut rows = Vec::new();
+        self.push_hybrid(&mut rows, "", 0);
+        rows
+    }
+
+    fn push_hybrid<'a>(&'a self, rows: &mut Vec<HybridRow<'a>>, dir: &'a str, depth: usize) {
+        if let Some(listing) = self.loaded.get(dir) {
+            if !dir.is_empty()
+                && listing.entries.is_empty()
+                && !self.loading.contains(dir)
+                && !self.failed.contains_key(dir)
+                && !listing.truncated
+            {
+                rows.push(HybridRow::Empty { depth });
+                return;
+            }
+            for entry in &listing.entries {
+                let open = entry.is_directory && self.open.contains(&entry.path);
+                rows.push(HybridRow::Entry { entry, depth, open });
+                if open {
+                    self.push_hybrid(rows, &entry.path, depth + 1);
+                }
+            }
+            if self.loading.contains(dir) {
+                rows.push(HybridRow::Loading { depth });
+            } else {
+                if let Some(message) = self.failed.get(dir) {
+                    rows.push(HybridRow::Failed { depth, message });
+                }
+                if listing.truncated {
+                    rows.push(HybridRow::Truncated { depth, dir });
+                }
+            }
+        } else if self.loading.contains(dir) {
+            rows.push(HybridRow::Loading { depth });
+        } else if let Some(message) = self.failed.get(dir) {
+            rows.push(HybridRow::Failed { depth, message });
+        }
+    }
+
+    /// Moves selection up/down across `hybrid_rows`, returning `(path, is_directory, hybrid_row_index)`.
+    pub fn hybrid_adjacent(
+        &self,
+        selected: Option<&str>,
+        delta: i32,
+    ) -> Option<(String, bool, usize)> {
+        let entries: Vec<_> = self
+            .hybrid_rows()
+            .into_iter()
+            .enumerate()
+            .filter_map(|(ix, row)| match row {
+                HybridRow::Entry { entry, .. } => {
+                    Some((entry.path.clone(), entry.is_directory, ix))
+                }
+                _ => None,
+            })
+            .collect();
+        if entries.is_empty() {
+            return None;
+        }
+        let at =
+            selected.and_then(|selected| entries.iter().position(|(path, _, _)| path == selected));
+        let index = at
+            .map(|at| (at as i64 + i64::from(delta)).clamp(0, entries.len() as i64 - 1) as usize)
+            .unwrap_or(0);
+        Some(entries[index].clone())
+    }
+
+    /// Index of `path` in `hybrid_rows`, for scrolling directly to a selected/revealed entry.
+    pub fn hybrid_entry_index(&self, path: &str) -> Option<usize> {
+        self.hybrid_rows()
+            .into_iter()
+            .position(|row| matches!(row, HybridRow::Entry { entry, .. } if entry.path == path))
     }
 
     /// The lines to draw: the root's entries, each open folder's under it.

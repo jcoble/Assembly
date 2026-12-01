@@ -13,13 +13,25 @@ pub struct FileEntry {
     pub excluded: bool,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileListing {
     pub entries: Vec<FileEntry>,
     /// The folder held more than the backend answers at once.
     pub truncated: bool,
     pub next_cursor: Option<PageCursor>,
+}
+
+/// What `files/listBatch` answers: multiple directory listings in one round-trip for instant workspace restore.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileBatchListing {
+    #[serde(default)]
+    pub directories: std::collections::HashMap<String, FileListing>,
+    #[serde(default)]
+    pub missing_dirs: Vec<String>,
+    #[serde(default)]
+    pub remaining_dirs: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]

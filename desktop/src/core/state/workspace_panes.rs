@@ -206,6 +206,7 @@ fn validate(snapshot: &Value) -> Result<(), String> {
                     | "files"
                     | "activePath"
                     | "tree"
+                    | "filesTreePrefs"
                     | "chat"
                     | "topTabs"
                     | "drawerTab"

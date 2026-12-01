@@ -1,3 +1,5 @@
+using System.Text;
+using System.Text.Json;
 using Assembly.Application.Common.Calls;
 using Assembly.Infrastructure.Git;
 
@@ -10,7 +12,81 @@ namespace Assembly.Infrastructure.Chat.Files;
 public static class DirectoryListing
 {
     public const int Limit = 500;
+    public const int MaxBatchDirs = 64;
+    public const int MaxBatchBytes = 2 * 1024 * 1024;
     private const int PageBytes = 1024 * 1024;
+
+    public static Task<FileBatchListing> ListBatchAsync(string root, IReadOnlyList<string> dirs, bool includeExcluded,
+        CancellationToken cancellationToken, bool descending = false) =>
+        ListBatchAsync(root, dirs, includeExcluded, cancellationToken, descending, MaxBatchDirs, MaxBatchBytes);
+
+    internal static async Task<FileBatchListing> ListBatchAsync(string root, IReadOnlyList<string> dirs, bool includeExcluded,
+        CancellationToken cancellationToken, bool descending, int maxDirs, int maxBytes)
+    {
+        var resolvedRoot = SessionPaths.Resolve(root, "");
+        if (!Directory.Exists(resolvedRoot)) throw new CallFailed("that folder isn't there");
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var unique = new List<string>(dirs.Count);
+        foreach (var dir in dirs)
+        {
+            if (dir is not null && seen.Add(dir)) unique.Add(dir);
+        }
+
+        var directories = new Dictionary<string, FileListing>(StringComparer.Ordinal);
+        var missingDirs = new List<string>();
+        var remainingDirs = new List<string>();
+        var usedBytes = 256;
+        var processed = 0;
+        var budgetExceeded = false;
+
+        foreach (var dir in unique)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (budgetExceeded || processed >= maxDirs)
+            {
+                remainingDirs.Add(dir);
+                continue;
+            }
+
+            var folder = SessionPaths.ResolveFile(root, dir, allowRoot: true);
+            if (!Directory.Exists(folder))
+            {
+                if (dir.Length == 0) throw new CallFailed("that folder isn't there");
+                missingDirs.Add(dir);
+                usedBytes += Encoding.UTF8.GetByteCount(dir) + 4;
+                processed += 1;
+                continue;
+            }
+
+            FileListing listing;
+            try
+            {
+                listing = await ListAsync(root, dir, includeExcluded, cancellationToken, descending);
+            }
+            catch (CallFailed failed) when (dir.Length > 0 && failed.Message == "that folder isn't there")
+            {
+                missingDirs.Add(dir);
+                usedBytes += Encoding.UTF8.GetByteCount(dir) + 4;
+                processed += 1;
+                continue;
+            }
+
+            var entryBytes = JsonSerializer.SerializeToUtf8Bytes(listing, FilesJson.Default.FileListing).Length
+                + Encoding.UTF8.GetByteCount(dir) + 16;
+            if (directories.Count > 0 && usedBytes + entryBytes > maxBytes)
+            {
+                budgetExceeded = true;
+                remainingDirs.Add(dir);
+                continue;
+            }
+
+            directories[dir] = listing;
+            usedBytes += entryBytes;
+            processed += 1;
+        }
+
+        return new FileBatchListing(directories, missingDirs, remainingDirs);
+    }
 
     public static async Task<FileListing> ListAsync(string root, string dir, bool includeExcluded, CancellationToken cancellationToken,
         bool descending = false, PageCursor? cursor = null)

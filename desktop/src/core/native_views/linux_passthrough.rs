@@ -8,6 +8,7 @@
 //! SvelteKit menus/dialogs (`occluders`) stay solid and interactive on top.
 
 use std::ffi::{c_int, c_ulong, c_void};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use gdk::prelude::{Cast as _, ObjectType as _};
@@ -17,6 +18,7 @@ use raw_window_handle::{
 };
 use wry::{WebViewBuilder, WebViewExtUnix as _};
 
+use super::linux_focus::{ShellKeyMaskState, focus_parent_window, focus_webview_window};
 use super::passthrough_surface::{HoleGeometry, LogicalRect};
 
 const SHAPE_BOUNDING: c_int = 0;
@@ -54,6 +56,21 @@ unsafe extern "C" {
     fn XFlush(display: *mut c_void) -> c_int;
 }
 
+/// Extracts a non-zero X11 window ID from an XCB or Xlib `RawWindowHandle`.
+pub(super) fn raw_handle_x11_id(raw: RawWindowHandle) -> Option<c_ulong> {
+    match raw {
+        RawWindowHandle::Xcb(xcb) => Some(xcb.window.get().into()),
+        RawWindowHandle::Xlib(xlib) if xlib.window != 0 => Some(xlib.window),
+        _ => None,
+    }
+}
+
+/// Returns the parent GPUI window's X11 window ID when running on X11.
+pub(super) fn parent_x11_window_id(window: &gpui_kit::Window) -> Option<c_ulong> {
+    let raw = HasWindowHandle::window_handle(window).ok()?.as_raw();
+    raw_handle_x11_id(raw)
+}
+
 /// Thin adapter presenting GPUI's XCB window ID as an Xlib handle for `lb-wry`'s `build_as_child`.
 struct XlibParent(XlibWindowHandle);
 
@@ -86,33 +103,39 @@ pub(super) fn build_webview(
     Ok(webview)
 }
 
-/// Raises the shell `SharedWebView` X11 container window above sibling child windows (such as embedded browser tabs)
-/// so SvelteKit menus, popovers, and drag shields always paint and capture input above browser content.
-pub(super) fn raise_shell_window(webview: &wry::WebView) {
+pub(super) fn x11_shell_handles(
+    webview: &wry::WebView,
+) -> Option<(gdkx11::X11Display, *mut c_void, c_ulong, bool)> {
     let widget = webview.webview();
-    let Some(toplevel) = widget.toplevel() else {
-        return;
-    };
-    let Some(gdk_win) = toplevel.window() else {
-        return;
-    };
-    let display = gdk_win.display();
-    let Ok(x11_display) = display.downcast::<gdkx11::X11Display>() else {
-        return;
-    };
-    let Ok(x11_win) = gdk_win.downcast::<gdkx11::X11Window>() else {
-        return;
-    };
+    let toplevel = widget.toplevel()?;
+    let gdk_win = toplevel.window()?;
+    let viewable = gdk_win.is_viewable();
+    let x11_display = gdk_win.display().downcast::<gdkx11::X11Display>().ok()?;
+    let x11_win = gdk_win.downcast::<gdkx11::X11Window>().ok()?;
     let xdisplay =
         unsafe { gdkx11::ffi::gdk_x11_display_get_xdisplay(x11_display.as_ptr()) as *mut c_void };
     let xid = x11_win.xid();
     if xdisplay.is_null() || xid == 0 {
-        return;
+        return None;
     }
+    Some((x11_display, xdisplay, xid, viewable))
+}
+
+/// Raises the shell `SharedWebView` X11 container window above sibling child windows (such as embedded browser tabs)
+/// so SvelteKit menus, popovers, and drag shields always paint and capture input above browser content.
+pub(super) fn raise_shell_window(webview: &wry::WebView) {
+    let Some((_, xdisplay, xid, _)) = x11_shell_handles(webview) else {
+        return;
+    };
     unsafe {
         XRaiseWindow(xdisplay, xid);
         XFlush(xdisplay);
     }
+}
+
+/// Fallback WebView focus helper when no `LinuxShapeState` is attached.
+pub(super) fn focus_webview_window_untracked(webview: &wry::WebView) {
+    focus_webview_window(webview, None);
 }
 
 /// Drains pending GTK/WebKitGTK events on the UI thread without blocking.
@@ -151,8 +174,9 @@ fn region_to_xrects(region: &cairo::Region) -> Vec<XRectangle> {
     rects
 }
 
-/// Builds the solid X11 shape rectangles for the shell WebView: full window minus `#native-chat-slot` and any visible
-/// embedded browser viewport hole, with floating SvelteKit overlays (`occluders`) unioned back on top.
+/// Builds the solid X11 shape rectangles for the shell WebView: full window minus `#native-chat-slot`,
+/// `#native-files-slot`, and any visible embedded browser viewport hole, with floating SvelteKit overlays
+/// (`occluders`) unioned back on top.
 pub(super) fn build_shape_rects(
     width: i32,
     height: i32,
@@ -161,6 +185,11 @@ pub(super) fn build_shape_rects(
     let region = cairo::Region::create_rectangle(&cairo::RectangleInt::new(0, 0, width, height));
     if let Some(hole) = geometry.hole
         && let Some(rect) = to_cairo_rect(hole)
+    {
+        let _ = region.subtract_rectangle(&rect);
+    }
+    if let Some(files_hole) = geometry.files_hole
+        && let Some(rect) = to_cairo_rect(files_hole)
     {
         let _ = region.subtract_rectangle(&rect);
     }
@@ -223,6 +252,10 @@ fn apply_xshape(gdk_win: &gdk::Window, rects: &[XRectangle]) {
 pub(super) struct LinuxShapeState {
     geometry: Arc<Mutex<HoleGeometry>>,
     size: Arc<Mutex<Option<(i32, i32)>>>,
+    /// Parent GPUI X11 window ID (`0` when unset), stored lock-free so focus handoffs never risk mutex re-entrancy.
+    parent_xid: Arc<AtomicU64>,
+    /// Saved WebKitGTK GDK/X11 key-event mask bits stripped while GPUI holds keyboard focus.
+    key_masks: Arc<Mutex<ShellKeyMaskState>>,
 }
 
 impl LinuxShapeState {
@@ -230,7 +263,30 @@ impl LinuxShapeState {
         Self {
             geometry,
             size: Arc::new(Mutex::new(None)),
+            parent_xid: Arc::new(AtomicU64::new(0)),
+            key_masks: Arc::new(Mutex::new(ShellKeyMaskState::default())),
         }
+    }
+
+    pub(super) fn set_parent_xid(&self, xid: Option<c_ulong>) {
+        self.parent_xid.store(xid.unwrap_or(0), Ordering::Release);
+    }
+
+    pub(super) fn parent_xid(&self) -> Option<c_ulong> {
+        let raw = self.parent_xid.load(Ordering::Acquire);
+        (raw != 0).then_some(raw)
+    }
+
+    /// Suppresses WebKitGTK's key-event masks and moves X11 input focus to GPUI's parent window.
+    pub(super) fn focus_parent(&self, webview: &wry::WebView) {
+        if let Some(parent_xid) = self.parent_xid() {
+            focus_parent_window(webview, parent_xid, &self.key_masks);
+        }
+    }
+
+    /// Restores WebKitGTK's key-event masks and moves X11 input focus back to the shell WebView.
+    pub(super) fn focus_webview(&self, webview: &wry::WebView) {
+        focus_webview_window(webview, Some(&self.key_masks));
     }
 
     pub(super) fn set_size(&self, size: Option<(i32, i32)>) {

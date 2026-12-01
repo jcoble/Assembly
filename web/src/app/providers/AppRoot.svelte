@@ -4,23 +4,61 @@
   import { machineDirectoryStore } from '@/entities/machine';
   import { projectDirectoryStore } from '@/entities/project';
   import { providerDirectoryStore } from '@/entities/provider';
-  import { sessionDirectoryStore, sessionSelectionStore } from '@/entities/session';
+  import {
+    sessionDirectoryStore,
+    sessionInspectedTargetStore,
+    sessionSelectionStore
+  } from '@/entities/session';
   import { socketConnectionStore } from '@/shared/api';
   import { appSettingsStore, preferencesStore } from '@/shared/config';
   import { backendClockStore } from '@/shared/lib';
   import {
     createNativeChatSlotBridge,
     setNativeChatSlotBridge,
-    subscribeHybridHostEvents
+    subscribeHybridHostEvents,
+    type HybridHostEvent
   } from '@/shared/native-host';
-  import { workbenchNavigationStore } from '@/shared/routing';
+  import {
+    workbenchNavigationStore,
+    workbenchSignalsStore
+  } from '@/shared/routing';
   import { applyAppFontSize, applyMonoFont, applyTheme, applyUiFont } from '@/shared/theme';
   import * as Tooltip from '@/shared/ui/tooltip';
+  import { resolveHostFileTarget } from './resolveHostFileTarget';
 
   let { children }: { children: Snippet } = $props();
 
   const nativeBridge = createNativeChatSlotBridge();
   setNativeChatSlotBridge(nativeBridge);
+
+  function handleHybridHostEvent(event: HybridHostEvent): void {
+    sessionSelectionStore.syncFromNative(event);
+    if (event.type === 'openFile') {
+      const target = resolveHostFileTarget(
+        event,
+        sessionInspectedTargetStore.target,
+        sessionSelectionStore.selected
+      );
+      workbenchNavigationStore.openFile({ target, path: event.path });
+      return;
+    }
+    if (event.type === 'openGitHistory') {
+      const target = resolveHostFileTarget(
+        event,
+        sessionInspectedTargetStore.target,
+        sessionSelectionStore.selected
+      );
+      const label = event.path.split('/').pop() || event.path;
+      workbenchNavigationStore.openSecondaryTab('git-history', `${label} history`, {
+        target,
+        path: event.path
+      });
+      return;
+    }
+    if (event.type === 'filesMutated') {
+      workbenchSignalsStore.bumpGitWorkingCopy();
+    }
+  }
 
   $effect(() =>
     untrack(() => {
@@ -33,9 +71,7 @@
       });
       const stopMachines = machineDirectoryStore.acquire();
       const stopProjects = projectDirectoryStore.acquire();
-      const stopHostSync = subscribeHybridHostEvents((event) => {
-        sessionSelectionStore.syncFromNative(event);
-      });
+      const stopHostSync = subscribeHybridHostEvents(handleHybridHostEvent);
 
       return () => {
         stopHostSync();
