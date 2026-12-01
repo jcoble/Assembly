@@ -9,16 +9,35 @@ impl NewSessionForm {
         if self.attempt.is_some() || !self.backend_connected {
             return;
         }
+        // Keep the current selection revision so a background reload neither invalidates a pending
+        // pre-selection nor overwrites an explicit project pick made before this deferred callback runs.
+        let revision = self.project_selection_revision;
         let project = self.selected_project.clone();
         let window = self.draft_window;
         let form = cx.weak_entity();
         cx.defer(move |cx| {
             let _ = window.update(cx, |_, window, cx| {
-                let _ = form.update(cx, |form, cx| form.select_project(project, window, cx));
+                let _ = form.update(cx, |form, cx| {
+                    if form.project_selection_revision == revision {
+                        form.apply_location(project, window, cx);
+                    }
+                });
             });
         });
     }
     pub(super) fn select_project(
+        &mut self,
+        project: Option<ProjectRecord>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.attempt.is_some() {
+            return;
+        }
+        self.project_selection_revision += 1;
+        self.apply_location(project, window, cx);
+    }
+    fn apply_location(
         &mut self,
         project: Option<ProjectRecord>,
         window: &mut Window,

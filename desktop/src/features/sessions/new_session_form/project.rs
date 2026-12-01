@@ -58,6 +58,10 @@ impl NewSessionForm {
                 .update(cx, |composer, cx| composer.focus_input(window, cx))
         });
     }
+    /// Current revision of explicit project or machine choices on this draft, used to ignore stale async pre-selections.
+    pub fn project_selection_revision(&self) -> u64 {
+        self.project_selection_revision
+    }
     /// Selects an actual registry record as an unsent draft. It never invokes sessions/create.
     pub fn fill_project(
         &mut self,
@@ -71,5 +75,18 @@ impl NewSessionForm {
         self.project_chooser
             .update(cx, |chooser, cx| chooser.set_opened(project.clone(), cx));
         self.select_project(Some(project), window, cx);
+    }
+    /// Applies a delayed project pre-selection only if the user has not changed the draft's project or machine since `expected_revision`.
+    pub fn fill_project_if_unchanged(
+        &mut self,
+        project: ProjectRecord,
+        expected_revision: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.project_selection_revision != expected_revision {
+            return;
+        }
+        self.fill_project(project, window, cx);
     }
 }

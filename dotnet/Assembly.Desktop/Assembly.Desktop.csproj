@@ -5,6 +5,9 @@
     <OutputType>Exe</OutputType>
     <IsAotCompatible>true</IsAotCompatible>
     <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- Keep workstation GC and actively trim freed Gen2/LOH JSON/gzip page buffers back to the OS. -->
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <GCConserveMemory>5</GCConserveMemory>
   </PropertyGroup>
 
   <ItemGroup>

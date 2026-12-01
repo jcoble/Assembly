@@ -351,6 +351,16 @@ internal sealed class RemoteHistorySync(
             _log.WriteLine($"remote history {job.RouteMachine}/{job.SessionId}: {error.Message}");
             UpdateJob(job, job.Current with { Phase = "error", Ready = true, Error = error.Message }, job.LowestSaved, active: false);
         }
+        finally
+        {
+            // Release linked cancellation registrations on live machine/owner bindings as soon as the job settles.
+            try { job.Stop.Dispose(); } catch (ObjectDisposedException) { }
+            lock (_gate)
+            {
+                if (_jobs.TryGetValue((job.Machine, job.SessionId), out var current) && ReferenceEquals(current, job))
+                    job.Work = Task.CompletedTask;
+            }
+        }
     }
 
     private async Task RunLegacyFallbackAsync(DownloadJob job, RemoteMachine machine, EngineMirror.LiveMirrorBinding live, CancellationToken ct)
