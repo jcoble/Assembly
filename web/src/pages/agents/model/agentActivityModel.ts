@@ -1,6 +1,7 @@
 /**
  * The Agents panel's view model.
- * Projects child helper sessions and subagents from .NET SessionDirectory & Engine `sessions` stream.
+ * Projects child helper sessions and provider-native subagents from .NET SessionDirectory,
+ * Engine `sessions` stream, and `agents/listSubagents`.
  */
 import type { EngineItem } from '@/shared/api';
 import type { SessionSummary } from '@/entities/session';
@@ -27,6 +28,19 @@ export const AGENT_STATUS_TONE = {
   idle: 'neutral'
 } as const satisfies Record<AgentStatus, 'live' | 'attention' | 'good' | 'bad' | 'neutral'>;
 
+export interface NativeSubagentSource {
+  childId: string;
+  itemId?: string;
+  title: string;
+  description?: string | null;
+  state: string;
+  stopReason?: string | null;
+  error?: string | null;
+  seq: number;
+  updatedAtMs: number;
+  provider?: string | null;
+}
+
 export interface AgentActivityRow {
   childId: string;
   label: string;
@@ -35,6 +49,7 @@ export interface AgentActivityRow {
   messageCount: number | null;
   logPath: string | null;
   updatedAtMs: number;
+  seq?: number;
   machine: string | null;
   provider: string | null;
   branch: string | null;
@@ -55,10 +70,35 @@ export function agentStatus(state: string): AgentStatus {
   if (FAILED_STATES.has(normalized)) return 'failed';
   if (normalized === 'disconnected' || normalized === 'lost') return 'disconnected';
   if (STOPPED_STATES.has(normalized)) return 'stopped';
-  if (normalized === 'waiting-approval' || normalized === 'waiting-input' || normalized === 'waiting' || normalized === 'needs_me') {
+  if (normalized === 'waiting-approval' || normalized === 'waiting-input' || normalized === 'waiting' || normalized === 'needs_me' || normalized === 'requires_action') {
     return 'waiting';
   }
   return 'idle';
+}
+
+export function nativeSubagentStatus(
+  sub: Pick<NativeSubagentSource, 'state' | 'stopReason' | 'error'>
+): AgentStatus {
+  const state = (sub.state ?? '').trim().toLowerCase();
+  const stopReason = (sub.stopReason ?? '').trim().toLowerCase();
+  if (state === 'running' || state === 'in_progress' || state === 'started') return 'working';
+  if (state === 'requires_action') return 'waiting';
+  if (sub.error && sub.error.trim().length > 0) return 'failed';
+  if (stopReason === 'error' || stopReason === 'failed') return 'failed';
+  if (stopReason === 'cancelled' || stopReason === 'canceled' || stopReason === 'stopped') return 'stopped';
+  if (state === 'idle') return 'done';
+  return agentStatus(state);
+}
+
+export function nativeSubagentLabel(
+  sub: Pick<NativeSubagentSource, 'childId' | 'title' | 'description'>
+): string {
+  const title = (sub.title ?? '').trim();
+  if (title) return title;
+  const description = (sub.description ?? '').trim();
+  if (description) return description;
+  const shortId = sub.childId.trim().slice(0, 8);
+  return shortId ? `Sub-agent (${shortId})` : 'Sub-agent';
 }
 
 function firstLine(text: string): string {
@@ -79,10 +119,20 @@ export function agentActivityRowsFromSources(params: {
   parentSessionId: string;
   sessions: readonly SessionSummary[];
   engineChildren: readonly EngineItem[];
+  nativeSubagents?: readonly NativeSubagentSource[];
+  parentMachine?: string | null;
   waitingSessionIds: ReadonlySet<string>;
   localMachine: string | null;
 }): AgentActivityRow[] {
-  const { parentSessionId, sessions, engineChildren, waitingSessionIds, localMachine } = params;
+  const {
+    parentSessionId,
+    sessions,
+    engineChildren,
+    nativeSubagents = [],
+    parentMachine = null,
+    waitingSessionIds,
+    localMachine
+  } = params;
   const byId = new Map<string, AgentActivityRow>();
 
   for (const session of sessions) {
@@ -150,5 +200,41 @@ export function agentActivityRowsFromSources(params: {
     });
   }
 
-  return [...byId.values()].sort((left, right) => right.updatedAtMs - left.updatedAtMs);
+  const normalizedParentMachine =
+    parentMachine && parentMachine !== localMachine && parentMachine !== 'local'
+      ? parentMachine
+      : null;
+
+  for (const sub of nativeSubagents) {
+    const childId = (sub.childId ?? '').trim();
+    if (!childId || byId.has(childId)) continue;
+    const label = nativeSubagentLabel(sub);
+    const status = nativeSubagentStatus(sub);
+    const desc = (sub.description ?? '').trim();
+    const err = (sub.error ?? '').trim();
+    const provider = (sub.provider ?? '').trim() || null;
+    const activityParts: string[] = [];
+    if (err) activityParts.push(err);
+    if (desc && desc !== label) activityParts.push(desc);
+    if (provider) activityParts.push(provider);
+
+    byId.set(childId, {
+      childId,
+      label,
+      status,
+      activity: firstLine(activityParts.join(' · ')),
+      messageCount: null,
+      logPath: null,
+      updatedAtMs: typeof sub.updatedAtMs === 'number' && Number.isFinite(sub.updatedAtMs) ? sub.updatedAtMs : 0,
+      seq: sub.seq,
+      machine: normalizedParentMachine,
+      provider,
+      branch: null,
+      isHelper: false
+    });
+  }
+
+  return [...byId.values()].sort(
+    (left, right) => right.updatedAtMs - left.updatedAtMs || (right.seq ?? 0) - (left.seq ?? 0)
+  );
 }

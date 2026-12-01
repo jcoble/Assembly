@@ -10,7 +10,8 @@ internal sealed record ImportedTranscriptEntry(
     string Text,
     string? ToolName,
     string? ToolState,
-    long TimestampMs);
+    long TimestampMs,
+    string? Command = null);
 
 internal sealed record TranscriptReadResult(
     IReadOnlyList<ImportedTranscriptEntry> Entries,
@@ -32,12 +33,120 @@ internal static class ProviderTranscriptRegistry
     private static readonly IProviderTranscriptAdapter Fallback = new GenericJsonlTranscriptAdapter();
     private static readonly IProviderTranscriptAdapter[] Adapters = [new ClaudeTranscriptAdapter(), new CodexTranscriptAdapter()];
 
+    private static readonly string[] CommandInputKeys = ["command", "cmd", "CommandLine"];
+    private static readonly string[] DetailInputKeys =
+    [
+        "file_path",
+        "path",
+        "pattern",
+        "query",
+        "url",
+        "Url",
+        "description",
+        "TargetFile",
+        "AbsolutePath",
+        "DirectoryPath",
+        "SearchPath",
+        "code"
+    ];
+
     internal static IProviderTranscriptAdapter ForVendorFamily(string? vendorFamily)
     {
         if (string.IsNullOrWhiteSpace(vendorFamily)) return Fallback;
         var trimmed = vendorFamily.Trim();
         return Adapters.FirstOrDefault(adapter => string.Equals(adapter.VendorFamily, trimmed, StringComparison.OrdinalIgnoreCase))
             ?? Fallback;
+    }
+
+    /// <summary>
+    /// Normalizes a native sub-agent identifier from persisted <c>subagent:&lt;child&gt;</c> or compound
+    /// <c>subagent:&lt;parent&gt;:subagent:&lt;child&gt;</c> row IDs down to the bare child transcript ID.
+    /// </summary>
+    internal static string NormalizeChildSessionId(string rawChildId)
+    {
+        var trimmed = rawChildId.Trim();
+        const string compoundMarker = ":subagent:";
+        var compoundIndex = trimmed.LastIndexOf(compoundMarker, StringComparison.Ordinal);
+        if (compoundIndex >= 0)
+        {
+            var suffix = trimmed[(compoundIndex + compoundMarker.Length)..];
+            if (suffix.Length > 0) return suffix;
+        }
+        const string prefix = "subagent:";
+        if (trimmed.StartsWith(prefix, StringComparison.Ordinal))
+        {
+            var suffix = trimmed[prefix.Length..];
+            if (suffix.Length > 0) return suffix;
+        }
+        return trimmed;
+    }
+
+    /// <summary>Extracts a concise summary and optional shell command from a tool input object or JSON/text payload.</summary>
+    internal static (string? Summary, string? Command) ExtractToolDetails(JsonElement input, int maxChars)
+    {
+        if (input.ValueKind == JsonValueKind.String)
+        {
+            var raw = input.GetString()?.Trim();
+            if (string.IsNullOrEmpty(raw)) return (null, null);
+            if (raw.Length >= 2 && raw[0] == '{' && raw[^1] == '}')
+            {
+                try
+                {
+                    using var parsed = JsonDocument.Parse(raw);
+                    if (parsed.RootElement.ValueKind == JsonValueKind.Object)
+                        return ExtractToolDetails(parsed.RootElement, maxChars);
+                }
+                catch (JsonException)
+                {
+                    // Fall through to plain-text tool input preview.
+                }
+            }
+            var firstLine = CollapseSingleLine(raw);
+            return string.IsNullOrEmpty(firstLine) ? (null, null) : (Clip(firstLine, maxChars), null);
+        }
+
+        if (input.ValueKind != JsonValueKind.Object)
+            return (null, null);
+
+        foreach (var key in CommandInputKeys)
+        {
+            if (input.TryGetProperty(key, out var val) && val.ValueKind == JsonValueKind.String)
+            {
+                var line = CollapseSingleLine(val.GetString());
+                if (!string.IsNullOrEmpty(line))
+                {
+                    var clipped = Clip(line, maxChars);
+                    return (clipped, clipped);
+                }
+            }
+        }
+
+        foreach (var key in DetailInputKeys)
+        {
+            if (input.TryGetProperty(key, out var val) && val.ValueKind == JsonValueKind.String)
+            {
+                var line = CollapseSingleLine(val.GetString());
+                if (!string.IsNullOrEmpty(line))
+                    return (Clip(line, maxChars), null);
+            }
+        }
+
+        return (null, null);
+    }
+
+    internal static string StripTaggedBlocks(string text, ReadOnlySpan<(string Open, string Close)> tags)
+    {
+        var cleaned = text;
+        foreach (var (open, close) in tags)
+        {
+            while (cleaned.IndexOf(open, StringComparison.Ordinal) is var start and >= 0)
+            {
+                var end = cleaned.IndexOf(close, start, StringComparison.Ordinal);
+                if (end < 0) break;
+                cleaned = cleaned.Remove(start, end + close.Length - start);
+            }
+        }
+        return cleaned.Trim();
     }
 
     internal static IReadOnlyList<string> ReadTailLines(string path, long maxBytes, CancellationToken ct, out bool fileTruncated)
@@ -107,393 +216,30 @@ internal static class ProviderTranscriptRegistry
             sessionId.Contains("..", StringComparison.Ordinal) || sessionId.Any(char.IsControl))
             throw new CallBadArguments($"Invalid {label}.");
     }
-}
 
-internal sealed class ClaudeTranscriptAdapter : IProviderTranscriptAdapter
-{
-    public string VendorFamily => "claude";
-
-    public string? DiscoverChildTranscript(string providerHome, string parentNativeSessionId, string childSessionId, CancellationToken ct)
+    private static string CollapseSingleLine(string? text)
     {
-        ct.ThrowIfCancellationRequested();
-        var projectsDir = Path.Combine(providerHome, "projects");
-        if (!Directory.Exists(projectsDir)) return null;
-
-        var directNames = new HashSet<string>(StringComparer.Ordinal)
+        if (string.IsNullOrWhiteSpace(text)) return string.Empty;
+        var sb = new StringBuilder(Math.Min(text.Length, 256));
+        var inSpace = false;
+        foreach (var ch in text.Trim())
         {
-            $"agent-{childSessionId}.jsonl",
-            $"{childSessionId}.jsonl"
-        };
-
-        var pending = new Stack<string>();
-        pending.Push(projectsDir);
-        while (pending.Count > 0)
-        {
-            ct.ThrowIfCancellationRequested();
-            var dir = pending.Pop();
-            IEnumerable<string> entries;
-            try { entries = Directory.EnumerateFileSystemEntries(dir); }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { continue; }
-
-            foreach (var entry in entries)
+            if (char.IsWhiteSpace(ch))
             {
-                ct.ThrowIfCancellationRequested();
-                FileSystemInfo info = Directory.Exists(entry) ? new DirectoryInfo(entry) : new FileInfo(entry);
-                if (info.LinkTarget is not null) continue;
-                if (info is DirectoryInfo)
+                if (!inSpace)
                 {
-                    pending.Push(entry);
-                    continue;
-                }
-                var name = Path.GetFileName(entry);
-                if (!directNames.Contains(name)) continue;
-                if (string.IsNullOrWhiteSpace(parentNativeSessionId) ||
-                    entry.Contains(parentNativeSessionId, StringComparison.Ordinal) ||
-                    MatchesParent(entry, parentNativeSessionId, ct))
-                    return entry;
-            }
-        }
-        return null;
-    }
-
-    public TranscriptReadResult ReadEntries(string transcriptPath, string? expectedSessionId, int maxEntries, long maxBytes, int maxTextChars, CancellationToken ct)
-    {
-        var fallbackMs = File.GetLastWriteTimeUtc(transcriptPath) is var dt
-            ? new DateTimeOffset(dt, TimeSpan.Zero).ToUnixTimeMilliseconds()
-            : DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        var lines = ProviderTranscriptRegistry.ReadTailLines(transcriptPath, maxBytes, ct, out var fileTruncated);
-        var entries = new List<ImportedTranscriptEntry>();
-        string? title = null;
-        string? model = null;
-
-        foreach (var line in lines)
-        {
-            ct.ThrowIfCancellationRequested();
-            JsonDocument doc;
-            try { doc = JsonDocument.Parse(line); }
-            catch (JsonException) { continue; }
-
-            using (doc)
-            {
-                var root = doc.RootElement;
-                if (root.ValueKind != JsonValueKind.Object) continue;
-                if (expectedSessionId is not null &&
-                    root.TryGetProperty("sessionId", out var sid) &&
-                    sid.ValueKind == JsonValueKind.String &&
-                    !string.Equals(sid.GetString(), expectedSessionId, StringComparison.Ordinal))
-                    continue;
-
-                if (root.TryGetProperty("isMeta", out var isMeta) && isMeta.ValueKind == JsonValueKind.True)
-                    continue;
-                if (expectedSessionId is not null &&
-                    root.TryGetProperty("isSidechain", out var sidechain) && sidechain.ValueKind == JsonValueKind.True)
-                    continue;
-
-                var type = root.TryGetProperty("type", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() : null;
-                if (type is not ("user" or "assistant")) continue;
-
-                var ts = ProviderTranscriptRegistry.ParseTimestampMs(root, fallbackMs);
-                if (!root.TryGetProperty("message", out var message) || message.ValueKind != JsonValueKind.Object) continue;
-
-                if (type == "assistant" && model is null &&
-                    message.TryGetProperty("model", out var modelEl) && modelEl.ValueKind == JsonValueKind.String)
-                    model = modelEl.GetString();
-
-                var textParts = new List<string>();
-                if (message.TryGetProperty("content", out var content))
-                {
-                    if (content.ValueKind == JsonValueKind.String)
-                    {
-                        textParts.Add(content.GetString() ?? "");
-                    }
-                    else if (content.ValueKind == JsonValueKind.Array)
-                    {
-                        foreach (var block in content.EnumerateArray())
-                        {
-                            if (block.ValueKind != JsonValueKind.Object) continue;
-                            var blockType = block.TryGetProperty("type", out var bt) && bt.ValueKind == JsonValueKind.String ? bt.GetString() : null;
-                            if (blockType == "text" && block.TryGetProperty("text", out var txt) && txt.ValueKind == JsonValueKind.String)
-                            {
-                                textParts.Add(txt.GetString() ?? "");
-                            }
-                            else if (blockType == "tool_use" && block.TryGetProperty("name", out var toolName) && toolName.ValueKind == JsonValueKind.String)
-                            {
-                                entries.Add(new ImportedTranscriptEntry("tool", ProviderTranscriptRegistry.Clip(toolName.GetString() ?? "tool", maxTextChars), toolName.GetString(), "completed", ts));
-                            }
-                        }
-                    }
-                }
-
-                var joined = string.Join("\n\n", textParts.Where(p => !string.IsNullOrWhiteSpace(p)));
-                if (type == "user") joined = StripInjected(joined);
-                joined = ProviderTranscriptRegistry.Clip(joined, maxTextChars);
-                if (string.IsNullOrEmpty(joined)) continue;
-
-                title = ProviderTranscriptRegistry.FirstSafeTitle(title, type, joined);
-                entries.Add(new ImportedTranscriptEntry(type, joined, null, null, ts));
-            }
-        }
-
-        return ProviderTranscriptRegistry.Finish(entries, maxEntries, fileTruncated, title, model);
-    }
-
-    private static bool MatchesParent(string file, string parentId, CancellationToken ct)
-    {
-        try
-        {
-            using var reader = new StreamReader(file, Encoding.UTF8);
-            var first = reader.ReadLine();
-            ct.ThrowIfCancellationRequested();
-            if (string.IsNullOrWhiteSpace(first)) return false;
-            using var doc = JsonDocument.Parse(first);
-            return doc.RootElement.TryGetProperty("sessionId", out var sid) &&
-                sid.ValueKind == JsonValueKind.String &&
-                string.Equals(sid.GetString(), parentId, StringComparison.Ordinal);
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
-        {
-            return false;
-        }
-    }
-
-    private static string StripInjected(string text)
-    {
-        if (text.StartsWith("This session is being continued from a previous conversation", StringComparison.Ordinal))
-            return string.Empty;
-
-        var cleaned = text;
-        ReadOnlySpan<(string Open, string Close)> tags =
-        [
-            ("<task-notification>", "</task-notification>"),
-            ("<system-reminder>", "</system-reminder>"),
-            ("<local-command-stdout>", "</local-command-stdout>")
-        ];
-        foreach (var (open, close) in tags)
-        {
-            while (cleaned.IndexOf(open, StringComparison.Ordinal) is var start and >= 0)
-            {
-                var end = cleaned.IndexOf(close, start, StringComparison.Ordinal);
-                if (end < 0) break;
-                cleaned = cleaned.Remove(start, end + close.Length - start);
-            }
-        }
-        return cleaned.Trim();
-    }
-}
-
-internal sealed class CodexTranscriptAdapter : IProviderTranscriptAdapter
-{
-    public string VendorFamily => "codex";
-
-    public string? DiscoverChildTranscript(string providerHome, string parentNativeSessionId, string childSessionId, CancellationToken ct)
-    {
-        ct.ThrowIfCancellationRequested();
-        foreach (var folder in new[] { Path.Combine(providerHome, "sessions"), Path.Combine(providerHome, "archived_sessions") })
-        {
-            if (!Directory.Exists(folder)) continue;
-            var suffix = $"{childSessionId}.jsonl";
-            var pending = new Stack<string>();
-            pending.Push(folder);
-            while (pending.Count > 0)
-            {
-                ct.ThrowIfCancellationRequested();
-                var dir = pending.Pop();
-                IEnumerable<string> entries;
-                try { entries = Directory.EnumerateFileSystemEntries(dir); }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException) { continue; }
-                foreach (var entry in entries)
-                {
-                    ct.ThrowIfCancellationRequested();
-                    FileSystemInfo info = Directory.Exists(entry) ? new DirectoryInfo(entry) : new FileInfo(entry);
-                    if (info.LinkTarget is not null) continue;
-                    if (info is DirectoryInfo) { pending.Push(entry); continue; }
-                    if (Path.GetFileName(entry).EndsWith(suffix, StringComparison.Ordinal) &&
-                        MatchesParent(entry, parentNativeSessionId, ct))
-                        return entry;
+                    sb.Append(' ');
+                    inSpace = true;
                 }
             }
-        }
-        return null;
-    }
-
-    private const int HeaderScanBytes = 64 * 1024;
-
-    public TranscriptReadResult ReadEntries(string transcriptPath, string? expectedSessionId, int maxEntries, long maxBytes, int maxTextChars, CancellationToken ct)
-    {
-        var fallbackMs = File.GetLastWriteTimeUtc(transcriptPath) is var dt
-            ? new DateTimeOffset(dt, TimeSpan.Zero).ToUnixTimeMilliseconds()
-            : DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        var lines = ProviderTranscriptRegistry.ReadTailLines(transcriptPath, maxBytes, ct, out var fileTruncated);
-        var entries = new List<ImportedTranscriptEntry>();
-        string? title = null;
-        string? model = null;
-
-        if (fileTruncated)
-            model = InspectHeader(transcriptPath, expectedSessionId, ct);
-
-        foreach (var line in lines)
-        {
-            ct.ThrowIfCancellationRequested();
-            JsonDocument doc;
-            try { doc = JsonDocument.Parse(line); }
-            catch (JsonException) { continue; }
-
-            using (doc)
+            else
             {
-                var root = doc.RootElement;
-                if (root.ValueKind != JsonValueKind.Object) continue;
-                var type = root.TryGetProperty("type", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() : null;
-                var ts = ProviderTranscriptRegistry.ParseTimestampMs(root, fallbackMs);
-
-                if (!root.TryGetProperty("payload", out var payload) || payload.ValueKind != JsonValueKind.Object) continue;
-
-                if (type == "session_meta")
-                {
-                    if (expectedSessionId is not null &&
-                        payload.TryGetProperty("id", out var metaId) && metaId.ValueKind == JsonValueKind.String &&
-                        !string.Equals(metaId.GetString(), expectedSessionId, StringComparison.Ordinal))
-                        throw new CallFailed("Transcript file belongs to a different session.", "transcript_mismatch");
-                    continue;
-                }
-                if (type == "turn_context" && model is null &&
-                    payload.TryGetProperty("model", out var turnModel) && turnModel.ValueKind == JsonValueKind.String)
-                {
-                    model = turnModel.GetString();
-                    continue;
-                }
-
-                if (type == "event_msg")
-                {
-                    var payloadType = payload.TryGetProperty("type", out var pt) && pt.ValueKind == JsonValueKind.String ? pt.GetString() : null;
-                    if (payloadType is "user_message" or "agent_message" &&
-                        payload.TryGetProperty("message", out var msg) && msg.ValueKind == JsonValueKind.String)
-                    {
-                        var role = payloadType == "user_message" ? "user" : "assistant";
-                        var clipped = ProviderTranscriptRegistry.Clip(msg.GetString() ?? "", maxTextChars);
-                        if (!string.IsNullOrEmpty(clipped))
-                        {
-                            title = ProviderTranscriptRegistry.FirstSafeTitle(title, role, clipped);
-                            entries.Add(new ImportedTranscriptEntry(role, clipped, null, null, ts));
-                        }
-                    }
-                    continue;
-                }
-
-                if (type == "response_item")
-                {
-                    var payloadType = payload.TryGetProperty("type", out var pt) && pt.ValueKind == JsonValueKind.String ? pt.GetString() : null;
-                    if (payloadType == "function_call" &&
-                        payload.TryGetProperty("name", out var toolName) && toolName.ValueKind == JsonValueKind.String)
-                    {
-                        entries.Add(new ImportedTranscriptEntry("tool", ProviderTranscriptRegistry.Clip(toolName.GetString() ?? "tool", maxTextChars), toolName.GetString(), "completed", ts));
-                    }
-                    else if (payloadType == "message" &&
-                             payload.TryGetProperty("role", out var roleEl) && roleEl.ValueKind == JsonValueKind.String &&
-                             roleEl.GetString() is "user" or "assistant" &&
-                             payload.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.Array)
-                    {
-                        var role = roleEl.GetString()!;
-                        var textParts = new List<string>();
-                        foreach (var block in content.EnumerateArray())
-                        {
-                            if (block.ValueKind != JsonValueKind.Object) continue;
-                            var bt = block.TryGetProperty("type", out var bte) && bte.ValueKind == JsonValueKind.String ? bte.GetString() : null;
-                            if (bt is "input_text" or "output_text" or "text" &&
-                                block.TryGetProperty("text", out var txt) && txt.ValueKind == JsonValueKind.String)
-                                textParts.Add(txt.GetString() ?? "");
-                        }
-                        var clipped = ProviderTranscriptRegistry.Clip(string.Join("\n\n", textParts), maxTextChars);
-                        if (!string.IsNullOrEmpty(clipped))
-                        {
-                            // Avoid duplicating identical consecutive event_msg + response_item lines.
-                            if (entries.Count == 0 || entries[^1].Role != role || entries[^1].Text != clipped)
-                            {
-                                title = ProviderTranscriptRegistry.FirstSafeTitle(title, role, clipped);
-                                entries.Add(new ImportedTranscriptEntry(role, clipped, null, null, ts));
-                            }
-                        }
-                    }
-                }
+                sb.Append(ch);
+                inSpace = false;
             }
+            if (sb.Length >= 1024) break;
         }
-
-        return ProviderTranscriptRegistry.Finish(entries, maxEntries, fileTruncated, title, model);
-    }
-
-    private static string? InspectHeader(string transcriptPath, string? expectedSessionId, CancellationToken ct)
-    {
-        using var stream = new FileStream(transcriptPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-        var readLen = (int)Math.Min(stream.Length, HeaderScanBytes);
-        if (readLen <= 0) return null;
-
-        var buffer = new byte[readLen];
-        var filled = 0;
-        while (filled < readLen)
-        {
-            ct.ThrowIfCancellationRequested();
-            var n = stream.Read(buffer, filled, readLen - filled);
-            if (n == 0) break;
-            filled += n;
-        }
-
-        string? model = null;
-        var seenMeta = false;
-        using var reader = new StreamReader(new MemoryStream(buffer, 0, filled, writable: false), Encoding.UTF8);
-        while (reader.ReadLine() is { } line)
-        {
-            ct.ThrowIfCancellationRequested();
-            if (string.IsNullOrWhiteSpace(line)) continue;
-            JsonDocument doc;
-            try { doc = JsonDocument.Parse(line); }
-            catch (JsonException) { continue; }
-
-            using (doc)
-            {
-                var root = doc.RootElement;
-                if (root.ValueKind != JsonValueKind.Object) continue;
-                var type = root.TryGetProperty("type", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() : null;
-                if (!root.TryGetProperty("payload", out var payload) || payload.ValueKind != JsonValueKind.Object) continue;
-
-                if (type == "session_meta")
-                {
-                    seenMeta = true;
-                    if (expectedSessionId is not null &&
-                        payload.TryGetProperty("id", out var metaId) && metaId.ValueKind == JsonValueKind.String &&
-                        !string.Equals(metaId.GetString(), expectedSessionId, StringComparison.Ordinal))
-                        throw new CallFailed("Transcript file belongs to a different session.", "transcript_mismatch");
-                }
-                else if (type == "turn_context" && model is null &&
-                         payload.TryGetProperty("model", out var turnModel) && turnModel.ValueKind == JsonValueKind.String)
-                {
-                    model = turnModel.GetString();
-                }
-
-                if (seenMeta && model is not null) break;
-            }
-        }
-        return model;
-    }
-
-    private static bool MatchesParent(string file, string parentId, CancellationToken ct)
-    {
-        if (string.IsNullOrWhiteSpace(parentId)) return true;
-        try
-        {
-            using var reader = new StreamReader(file, Encoding.UTF8);
-            var first = reader.ReadLine();
-            ct.ThrowIfCancellationRequested();
-            if (string.IsNullOrWhiteSpace(first)) return false;
-            using var doc = JsonDocument.Parse(first);
-            if (!doc.RootElement.TryGetProperty("payload", out var payload) || payload.ValueKind != JsonValueKind.Object)
-                return false;
-            if (payload.TryGetProperty("parent_thread_id", out var parent) && parent.ValueKind == JsonValueKind.String)
-                return string.Equals(parent.GetString(), parentId, StringComparison.Ordinal);
-            return false;
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
-        {
-            return false;
-        }
+        return sb.ToString().Trim();
     }
 }
 

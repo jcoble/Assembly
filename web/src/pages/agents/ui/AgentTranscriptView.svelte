@@ -60,6 +60,8 @@
   let activeKey = '';
   let refreshInFlight = false;
   let refreshQueued = false;
+  let refreshRunSeq = 0;
+  let lastSeenRevision = '';
   let loadedAllOlder = false;
   let loadedOlderEntries: ChildTranscriptEntryDto[] = [];
 
@@ -101,6 +103,7 @@
       refreshQueued = true;
       return;
     }
+    const runId = ++refreshRunSeq;
     refreshInFlight = true;
     try {
       do {
@@ -125,7 +128,7 @@
         }
       } while (refreshQueued && activeKey === key);
     } finally {
-      refreshInFlight = false;
+      if (refreshRunSeq === runId) refreshInFlight = false;
     }
   }
 
@@ -196,15 +199,20 @@
       copiedSeq = null;
       refreshInFlight = false;
       refreshQueued = false;
+      lastSeenRevision = '';
       loadedAllOlder = false;
       loadedOlderEntries = [];
 
       void runRefresh(parentId, childId, childMachine);
-      const unsubscribe = subscribeChildTranscriptUpdates(childId, () => {
-        if (activeKey === key) {
-          void runRefresh(parentId, childId, childMachine);
-        }
-      });
+      const unsubscribe = subscribeChildTranscriptUpdates(
+        childId,
+        () => {
+          if (activeKey === key) {
+            void runRefresh(parentId, childId, childMachine);
+          }
+        },
+        childMachine
+      );
 
       return () => {
         unsubscribe();
@@ -215,11 +223,15 @@
     });
   });
 
-  // For remote child sessions (and Engine status transitions), refresh cleanly when metadata updates.
-  let lastSeenRevision = '';
+  // Refresh cleanly whenever row metadata transitions (status, activity, seq, timestamp).
   $effect(() => {
-    if (!visible) return;
-    const rev = `${parentSessionId}:${row.childId}:${row.updatedAtMs}:${row.status}:${row.activity ?? ''}`;
+    if (!visible) {
+      untrack(() => {
+        lastSeenRevision = '';
+      });
+      return;
+    }
+    const rev = `${parentSessionId}:${row.childId}:${row.updatedAtMs}:${row.seq ?? 0}:${row.status}:${row.activity ?? ''}:${row.label}`;
     const parentId = parentSessionId;
     const childId = row.childId;
     const childMachine = targetMachine;

@@ -23,8 +23,8 @@
     countAgentMailUnread,
     createAgentMailUnreadTracker
   } from '@/features/agent-mail';
-  import { engineStreamStore, socketConnectionStore } from '@/shared/api';
-  import { parseRemoteWorkspacePath } from '@/shared/lib';
+  import { engineStreamStore, isSocketAbort, socketConnectionStore } from '@/shared/api';
+  import { createAbortScope, parseRemoteWorkspacePath } from '@/shared/lib';
   import { workbenchNavigationStore } from '@/shared/routing';
   import { Button } from '@/shared/ui/button';
   import { Chip } from '@/shared/ui/chip';
@@ -32,6 +32,11 @@
   import { PanelHeader } from '@/shared/ui/panel-header';
   import { ScrollArea } from '@/shared/ui/scroll-area';
   import { SegmentedControl } from '@/shared/ui/segmented-control';
+  import {
+    listSessionSubagents,
+    subscribeSessionSubagents,
+    type SessionSubagentDto
+  } from '../api/agentsSocket';
   import {
     AGENT_STATUS_TONE,
     AGENT_STATUS_WORD,
@@ -74,6 +79,42 @@
   let view = $state<'session' | 'workflows' | 'messages' | 'inbox'>('session');
   let selectedChildId = $state<string | null>(null);
   let inboxStepCountOverride = $state<number | null>(null);
+  let nativeSubagents = $state<SessionSubagentDto[]>([]);
+
+  const subagentsScope = createAbortScope();
+  let activeSubagentsKey = '';
+  let lastLoadedSubagentsKey = '';
+  let subagentsInFlight = false;
+  let subagentsQueued = false;
+  let subagentsRunSeq = 0;
+
+  async function refreshNativeSubagents(parentId: string, parentMachine: string | null): Promise<void> {
+    const key = `${parentId}:${parentMachine ?? ''}`;
+    if (subagentsInFlight) {
+      subagentsQueued = true;
+      return;
+    }
+    const runId = ++subagentsRunSeq;
+    subagentsInFlight = true;
+    try {
+      do {
+        subagentsQueued = false;
+        const signal = subagentsScope.next();
+        try {
+          const result = await listSessionSubagents(
+            { parentSessionId: parentId, machine: parentMachine },
+            { signal, key: `agents:listSubagents:${parentId}` }
+          );
+          if (signal.aborted || activeSubagentsKey !== key) return;
+          nativeSubagents = Array.isArray(result.subagents) ? result.subagents : [];
+        } catch (cause) {
+          if (signal.aborted || isSocketAbort(cause) || activeSubagentsKey !== key) return;
+        }
+      } while (subagentsQueued && activeSubagentsKey === key);
+    } finally {
+      if (subagentsRunSeq === runId) subagentsInFlight = false;
+    }
+  }
 
   const localMachine = $derived(socketConnectionStore.localEngineMachine);
   const selectedSession = $derived(sessionSelectionStore.selected);
@@ -114,9 +155,72 @@
     untrack(() => {
       return () => {
         unreadTracker.dispose();
+        subagentsScope.dispose();
       };
     })
   );
+
+  // Load and live-subscribe to provider-native sub-agents for the active parent session (local & remote).
+  $effect(() => {
+    if (!visible || view !== 'session' || !ownedId) {
+      untrack(() => {
+        activeSubagentsKey = '';
+        subagentsScope.next();
+      });
+      return;
+    }
+    const parentId = ownedId;
+    const parentMachine = machine;
+    const key = `${parentId}:${parentMachine ?? ''}`;
+    return untrack(() => {
+      if (lastLoadedSubagentsKey !== key) {
+        nativeSubagents = [];
+        lastLoadedSubagentsKey = key;
+      }
+      activeSubagentsKey = key;
+      subagentsInFlight = false;
+      subagentsQueued = false;
+      void refreshNativeSubagents(parentId, parentMachine);
+      const unsubscribe = subscribeSessionSubagents(
+        parentId,
+        () => {
+          if (activeSubagentsKey === key) {
+            void refreshNativeSubagents(parentId, parentMachine);
+          }
+        },
+        parentMachine
+      );
+      return () => {
+        unsubscribe();
+        subagentsScope.next();
+        if (activeSubagentsKey === key) activeSubagentsKey = '';
+      };
+    });
+  });
+
+  // Safety refresh when the parent session's status/timestamp changes while viewing Session agents.
+  let lastParentMetaRev = '';
+  $effect(() => {
+    if (!visible || view !== 'session' || !ownedId) {
+      untrack(() => {
+        lastParentMetaRev = '';
+      });
+      return;
+    }
+    const parentId = ownedId;
+    const parentMachine = machine;
+    const rev = `${parentId}:${selectedSession?.status ?? ''}:${selectedSession?.updatedAt ?? ''}`;
+    untrack(() => {
+      if (!lastParentMetaRev || !lastParentMetaRev.startsWith(`${parentId}:`)) {
+        lastParentMetaRev = rev;
+        return;
+      }
+      if (rev !== lastParentMetaRev) {
+        lastParentMetaRev = rev;
+        void refreshNativeSubagents(parentId, parentMachine);
+      }
+    });
+  });
 
   let lastMailRev = -1;
   $effect(() => {
@@ -185,6 +289,8 @@
           parentSessionId: ownedId,
           sessions: sessionDirectoryStore.list,
           engineChildren,
+          nativeSubagents,
+          parentMachine: machine,
           waitingSessionIds: openNeedSessionIds,
           localMachine
         })

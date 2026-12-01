@@ -113,7 +113,8 @@ internal static class AgentsTranscriptRows
         {
             var maxChars = entry.Role == "tool" ? MaxToolTextChars : AgentsTranscriptFeature.MaxEntryChars;
             var clipped = ProviderTranscriptRegistry.Clip(entry.Text, maxChars);
-            projected.Add(new ChildTranscriptEntry(seq++, entry.Role, clipped, entry.ToolName, entry.ToolState, entry.TimestampMs));
+            var command = entry.Command is null ? null : ProviderTranscriptRegistry.Clip(entry.Command, MaxToolTextChars);
+            projected.Add(new ChildTranscriptEntry(seq++, entry.Role, clipped, entry.ToolName, entry.ToolState, entry.TimestampMs, Command: command));
         }
         projected.Reverse();
         var truncated = false;
