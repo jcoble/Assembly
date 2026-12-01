@@ -439,3 +439,101 @@ fn scroll_only_change_arms_flush_and_outgoing_flushes_survive_session_switch(
         });
     });
 }
+
+/// Kind 2 regression test: mirrored remote sessions whose local `session_info.checkout_root` is `NULL`
+/// fall back to `FileOwnership.checkout_root` for `effective_checkout_root()` and `effective_workspace_key()`,
+/// and retain that resolved `owner` across warm LRU session switches.
+#[gpui::test]
+fn mirrored_remote_session_uses_owner_checkout_root_and_preserves_owner_across_warm_switch(
+    cx: &mut TestAppContext,
+) {
+    use crate::features::files::entry::FileOwnership;
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        SelectedSession::init(cx);
+        let _ = FolderTouched::global(cx);
+    });
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let content = cx.new(|_| EmptyView);
+        gpui_kit::base::Root::new(content, window, cx)
+    });
+
+    let pane = cx.update(|window, cx| cx.new(|cx| HybridFilesPane::new(window, cx)));
+    cx.update(|window, cx| {
+        pane.update(cx, |pane, cx| {
+            let remote_target = FilesTarget {
+                session_id: Some("rem-verify-01".into()),
+                machine: Some("workbox-test".into()),
+                checkout_root: None,
+                folder_view_id: None,
+                read_only_reason: None,
+            };
+            pane.set_visible(true, cx);
+            pane.set_target(remote_target.clone(), window, cx);
+            assert_eq!(pane.effective_checkout_root(), None);
+            assert_eq!(pane.effective_workspace_key(), None);
+
+            // Simulate `files/owner` completing during cold load for the mirrored remote session.
+            let mut dirs = HashMap::new();
+            dirs.insert("".into(), listing(vec![entry("README.md", false)]));
+            pane.owner = Some(FileOwnership {
+                machine: "workbox-test-engine".into(),
+                checkout_root: "/tmp/remote-repo".into(),
+                remote_session_id: "rem-verify-01".into(),
+                file: None,
+            });
+            pane.tree.restore_atomic(dirs, Vec::<String>::new());
+
+            assert_eq!(pane.effective_checkout_root(), Some("/tmp/remote-repo"));
+            assert_eq!(
+                pane.effective_workspace_key(),
+                Some(WorkspaceKey {
+                    machine: "workbox-test".into(),
+                    session_id: "rem-verify-01".into(),
+                    checkout_root: "/tmp/remote-repo".into(),
+                })
+            );
+
+            // Switch away to a local session, then switch back (warm cache hit): `owner` must be restored
+            // immediately on frame 1 so `openFile` and `workspaces/save` keep `/tmp/remote-repo`.
+            pane.set_target(
+                FilesTarget {
+                    session_id: Some("local-01".into()),
+                    machine: Some("local".into()),
+                    checkout_root: Some("/local-repo".into()),
+                    folder_view_id: None,
+                    read_only_reason: None,
+                },
+                window,
+                cx,
+            );
+            assert_eq!(pane.effective_checkout_root(), Some("/local-repo"));
+
+            pane.set_target(remote_target, window, cx);
+            assert_eq!(pane.effective_checkout_root(), Some("/tmp/remote-repo"));
+            assert_eq!(
+                pane.effective_workspace_key(),
+                Some(WorkspaceKey {
+                    machine: "workbox-test".into(),
+                    session_id: "rem-verify-01".into(),
+                    checkout_root: "/tmp/remote-repo".into(),
+                })
+            );
+
+            // Folder views never persist workspace snapshots even when `owner` is present.
+            pane.set_target(
+                FilesTarget {
+                    session_id: None,
+                    machine: Some("workbox-test".into()),
+                    checkout_root: Some("/tmp/remote-repo".into()),
+                    folder_view_id: Some("view:7031:2f746d70".into()),
+                    read_only_reason: None,
+                },
+                window,
+                cx,
+            );
+            assert_eq!(pane.effective_workspace_key(), None);
+        });
+    });
+}

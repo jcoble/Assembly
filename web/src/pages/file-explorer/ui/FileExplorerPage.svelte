@@ -43,6 +43,9 @@
     type ExplorerCheckoutOption
   } from '../api/fileExplorerSocket';
   import FileHistoryPane from './FileHistoryPane.svelte';
+  import FilesConfirmDialog, {
+    type FilesConfirmDialogRequest
+  } from './FilesConfirmDialog.svelte';
   import FilesContextMenu, {
     type NativeFilesContextMenuRequest
   } from './FilesContextMenu.svelte';
@@ -68,14 +71,10 @@
   let checkoutBusy = $state(false);
   let checkoutError = $state<string | null>(null);
   let contextMenu = $state<NativeFilesContextMenuRequest | null>(null);
-  let confirmDialog = $state<{
-    kind: 'delete' | 'rename-dirty';
-    path: string;
-    isDirectory: boolean;
-    dirty: boolean;
-  } | null>(null);
+  let confirmDialog = $state<FilesConfirmDialogRequest | null>(null);
   let selectedPath = $state<string | null>(null);
   let selectedIsDirectory = $state(false);
+  let resolvedCheckoutRoot = $state<string | null>(null);
   let fileHistoryOpen = $state(false);
   let lastTargetPayload = '';
   let lastSignalRevision = untrack(() => workbenchSignalsStore.fileTreeRevision);
@@ -99,7 +98,9 @@
       : ''
   );
 
-  const effectiveTarget = $derived.by((): WorkbenchTarget | null => {
+  // Target pushed to GPUI `SetFilesTarget` (kept free of `resolvedCheckoutRoot` so owner resolution never
+  // bounces GPUI's `FilesTarget::identity_changed`).
+  const nativeTarget = $derived.by((): WorkbenchTarget | null => {
     if (!baseTarget) return null;
     if (
       inspectedCheckout &&
@@ -114,6 +115,19 @@
       };
     }
     return baseTarget;
+  });
+
+  // Target used by SvelteKit features (`FileHistoryPane`, `gitFileHistory`, `isPathDirty`, `onOpenFile`),
+  // enriching mirrored remote sessions with the `checkoutRoot` resolved locally by GPUI via `files/owner`.
+  const effectiveTarget = $derived.by((): WorkbenchTarget | null => {
+    if (
+      nativeTarget?.kind === 'session' &&
+      !nativeTarget.checkoutRoot &&
+      resolvedCheckoutRoot
+    ) {
+      return { ...nativeTarget, checkoutRoot: resolvedCheckoutRoot };
+    }
+    return nativeTarget;
   });
 
   const workingInFolder = $derived(
@@ -180,13 +194,14 @@
     confirmDialog = null;
     selectedPath = null;
     selectedIsDirectory = false;
+    resolvedCheckoutRoot = null;
   });
 
   // Sync target BEFORE registering `#native-files-slot` so returning to Files after switching sessions
   // never emits `Slot { files_hole }` ahead of `SetFilesTarget` (eliminating a 1-frame stale-session flash).
   $effect(() => {
     if (!nativeHost) return;
-    const target = effectiveTarget;
+    const target = nativeTarget;
     const ro = readOnlyReason;
     const payload = target
       ? target.kind === 'session'
@@ -271,6 +286,9 @@
       } else if (event.type === 'filesSelectedPath') {
         selectedPath = event.path;
         selectedIsDirectory = event.isDirectory;
+        if (event.checkoutRoot) {
+          resolvedCheckoutRoot = event.checkoutRoot;
+        }
       }
     });
   });
@@ -446,34 +464,11 @@
     {/if}
 
     {#if confirmDialog}
-      <div
-        class="modal-scrim"
-        role="presentation"
-        data-occludes-chat
-        onpointerdown={(event) => {
-          if (event.target === event.currentTarget) confirmDialog = null;
-        }}
-      >
-        <div class="modal-card" role="dialog" aria-modal="true" data-occludes-chat>
-          <h3>{confirmDialog.kind === 'delete' ? 'Move to Trash?' : 'Unsaved editor changes'}</h3>
-          <p class="modal-path">{confirmDialog.path}</p>
-          {#if confirmDialog.dirty}
-            <p class="modal-warning">
-              This file has unsaved changes in an open editor tab. Save or discard them first to avoid losing edits.
-            </p>
-          {/if}
-          <div class="modal-actions">
-            <Button size="sm" variant="ghost" onclick={() => (confirmDialog = null)}>Cancel</Button>
-            <Button
-              size="sm"
-              variant={confirmDialog.kind === 'delete' ? 'destructive' : 'default'}
-              onclick={confirmModalAction}
-            >
-              {confirmDialog.kind === 'delete' ? 'Move to Trash' : 'Rename anyway'}
-            </Button>
-          </div>
-        </div>
-      </div>
+      <FilesConfirmDialog
+        dialog={confirmDialog}
+        onConfirm={confirmModalAction}
+        onCancel={() => (confirmDialog = null)}
+      />
     {/if}
   {:else}
     <div class="standalone-empty">
@@ -537,57 +532,5 @@
     color: var(--color-text-3);
     font-size: 12.5px;
     line-height: 1.45;
-  }
-
-  .modal-scrim {
-    position: fixed;
-    inset: 0;
-    z-index: 310;
-    background: var(--color-scrim);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 16px;
-  }
-
-  .modal-card {
-    width: min(360px, 100%);
-    padding: 16px;
-    border-radius: var(--radius-md);
-    border: 1px solid var(--color-border);
-    background: var(--menu-surface);
-    box-shadow: var(--shadow-lg);
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-  }
-
-  .modal-card h3 {
-    margin: 0;
-    font-size: 14px;
-    font-weight: 600;
-    color: var(--color-text);
-  }
-
-  .modal-path {
-    margin: 0;
-    font-family: var(--font-mono);
-    font-size: 12px;
-    color: var(--color-text-2);
-    word-break: break-all;
-  }
-
-  .modal-warning {
-    margin: 0;
-    font-size: 12px;
-    line-height: 1.4;
-    color: var(--color-attention);
-  }
-
-  .modal-actions {
-    display: flex;
-    justify-content: flex-end;
-    gap: 8px;
-    margin-top: 4px;
   }
 </style>

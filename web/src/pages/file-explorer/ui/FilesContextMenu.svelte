@@ -83,11 +83,12 @@
 
   const position = $derived.by(() => {
     const menuWidth = 210;
-    const menuHeight = items.length * 29 + 24;
+    const separatorCount = items.filter((item) => item.separatorBefore).length;
+    const menuHeight = items.length * 30 + separatorCount * 10 + 16;
     const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
     const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
     const left = Math.max(8, Math.min(menu.x, vw - menuWidth - 8));
-    const top = Math.max(8, Math.min(menu.y, vh - menuHeight - 8));
+    const top = Math.max(8, Math.min(menu.y, vh - menuHeight - 16));
     return { left, top };
   });
 </script>

@@ -128,7 +128,7 @@ impl HybridFilesPane {
                 "type": "openFile",
                 "sessionId": self.target.session_id,
                 "machine": self.target.machine,
-                "checkoutRoot": self.target.checkout_root,
+                "checkoutRoot": self.effective_checkout_root(),
                 "folderViewId": self.target.folder_view_id,
                 "path": path,
                 "pin": pin,
@@ -161,18 +161,25 @@ impl HybridFilesPane {
         );
     }
 
-    /// Emits `filesSelectedPath` so SvelteKit's collapsible `FileHistoryPane` tracks the active selection.
+    /// Emits `filesSelectedPath` so SvelteKit's collapsible `FileHistoryPane` tracks the active selection
+    /// and receives the resolved `checkoutRoot` for mirrored remote sessions.
     pub(super) fn emit_selected_path(&self, cx: &App) {
-        let is_dir = self
-            .selected
-            .as_deref()
-            .and_then(|path| self.tree.entry_state(path))
-            .is_some_and(|(dir, _)| dir);
+        self.emit_selected_path_with(None, cx);
+    }
+
+    pub(super) fn emit_selected_path_with(&self, is_dir_override: Option<bool>, cx: &App) {
+        let is_dir = is_dir_override.unwrap_or_else(|| {
+            self.selected
+                .as_deref()
+                .and_then(|path| self.tree.entry_state(path))
+                .is_some_and(|(dir, _)| dir)
+        });
         SharedWebView::push_hybrid_event(
             &json!({
                 "type": "filesSelectedPath",
                 "path": self.selected,
                 "isDirectory": is_dir,
+                "checkoutRoot": self.effective_checkout_root(),
             }),
             cx,
         );

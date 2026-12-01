@@ -12,6 +12,7 @@ use super::actions::{FilesClipboard, InlineAction, InlineActionKind};
 use super::cache::{CachedWorkspace, FilesTreeCache};
 use super::persistence::FilesTreePrefs;
 use super::search::HybridFilesSearch;
+pub use super::target::FilesTarget;
 use crate::core::socket::client::SocketClient;
 use crate::core::socket::connection_state::ConnectionState;
 use crate::core::socket::row_source::ExpectedRowSource;
@@ -21,86 +22,6 @@ use crate::core::state::workspace_panes::WorkspaceKey;
 use crate::features::files::entry::FileOwnership;
 use crate::features::files::file_tree::{FileTree, RevealStep};
 use crate::features::files::tree_codec::TreeSnapshot;
-
-/// Target currently shown by `HybridFilesPane`, pushed from SvelteKit (`HybridIpcMessage::SetFilesTarget`).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct FilesTarget {
-    pub session_id: Option<String>,
-    pub machine: Option<String>,
-    pub checkout_root: Option<String>,
-    pub folder_view_id: Option<String>,
-    pub read_only_reason: Option<String>,
-}
-
-impl FilesTarget {
-    /// The string sent in `files/*` RPCs' `session` field: either a `view:...` folder view or a session ID.
-    pub fn rpc_session(&self) -> Option<&str> {
-        self.folder_view_id
-            .as_deref()
-            .filter(|id| !id.is_empty())
-            .or_else(|| self.session_id.as_deref().filter(|id| !id.is_empty()))
-    }
-
-    pub fn is_folder_view(&self) -> bool {
-        self.folder_view_id
-            .as_deref()
-            .is_some_and(|id| !id.is_empty())
-    }
-
-    pub fn is_local(&self) -> bool {
-        self.machine
-            .as_deref()
-            .is_none_or(|name| name.is_empty() || name == "local")
-    }
-
-    /// Stable in-memory LRU cache key for this session checkout or folder view.
-    pub fn cache_key(&self) -> Option<String> {
-        if let Some(view) = self.folder_view_id.as_deref().filter(|id| !id.is_empty()) {
-            return Some(format!("view:{view}"));
-        }
-        let session = self.session_id.as_deref().filter(|id| !id.is_empty())?;
-        let machine = self
-            .machine
-            .as_deref()
-            .filter(|m| !m.is_empty())
-            .unwrap_or("local");
-        let root = self.checkout_root.as_deref().unwrap_or("");
-        Some(format!("session:{machine}:{session}:{root}"))
-    }
-
-    /// Workspace persistence key matching `workbenchTargetWorkspaceKey` on the SvelteKit side, or `None` for
-    /// folder views and unmaterialized checkouts (which use LRU cache only and skip `workspaces/*`).
-    pub fn workspace_key(&self) -> Option<WorkspaceKey> {
-        if self.is_folder_view() {
-            return None;
-        }
-        let session_id = self.session_id.as_deref().filter(|id| !id.is_empty())?;
-        let checkout_root = self.checkout_root.as_deref().filter(|r| !r.is_empty())?;
-        let machine = self
-            .machine
-            .as_deref()
-            .filter(|m| !m.is_empty())
-            .unwrap_or("local");
-        Some(WorkspaceKey {
-            machine: machine.to_string(),
-            session_id: session_id.to_string(),
-            checkout_root: checkout_root.to_string(),
-        })
-    }
-
-    /// True when the inspected folder/session itself changed (ignoring `read_only_reason` updates).
-    pub fn identity_changed(&self, other: &Self) -> bool {
-        self.session_id != other.session_id
-            || self.machine != other.machine
-            || self.checkout_root != other.checkout_root
-            || self.folder_view_id != other.folder_view_id
-    }
-}
-
-/// True when the backend refusal means the session checkout has not been created on disk yet.
-pub(super) fn is_unmaterialized_error(message: &str) -> bool {
-    message.contains("first message") || message.contains("has no folder")
-}
 
 /// Native GPUIKit Files view hosted inside `#native-files-slot`.
 pub struct HybridFilesPane {
@@ -358,9 +279,20 @@ impl HybridFilesPane {
     }
 
     pub(super) fn set_selected(&mut self, path: Option<String>, cx: &mut Context<Self>) {
+        self.set_selected_with_kind(path, None, cx);
+    }
+
+    /// Updates selection and pushes `filesSelectedPath` with an optional pre-refresh `is_directory` override
+    /// (so newly created/renamed folders are not momentarily treated as files before the tree refreshes).
+    pub(super) fn set_selected_with_kind(
+        &mut self,
+        path: Option<String>,
+        is_dir_override: Option<bool>,
+        cx: &mut Context<Self>,
+    ) {
         if self.selected != path {
             self.selected = path;
-            self.emit_selected_path(cx);
+            self.emit_selected_path_with(is_dir_override, cx);
             self.mark_workspace_dirty(cx);
         }
     }
@@ -546,6 +478,29 @@ impl HybridFilesPane {
         }
     }
 
+    /// Effective checkout root for `openFile`, `filesSelectedPath`, and SQLite workspace persistence: prefers
+    /// `target.checkout_root`, falling back to `owner.checkout_root` resolved via `files/owner` for mirrored
+    /// remote sessions whose local `session_info.checkout_root` row is `NULL`.
+    pub(super) fn effective_checkout_root(&self) -> Option<&str> {
+        self.target
+            .checkout_root
+            .as_deref()
+            .filter(|root| !root.is_empty())
+            .or_else(|| {
+                self.owner
+                    .as_ref()
+                    .map(|owner| owner.checkout_root.as_str())
+                    .filter(|root| !root.is_empty())
+            })
+    }
+
+    /// Workspace persistence key using `effective_checkout_root()` so remote mirrored sessions persist and
+    /// restore their expanded folders, selection, and scroll offset identically to local sessions.
+    pub(super) fn effective_workspace_key(&self) -> Option<WorkspaceKey> {
+        self.target
+            .workspace_key_for_root(self.effective_checkout_root())
+    }
+
     pub(super) fn snapshot_into_cache(&mut self) {
         if !self.tree.is_root_loaded() {
             return;
@@ -562,7 +517,8 @@ impl HybridFilesPane {
                 self.current_scroll_y(),
                 self.include_excluded,
                 self.descending,
-            ),
+            )
+            .with_owner(self.owner.clone()),
         );
     }
 

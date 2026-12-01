@@ -159,3 +159,31 @@ fn shape_rects_cut_multi_hole_including_files_hole_while_preserving_occluders() 
     assert!(!rect_contains_point(&rects, 1420, 120));
     assert!(rect_contains_point(&rects, 1520, 300));
 }
+
+/// Kind 2 regression test: parent GPUI X11 window ID extraction and lock-free `LinuxShapeState` storage
+/// preserve valid XCB/Xlib handles while rejecting zero/non-X11 handles so `focus_parent_window` targets
+/// GPUI's top-level X11 window rather than WebKitGTK's child container.
+#[test]
+fn linux_shape_state_stores_parent_x11_window_id_from_xcb_and_xlib_handles() {
+    use std::num::NonZeroU32;
+
+    use raw_window_handle::{RawWindowHandle, XcbWindowHandle, XlibWindowHandle};
+
+    use super::raw_handle_x11_id;
+
+    let xcb = RawWindowHandle::Xcb(XcbWindowHandle::new(NonZeroU32::new(0x0040_0007).unwrap()));
+    assert_eq!(raw_handle_x11_id(xcb), Some(0x0040_0007));
+
+    let xlib_valid = RawWindowHandle::Xlib(XlibWindowHandle::new(0x0080_0012));
+    assert_eq!(raw_handle_x11_id(xlib_valid), Some(0x0080_0012));
+
+    let xlib_zero = RawWindowHandle::Xlib(XlibWindowHandle::new(0));
+    assert_eq!(raw_handle_x11_id(xlib_zero), None);
+
+    let state = LinuxShapeState::new(Arc::new(Mutex::new(HoleGeometry::default())));
+    assert_eq!(state.parent_xid(), None);
+    state.set_parent_xid(raw_handle_x11_id(xcb));
+    assert_eq!(state.parent_xid(), Some(0x0040_0007));
+    state.set_parent_xid(None);
+    assert_eq!(state.parent_xid(), None);
+}

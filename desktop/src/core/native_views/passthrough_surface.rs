@@ -229,6 +229,8 @@ impl PassthroughSurface {
         builder = builder.with_url(hybrid_url());
 
         #[cfg(target_os = "linux")]
+        let parent_xid = super::linux_passthrough::parent_x11_window_id(window);
+        #[cfg(target_os = "linux")]
         let raw = super::linux_passthrough::build_webview(builder, window)?;
         #[cfg(not(target_os = "linux"))]
         let raw = builder
@@ -241,7 +243,11 @@ impl PassthroughSurface {
         let mac_host = macos_hit_test::mount(&webview, geometry.clone(), is_dark);
 
         #[cfg(target_os = "linux")]
-        let linux_shape = super::linux_passthrough::LinuxShapeState::new(geometry.clone());
+        let linux_shape = {
+            let state = super::linux_passthrough::LinuxShapeState::new(geometry.clone());
+            state.set_parent_xid(parent_xid);
+            state
+        };
 
         #[cfg(not(target_os = "macos"))]
         {
@@ -325,11 +331,11 @@ impl NativeSurface for PassthroughSurface {
 pub(super) fn focus_webview(webview: &wry::WebView) {
     #[cfg(target_os = "macos")]
     macos_hit_test::focus_webview(webview);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    super::linux_passthrough::focus_webview_window(webview);
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = webview.focus();
-        #[cfg(target_os = "linux")]
-        super::linux_passthrough::pump_events();
     }
 }
 

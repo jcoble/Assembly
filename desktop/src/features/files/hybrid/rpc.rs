@@ -11,7 +11,7 @@ use crate::core::socket::client::SocketClient;
 use crate::core::socket::error_code::ErrorCode;
 use crate::core::socket::outcome::Outcome;
 use crate::core::socket::row_source::ExpectedRowSource;
-use crate::features::files::entry::{FileBatchListing, FileListing, ObservedRoot};
+use crate::features::files::entry::{FileBatchListing, FileListing, FileOwnership, ObservedRoot};
 
 /// Hard ceiling on follow-up `files/listBatch` chunks per restore to avoid runaway loops on malformed replies.
 const MAX_BATCH_CHUNKS: usize = 16;
@@ -130,6 +130,32 @@ pub(super) async fn acquire_observe(
         Outcome::Ok(observed) => Ok(observed.lease),
         Outcome::Failed(error) => Err(RpcFailure::from_call_failure(error)),
         Outcome::Aborted => Err(RpcFailure::aborted("The connection dropped.")),
+    }
+}
+
+/// Resolves `FileOwnership` (`machine` + `checkoutRoot`) via local `files/owner` lookup.
+/// For mirrored remote sessions, `.NET`'s `FileRemoteRoutes` answers directly from the local mirror row without
+/// crossing SSH, giving `HybridFilesPane` the real remote `checkoutRoot` before `workspaces/read` and `openFile`.
+pub(super) async fn resolve_owner(
+    socket: &Entity<SocketClient>,
+    session: &str,
+    source: Option<&ExpectedRowSource>,
+    cx: &mut AsyncApp,
+) -> Result<FileOwnership, RpcFailure> {
+    let call = cx.update(|cx| {
+        socket.read(cx).call::<FileOwnership>(
+            "files",
+            "owner",
+            json!({ "session": session, "expectedSource": source }),
+            None,
+        )
+    });
+    match call.await {
+        Outcome::Ok(owner) => Ok(owner),
+        Outcome::Failed(error) => Err(RpcFailure::from_call_failure(error)),
+        Outcome::Aborted => Err(RpcFailure::aborted(
+            "The connection dropped while resolving the folder owner.",
+        )),
     }
 }
 

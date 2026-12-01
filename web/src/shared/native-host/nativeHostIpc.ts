@@ -142,6 +142,7 @@ export type HybridHostEvent =
       type: 'filesSelectedPath';
       path: string | null;
       isDirectory: boolean;
+      checkoutRoot: string | null;
     }
   | {
       type: 'filesMutated';
@@ -281,7 +282,8 @@ function parseHybridHostEvent(raw: unknown): HybridHostEvent | null {
     return {
       type: 'filesSelectedPath',
       path: typeof candidate.path === 'string' ? candidate.path : null,
-      isDirectory: Boolean(candidate.isDirectory)
+      isDirectory: Boolean(candidate.isDirectory),
+      checkoutRoot: typeof candidate.checkoutRoot === 'string' ? candidate.checkoutRoot : null
     };
   }
   if (

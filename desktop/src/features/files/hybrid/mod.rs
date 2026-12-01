@@ -14,8 +14,10 @@ mod render;
 mod rows;
 mod rpc;
 mod search;
+mod target;
 
 #[cfg(test)]
 mod tests;
 
-pub use pane::{FilesTarget, HybridFilesPane};
+pub use pane::HybridFilesPane;
+pub use target::FilesTarget;

@@ -430,7 +430,19 @@ impl HybridFilesPane {
                                 pane.set_selected(None, cx);
                             }
                         } else {
-                            pane.set_selected(Some(expected_path.clone()), cx);
+                            let created_is_dir = match kind {
+                                "createFolder" => Some(true),
+                                "createFile" => Some(false),
+                                "rename" | "move" | "copy" => {
+                                    pane.tree.entry_state(&path).map(|(dir, _)| dir)
+                                }
+                                _ => None,
+                            };
+                            pane.set_selected_with_kind(
+                                Some(expected_path.clone()),
+                                created_is_dir,
+                                cx,
+                            );
                         }
                         pane.ensure_expanded_and_refresh(parent_to_expand, cx);
                         pane.emit_files_mutated(kind, &expected_path, cx);

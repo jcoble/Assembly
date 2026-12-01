@@ -20,78 +20,34 @@
   } from '@/shared/native-host';
   import {
     workbenchNavigationStore,
-    workbenchSignalsStore,
-    workbenchTargetSessionField,
-    type WorkbenchTarget
+    workbenchSignalsStore
   } from '@/shared/routing';
   import { applyAppFontSize, applyMonoFont, applyTheme, applyUiFont } from '@/shared/theme';
   import * as Tooltip from '@/shared/ui/tooltip';
+  import { resolveHostFileTarget } from './resolveHostFileTarget';
 
   let { children }: { children: Snippet } = $props();
 
   const nativeBridge = createNativeChatSlotBridge();
   setNativeChatSlotBridge(nativeBridge);
 
-  function decodeHexUtf8(hex: string): string | null {
-    if (hex.length % 2 !== 0 || !/^[0-9a-f]+$/i.test(hex)) return null;
-    const bytes = new Uint8Array(hex.length / 2);
-    for (let i = 0; i < bytes.length; i += 1) {
-      bytes[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
-    }
-    return new TextDecoder().decode(bytes);
-  }
-
-  function resolveHostFileTarget(args: {
-    sessionId: string | null;
-    machine: string | null;
-    checkoutRoot: string | null;
-    folderViewId?: string | null;
-  }): WorkbenchTarget | null {
-    const inspected = sessionInspectedTargetStore.target;
-    if (args.folderViewId) {
-      if (inspected && workbenchTargetSessionField(inspected) === args.folderViewId) {
-        return inspected;
-      }
-      const parts = args.folderViewId.split(':');
-      if (parts.length === 3 && parts[0] === 'view') {
-        const projectId = decodeHexUtf8(parts[1]);
-        const folder = decodeHexUtf8(parts[2]);
-        if (projectId && folder) {
-          return {
-            kind: 'folder-view',
-            machine: args.machine || 'local',
-            projectId,
-            folder
-          };
-        }
-      }
-      return inspected;
-    }
-    if (args.sessionId) {
-      if (inspected?.kind === 'session' && inspected.sessionId === args.sessionId) {
-        return inspected;
-      }
-      const selected = sessionSelectionStore.selected;
-      return {
-        kind: 'session',
-        machine: args.machine || selected?.machine || 'local',
-        sessionId: args.sessionId,
-        projectId: selected?.projectId ?? null,
-        checkoutRoot: args.checkoutRoot ?? selected?.checkoutRoot ?? selected?.root ?? null
-      };
-    }
-    return inspected;
-  }
-
   function handleHybridHostEvent(event: HybridHostEvent): void {
     sessionSelectionStore.syncFromNative(event);
     if (event.type === 'openFile') {
-      const target = resolveHostFileTarget(event);
+      const target = resolveHostFileTarget(
+        event,
+        sessionInspectedTargetStore.target,
+        sessionSelectionStore.selected
+      );
       workbenchNavigationStore.openFile({ target, path: event.path });
       return;
     }
     if (event.type === 'openGitHistory') {
-      const target = resolveHostFileTarget(event);
+      const target = resolveHostFileTarget(
+        event,
+        sessionInspectedTargetStore.target,
+        sessionSelectionStore.selected
+      );
       const label = event.path.split('/').pop() || event.path;
       workbenchNavigationStore.openSecondaryTab('git-history', `${label} history`, {
         target,

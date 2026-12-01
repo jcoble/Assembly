@@ -8,12 +8,13 @@
 use gpui_kit::*;
 use serde_json::json;
 
-use super::pane::{HybridFilesPane, is_unmaterialized_error};
+use super::pane::HybridFilesPane;
 use super::persistence::{SAVE_DEBOUNCE, read_workspace_tree, save_workspace_tree};
 use super::rpc::{
-    RpcFailure, acquire_observe, fetch_all_batches, release_lease_now, resolve_source,
-    should_invalidate_source,
+    RpcFailure, acquire_observe, fetch_all_batches, release_lease_now, resolve_owner,
+    resolve_source, should_invalidate_source,
 };
+use super::target::is_unmaterialized_error;
 use crate::core::socket::client::SocketClient;
 use crate::core::socket::outcome::Outcome;
 use crate::core::socket::row_source::ExpectedRowSource;
@@ -54,10 +55,11 @@ impl HybridFilesPane {
             return;
         };
         if let Some(cached) = self.cache.get(&cache_key) {
-            // Warm switch: paint saved expanded tree, selection, and scroll offset immediately on frame 1.
+            // Warm switch: paint saved expanded tree, selection, owner, and scroll offset immediately on frame 1.
             self.unmaterialized = false;
             self.include_excluded = cached.include_excluded;
             self.descending = cached.descending;
+            self.owner = cached.owner;
             self.tree
                 .restore_atomic(cached.listings, cached.expanded_paths);
             self.selected = cached.selected_path;
@@ -81,7 +83,9 @@ impl HybridFilesPane {
         };
         let bulk = SocketClient::try_bulk(cx).unwrap_or_else(|| socket.clone());
         let generation = self.generation;
-        let workspace_key = self.target.workspace_key();
+        let target_for_key = self.target.clone();
+        let initial_owner = self.owner.clone();
+        let need_owner = !self.target.is_folder_view() && self.effective_checkout_root().is_none();
         let route_machine = (!self.target.is_folder_view() && !self.target.is_local())
             .then(|| self.target.machine.clone())
             .flatten();
@@ -92,19 +96,6 @@ impl HybridFilesPane {
         cx.notify();
 
         self.batch_task = Some(cx.spawn(async move |pane, cx| {
-            let loaded_ws = match workspace_key {
-                Some(key) => read_workspace_tree(bulk, key, cx).await,
-                None => None,
-            };
-            let prefs = loaded_ws
-                .as_ref()
-                .and_then(|ws| ws.prefs)
-                .unwrap_or(default_prefs);
-            let saved_tree = loaded_ws
-                .as_ref()
-                .map(|ws| ws.tree.clone())
-                .unwrap_or_default();
-
             let source =
                 match resolve_source(&socket, route_machine.as_deref(), initial_source, cx).await {
                     Ok(source) => source,
@@ -118,6 +109,50 @@ impl HybridFilesPane {
                         return;
                     }
                 };
+
+            let owner = if need_owner {
+                match resolve_owner(&socket, &session, source.as_ref(), cx).await {
+                    Ok(owner) => Some(owner),
+                    Err(failure) if is_unmaterialized_error(&failure.message) => {
+                        let _ = pane.update(cx, |pane, cx| {
+                            if pane.accepts_reply(generation) {
+                                pane.batch_task = None;
+                                pane.unmaterialized = true;
+                                pane.tree = FileTree::default();
+                                cx.notify();
+                            }
+                        });
+                        return;
+                    }
+                    Err(failure) if failure.invalidate_source => {
+                        let _ = pane.update(cx, |pane, cx| {
+                            if pane.accepts_reply(generation) {
+                                pane.batch_task = None;
+                                pane.apply_root_failure(failure, cx);
+                            }
+                        });
+                        return;
+                    }
+                    Err(_) => initial_owner,
+                }
+            } else {
+                initial_owner
+            };
+
+            let workspace_key = target_for_key
+                .workspace_key_for_root(owner.as_ref().map(|o| o.checkout_root.as_str()));
+            let loaded_ws = match workspace_key {
+                Some(key) => read_workspace_tree(bulk, key, cx).await,
+                None => None,
+            };
+            let prefs = loaded_ws
+                .as_ref()
+                .and_then(|ws| ws.prefs)
+                .unwrap_or(default_prefs);
+            let saved_tree = loaded_ws
+                .as_ref()
+                .map(|ws| ws.tree.clone())
+                .unwrap_or_default();
 
             let lease_id = match acquire_observe(&socket, &session, source.as_ref(), cx).await {
                 Ok(id) => Some(id),
@@ -168,6 +203,9 @@ impl HybridFilesPane {
                 }
                 pane.batch_task = None;
                 pane.source = source;
+                if let Some(resolved) = owner {
+                    pane.owner = Some(resolved);
+                }
                 if let Some(id) = lease_id {
                     pane.replace_lease(Some(id), cx);
                 }
@@ -208,9 +246,10 @@ impl HybridFilesPane {
         };
         let bulk = SocketClient::try_bulk(cx).unwrap_or_else(|| socket.clone());
         let generation = self.generation;
-        let workspace_key = (!self.workspace_loaded)
-            .then(|| self.target.workspace_key())
-            .flatten();
+        let target_for_key = self.target.clone();
+        let initial_owner = self.owner.clone();
+        let need_owner = !self.target.is_folder_view() && self.effective_checkout_root().is_none();
+        let need_workspace_read = !self.workspace_loaded;
         let need_lease = self.lease.is_none();
         let route_machine = (!self.target.is_folder_view() && !self.target.is_local())
             .then(|| self.target.machine.clone())
@@ -222,10 +261,6 @@ impl HybridFilesPane {
         dirs.extend(self.tree.expanded_paths());
 
         self.batch_task = Some(cx.spawn(async move |pane, cx| {
-            let loaded_ws = match workspace_key {
-                Some(key) => read_workspace_tree(bulk, key, cx).await,
-                None => None,
-            };
             let source =
                 match resolve_source(&socket, route_machine.as_deref(), initial_source, cx).await {
                     Ok(source) => source,
@@ -241,6 +276,24 @@ impl HybridFilesPane {
                         return;
                     }
                 };
+            let owner = if need_owner {
+                resolve_owner(&socket, &session, source.as_ref(), cx)
+                    .await
+                    .ok()
+                    .or(initial_owner)
+            } else {
+                initial_owner
+            };
+            let loaded_ws = if need_workspace_read {
+                match target_for_key
+                    .workspace_key_for_root(owner.as_ref().map(|o| o.checkout_root.as_str()))
+                {
+                    Some(key) => read_workspace_tree(bulk, key, cx).await,
+                    None => None,
+                }
+            } else {
+                None
+            };
             let lease_id = if need_lease {
                 acquire_observe(&socket, &session, source.as_ref(), cx)
                     .await
@@ -268,6 +321,10 @@ impl HybridFilesPane {
                 }
                 pane.batch_task = None;
                 pane.source = source;
+                let had_owner = pane.owner.is_some();
+                if let Some(resolved) = owner {
+                    pane.owner = Some(resolved);
+                }
                 if let Some(id) = lease_id {
                     pane.replace_lease(Some(id), cx);
                 }
@@ -282,12 +339,14 @@ impl HybridFilesPane {
                     Ok((directories, missing)) => {
                         pane.unmaterialized = false;
                         pane.tree.merge_listings(directories, &missing);
-                        if pane
+                        let selection_dropped = pane
                             .selected
                             .as_deref()
-                            .is_some_and(|path| pane.tree.entry_state(path).is_none())
-                        {
+                            .is_some_and(|path| pane.tree.entry_state(path).is_none());
+                        if selection_dropped {
                             pane.selected = None;
+                        }
+                        if selection_dropped || (!had_owner && pane.owner.is_some()) {
                             pane.emit_selected_path(cx);
                         }
                         pane.snapshot_into_cache();
@@ -370,7 +429,7 @@ impl HybridFilesPane {
 
     pub(super) fn mark_workspace_dirty(&mut self, cx: &mut Context<Self>) {
         self.snapshot_into_cache();
-        let Some(key) = self.target.workspace_key() else {
+        let Some(key) = self.effective_workspace_key() else {
             return;
         };
         let Some(socket) = SocketClient::try_bulk(cx).or_else(|| SocketClient::try_global(cx))
@@ -398,7 +457,7 @@ impl HybridFilesPane {
             .await;
             let _ = pane.update(cx, |pane, _| {
                 if pane.generation == generation
-                    && pane.target.workspace_key().as_ref() == Some(&key)
+                    && pane.effective_workspace_key().as_ref() == Some(&key)
                 {
                     pane.save_task = None;
                     if let Some((next_rev, merged)) = saved {
@@ -422,7 +481,7 @@ impl HybridFilesPane {
         }
         self.save_dirty = false;
         self.save_task = None;
-        let Some(key) = self.target.workspace_key() else {
+        let Some(key) = self.effective_workspace_key() else {
             return;
         };
         let Some(socket) = SocketClient::try_bulk(cx).or_else(|| SocketClient::try_global(cx))
@@ -448,7 +507,7 @@ impl HybridFilesPane {
             .await;
             let _ = pane.update(cx, |pane, _| {
                 pane.flush_tasks.remove(&key_for_task);
-                if pane.target.workspace_key().as_ref() == Some(&key_for_task)
+                if pane.effective_workspace_key().as_ref() == Some(&key_for_task)
                     && let Some((next_rev, merged)) = saved
                 {
                     pane.workspace_revision = next_rev;

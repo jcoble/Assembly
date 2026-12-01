@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use crate::features::files::entry::FileListing;
+use crate::features::files::entry::{FileListing, FileOwnership};
 
 /// Maximum number of workspaces retained in memory at once.
 pub const MAX_WORKSPACES: usize = 6;
@@ -22,6 +22,8 @@ pub struct CachedWorkspace {
     pub scroll_y: f32,
     pub include_excluded: bool,
     pub descending: bool,
+    /// Cached `FileOwnership` so warm switches to mirrored remote sessions immediately keep `checkout_root`.
+    pub owner: Option<FileOwnership>,
     /// Cached sum of `entries.len()` across `listings` so eviction stays O(1).
     pub entry_count: usize,
 }
@@ -44,8 +46,15 @@ impl CachedWorkspace {
             scroll_y,
             include_excluded,
             descending,
+            owner: None,
             entry_count,
         }
+    }
+
+    /// Attaches resolved `FileOwnership` to this cached workspace snapshot.
+    pub fn with_owner(mut self, owner: Option<FileOwnership>) -> Self {
+        self.owner = owner;
+        self
     }
 }
 

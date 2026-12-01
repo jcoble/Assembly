@@ -189,12 +189,25 @@ impl SharedWebView {
         }
     }
 
-    /// Returns keyboard focus from the `WKWebView` back to the parent GPUI window (for example when the user
-    /// clicks into native GPUIKit Chat after interacting with SvelteKit).
+    /// Returns keyboard focus from the `WKWebView` / WebKitGTK shell back to the parent GPUI window (for example
+    /// when the user clicks into native GPUIKit Chat or Files after interacting with SvelteKit).
     pub fn focus_parent(cx: &App) {
-        if let Some(webview) = cx
-            .try_global::<Self>()
-            .and_then(|state| state.webview.as_ref())
+        let Some(state) = cx.try_global::<Self>() else {
+            return;
+        };
+        let Some(webview) = state.webview.as_ref() else {
+            return;
+        };
+        #[cfg(target_os = "linux")]
+        {
+            if let Some(parent_xid) = state.linux_shape.as_ref().and_then(|s| s.parent_xid()) {
+                super::linux_passthrough::focus_parent_window(webview, parent_xid);
+            } else {
+                let _ = webview.focus_parent();
+                super::linux_passthrough::pump_events();
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
         {
             let _ = webview.focus_parent();
         }
