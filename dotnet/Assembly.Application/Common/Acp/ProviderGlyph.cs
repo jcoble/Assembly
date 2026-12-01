@@ -11,6 +11,7 @@ public static class ProviderGlyph
         "claude" => "icons/asterisk.svg",
         "codex" => "icons/square-terminal.svg",
         "antigravity" => "icons/rocket.svg",
+        "muse" => "icons/sparkles.svg",
         _ => "icons/bot.svg",
     };
 }

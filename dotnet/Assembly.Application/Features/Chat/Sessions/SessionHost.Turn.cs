@@ -117,7 +117,7 @@ public sealed partial class SessionHost
                 }
                 turn.Stages.Mark("answer");
                 end = at => response.Error is { } failure
-                    ? new TurnFailed(at, failure.Message, failure.Code.ToString(System.Globalization.CultureInfo.InvariantCulture))
+                    ? new TurnFailed(at, failure.Message, failure.IsRegionBlocked ? "region_blocked" : failure.Code.ToString(System.Globalization.CultureInfo.InvariantCulture))
                     : UpdateReader.TurnEnd(response, at);
             }
         }

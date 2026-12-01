@@ -22,6 +22,7 @@
   import { Switch } from '@/shared/ui/switch';
   import { WorkingSpinner } from '@/shared/ui/working-spinner';
   import type { UnifiedProviderEntry, UnifiedProviderHost } from '../model/unifiedProviders';
+  import ProviderProxySection from './ProviderProxySection.svelte';
   import ProviderRuntimeSection from './ProviderRuntimeSection.svelte';
 
   interface Props {
@@ -337,6 +338,14 @@
             provider={entry.id}
             providerName={entry.name}
           />
+          {#if !selectedRuntimeHost.isLocal}
+            <ProviderProxySection
+              machine={selectedRuntimeHost.engineMachine}
+              machineLabel={selectedRuntimeHost.label}
+              provider={entry.id}
+              providerName={entry.name}
+            />
+          {/if}
           <div class="border-border/60 flex flex-col gap-2.5 border-t pt-3">
             <span class="text-[11px] font-semibold tracking-wide text-[var(--color-text-3)] uppercase">
               Updates ({selectedRuntimeHost.label})

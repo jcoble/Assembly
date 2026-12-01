@@ -549,3 +549,46 @@ calls = [json.loads(line) for line in open(sys.argv[1])]
 assert [c for c in calls if c["action"] == "download"] == [], calls
 PY
 echo "ok   unsigned legacy release is skipped without downloading manifest or archive"
+
+# When the Muse CLI (`muse`) is installed in ~/.local/bin, agents-file.sh registers it alongside Claude Code and Codex.
+muse_profile="$tmp/muse-profile"
+mkdir -p "$muse_profile" "$tmp/muse-home/.local/bin"
+printf '#!/bin/sh\nexit 0\n' >"$tmp/muse-home/.local/bin/muse"
+chmod +x "$tmp/muse-home/.local/bin/muse"
+if ! env -u CODEX_HOME HOME="$tmp/muse-home" PATH="$tmp/bin:/usr/bin:/bin" \
+  bash "$here/../dotnet/scripts/agents-file.sh" "$muse_profile/adapters" "$muse_profile/agents.json" "$tmp/releases/assembly-providers-202-1" 2>"$muse_profile/err"; then
+  echo "FAIL muse registration failed: $(cat "$muse_profile/err")"; exit 1
+fi
+python3 -I - "$muse_profile/agents.json" "$tmp/muse-home/.local/bin/muse" <<'PY'
+import json, sys
+agents = json.load(open(sys.argv[1]))
+by_id = {agent["id"]: agent for agent in agents}
+muse = by_id["muse"]
+assert muse["vendorFamily"] == "muse", muse
+assert muse["name"] == "Muse", muse
+assert muse["command"] == sys.argv[2], muse
+assert muse["args"] == ["acp"], muse
+assert muse["cli"] == sys.argv[2], muse
+assert muse["env"] == {}, muse
+assert "claude" in by_id and "codex" in by_id, by_id
+PY
+echo "ok   installed muse CLI is registered as Muse alongside Claude Code and Codex"
+
+# When muse is NOT installed, agents-file.sh omits muse cleanly even under ASSEMBLY_MANAGED_CLIS=1.
+no_muse_profile="$tmp/no-muse-profile"
+mkdir -p "$no_muse_profile" "$tmp/no-muse-home" "$tmp/no-muse-bin"
+ln -s "$(command -v node)" "$tmp/no-muse-bin/node"
+printf '#!/bin/sh\nexit 0\n' >"$tmp/no-muse-bin/claude"
+printf '#!/bin/sh\nexit 0\n' >"$tmp/no-muse-bin/codex"
+chmod +x "$tmp/no-muse-bin/claude" "$tmp/no-muse-bin/codex"
+if ! env -u CODEX_HOME HOME="$tmp/no-muse-home" PATH="$tmp/no-muse-bin:/usr/bin:/bin" ASSEMBLY_MANAGED_CLIS=1 \
+  bash "$here/../dotnet/scripts/agents-file.sh" "$no_muse_profile/adapters" "$no_muse_profile/agents.json" "$tmp/releases/assembly-providers-202-1" 2>"$no_muse_profile/err"; then
+  echo "FAIL managed CLI update without muse failed: $(cat "$no_muse_profile/err")"; exit 1
+fi
+python3 -I - "$no_muse_profile/agents.json" <<'PY'
+import json, sys
+by_id = {agent["id"]: agent for agent in json.load(open(sys.argv[1]))}
+assert "muse" not in by_id, by_id
+assert "claude" in by_id and "codex" in by_id, by_id
+PY
+echo "ok   absent muse CLI is cleanly omitted including under ASSEMBLY_MANAGED_CLIS=1"

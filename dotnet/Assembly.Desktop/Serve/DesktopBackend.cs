@@ -226,6 +226,7 @@ public sealed partial class DesktopBackend : IAsyncDisposable
         IDisposable? handoffGit = null;
         PhoneHost? phone = null;
         IDisposable? agentsTranscript = null;
+        Assembly.Infrastructure.Remote.Forwarding.UsProxyCoordinator? usProxy = null;
         var activity = new TurnActivity();
         var tokens = new McpTokens();
         var endpoint = new McpEndpointReady(tokens);
@@ -476,8 +477,10 @@ public sealed partial class DesktopBackend : IAsyncDisposable
                 attachments, localMachine, terminals, git, checkoutWrites, prReader, topics, TimeProvider.System, log, branches, workflowRecovery, connections);
             var agentsTranscriptFeature = new Assembly.Infrastructure.Transcript.AgentsTranscriptFeature(db, engine, sessionStore, launcher, connections, topics, hub);
             agentsTranscript = agentsTranscriptFeature;
+            var (proxyCoordinator, proxyFeature) = CreateUsProxy(engine.Machine, preferences, connections, db, machineForward, log);
+            usProxy = proxyCoordinator;
             app = ApiServer.Build(new ApiServices(hub, sessionStore, machines, attachments, token, mcp, db.Writer, topics,
-                [.. settingsFeatures.All, phone.AdminCalls, new NativeFeature(TimeProvider.System), notion, github.Feature, new Assembly.Infrastructure.Remote.SshHostsFeature(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)), cliUpdates, updates, new InstalledCalls(launcher, TimeProvider.System), new ProviderRuntimeCalls(engine.Machine, agentsFile, machineForward, providerRuntimeSubscriptions), new Assembly.Infrastructure.Engine.Messages.MessagesCalls(engine, db, machineForward), new EngineCalls(engine, TimeProvider.System, answers, machineForward, starts, door, workflowRecovery), new Assembly.Infrastructure.Engine.Workflows.WorkflowCalls(engine, machineForward, project => Assembly.Infrastructure.Engine.Workflows.WorkflowCalls.DefinitionRoot(new ProjectRoots(projectStore), project), projects: projectStore, connections: connections, db: db, time: TimeProvider.System, proofRoot: Path.Combine(home, "workflow-proof")), ownerMachineCalls, new SessionTitleCalls(engine, sessionStore, machineForward), new Assembly.Infrastructure.Engine.Sessions.SessionOpenCalls(db, engine, sessionStore, machines, connections), agentsTranscriptFeature, new Assembly.Infrastructure.Transcript.ProviderImportFeature(db, engine, sessionStore, launcher, TimeProvider.System, connections), new Assembly.Infrastructure.SessionContext.SessionContextFeature(db, engine, store, sessionStore, attachments, new DiskPathProbe(), owningHome, Path.Combine(home, "attachments"), connections), new ProvidersFeature(challenges, localEngineMachine: engine.Machine, readRemoteChallenge: signInRelay.ReadChallengeAsync, submitRemoteCode: signInRelay.SubmitCodeAsync, acknowledgeRemoteUrl: signInRelay.AcknowledgeUrlAsync), new TerminalFeature(routedTerminals), new ProcessesFeature(db, engine, sessionStore, projectStore, terminals, TimeProvider.System, forward: machineForward, connections: connections), workflowCalls, new PreferencesFeature(db), clock, new RowsFeature(hub, store, sessionStore, machines, new DiskPathProbe(), owningHome, sessionSources, remoteHistoryStore, remoteHistorySync), new SessionsFeature(sessionStore, machines, sessionSources, projectRoots, engine.Machine, owningHome,
+                [.. settingsFeatures.All, proxyFeature, phone.AdminCalls, new NativeFeature(TimeProvider.System), notion, github.Feature, new Assembly.Infrastructure.Remote.SshHostsFeature(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)), cliUpdates, updates, new InstalledCalls(launcher, TimeProvider.System), new ProviderRuntimeCalls(engine.Machine, agentsFile, machineForward, providerRuntimeSubscriptions), new Assembly.Infrastructure.Engine.Messages.MessagesCalls(engine, db, machineForward), new EngineCalls(engine, TimeProvider.System, answers, machineForward, starts, door, workflowRecovery), new Assembly.Infrastructure.Engine.Workflows.WorkflowCalls(engine, machineForward, project => Assembly.Infrastructure.Engine.Workflows.WorkflowCalls.DefinitionRoot(new ProjectRoots(projectStore), project), projects: projectStore, connections: connections, db: db, time: TimeProvider.System, proofRoot: Path.Combine(home, "workflow-proof")), ownerMachineCalls, new SessionTitleCalls(engine, sessionStore, machineForward), new Assembly.Infrastructure.Engine.Sessions.SessionOpenCalls(db, engine, sessionStore, machines, connections), agentsTranscriptFeature, new Assembly.Infrastructure.Transcript.ProviderImportFeature(db, engine, sessionStore, launcher, TimeProvider.System, connections), new Assembly.Infrastructure.SessionContext.SessionContextFeature(db, engine, store, sessionStore, attachments, new DiskPathProbe(), owningHome, Path.Combine(home, "attachments"), connections), new ProvidersFeature(challenges, localEngineMachine: engine.Machine, readRemoteChallenge: signInRelay.ReadChallengeAsync, submitRemoteCode: signInRelay.SubmitCodeAsync, acknowledgeRemoteUrl: signInRelay.AcknowledgeUrlAsync), new TerminalFeature(routedTerminals), new ProcessesFeature(db, engine, sessionStore, projectStore, terminals, TimeProvider.System, forward: machineForward, connections: connections), workflowCalls, new PreferencesFeature(db), clock, new RowsFeature(hub, store, sessionStore, machines, new DiskPathProbe(), owningHome, sessionSources, remoteHistoryStore, remoteHistorySync), new SessionsFeature(sessionStore, machines, sessionSources, projectRoots, engine.Machine, owningHome,
                         (args, call) => connections.CreateSessionAsync(db, projectStore, engine.Machine, args, call),
                         (args, call) => connections.ReadCreatedSessionAsync(db, projectStore, args, call), remoteFolders: localFolders,
                         recordFirstUse: (session, ct) => connections.RecordFirstUseAsync(db, sessionStore, session, ct), mutations: railMutations),
@@ -512,6 +515,7 @@ public sealed partial class DesktopBackend : IAsyncDisposable
             backend._appInstall = appInstall;
             backend._handoffGit = handoffGit;
             backend._agentsTranscript = agentsTranscript;
+            backend._usProxy = usProxy;
             endpoint.Listening(backend.Address);
             relay.Start();
             return backend;
@@ -542,6 +546,7 @@ public sealed partial class DesktopBackend : IAsyncDisposable
             if (providerRuntimeSubscriptions is not null) await providerRuntimeSubscriptions.DisposeAsync();
             if (routedTerminals is not null) await routedTerminals.DisposeAsync();
             if (signInRelay is not null) await signInRelay.DisposeAsync();
+            if (usProxy is not null) await usProxy.DisposeAsync();
             if (connections is not null) await connections.DisposeAsync();
             if (machinesFeature is not null) await machinesFeature.DisposeAsync();
             if (terminals is not null) await terminals.DisposeAsync();

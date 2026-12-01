@@ -34,6 +34,13 @@ public sealed partial class AdapterLauncher
             var variable = AccountContext.ExecutableVariable(descriptor.VendorFamily);
             if (variable is not null) environment[variable] = cli;
         }
+        if (proxyRegistry?.GetActiveLease(descriptor.Id) is { } lease)
+        {
+            environment["HTTPS_PROXY"] = lease.ProxyUrl;
+            environment["https_proxy"] = lease.ProxyUrl;
+            environment["ALL_PROXY"] = lease.ProxyUrl;
+            environment["all_proxy"] = lease.ProxyUrl;
+        }
         Directory.CreateDirectory(checkouts);
         var link = AgentConnection.Start(new(descriptor.Command, descriptor.Args.ToArray(), checkouts,
             environment,

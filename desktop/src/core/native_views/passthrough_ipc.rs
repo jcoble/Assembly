@@ -134,6 +134,11 @@ pub enum HybridIpcMessage {
     OpenExternalUrl { url: String },
     /// Sent by SvelteKit when an in-app provider sign-in finishes so an open GPUI draft refreshes its models.
     ProviderSignedIn,
+    /// Retries the latest owner prompt on the active session after the opt-in US proxy is enabled.
+    RetryRegionBlockedPrompt {
+        #[serde(default)]
+        session_id: Option<String>,
+    },
     /// Drives the native embedded browser host (`BrowserHost`) and receives a matching `browserResponse` reply.
     BrowserCommand {
         request_id: u64,

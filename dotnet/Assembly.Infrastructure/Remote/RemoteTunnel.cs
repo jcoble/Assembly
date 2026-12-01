@@ -23,35 +23,47 @@ public sealed class RemoteTunnel : IAsyncDisposable
     private readonly string[] _args;
     private readonly TextWriter _log;
     private readonly bool _restart;
+    private readonly bool _expectReversePort;
     private readonly TaskCompletionSource<int> _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal Task<int> ProcessStarted => _started.Task;
     internal Task<bool> ForwardReady => _forwardReady.Task;
+    internal Task<int> ReverseForwardReady => _reverseReady.Task;
     public Task Completion => _supervising;
     private readonly CancellationTokenSource _stopping = new();
     private readonly Task _supervising;
     private readonly TaskCompletionSource<bool> _forwardReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource<int> _reverseReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _pid;
+    private int _reversePort;
     private int _disposed;
     // The wait before ssh starts again, while there is one: TryNow cuts it short.
     private CancellationTokenSource? _waiting;
 
-    public RemoteTunnel(string file, IReadOnlyList<string> args, TextWriter log, bool restart = true)
+    public RemoteTunnel(string file, IReadOnlyList<string> args, TextWriter log, bool restart = true, bool expectReversePort = false)
     {
         _file = file;
         _args = [.. args];
         _log = log;
         _restart = restart;
+        _expectReversePort = expectReversePort;
         AppDomain.CurrentDomain.ProcessExit += OnExit;
         AppDomain.CurrentDomain.UnhandledException += OnExit;
         _supervising = Task.Run(async () =>
         {
             try { await SuperviseAsync(); }
-            finally { _forwardReady.TrySetResult(false); }
+            finally
+            {
+                _forwardReady.TrySetResult(false);
+                _reverseReady.TrySetResult(0);
+            }
         });
     }
 
     /// <summary>The pid of the command running now (the wrapper's, which is its group's id), or 0 between starts.</summary>
     public int Pid => Volatile.Read(ref _pid);
+
+    /// <summary>The dynamically allocated remote loopback port for <c>-R 0</c>, or 0 while disconnected.</summary>
+    public int ReversePort => Volatile.Read(ref _reversePort);
 
     /// <summary>How many times ssh has been started.</summary>
     public int Starts { get; private set; }
@@ -62,11 +74,14 @@ public sealed class RemoteTunnel : IAsyncDisposable
     /// <summary>Raised each time ssh has its forward up, including after it comes back.</summary>
     public event Action? Forwarding;
 
+    /// <summary>Raised each time a reverse (<c>-R 0</c>) forward is ready with its allocated remote port.</summary>
+    public event Action<int>? ReverseForwarding;
+
     /// <summary>Runs <paramref name="command"/> under the wrapper: in its own group, which ends when this process does.</summary>
-    public static RemoteTunnel Wrapped(IReadOnlyList<string> command, TextWriter log, bool restart = true)
+    public static RemoteTunnel Wrapped(IReadOnlyList<string> command, TextWriter log, bool restart = true, bool expectReversePort = false)
     {
         var supervised = ProcessGroup.Supervised(new(command[0], [.. command.Skip(1)], "/", null));
-        return new(supervised.FileName, [.. supervised.Arguments], log, restart);
+        return new(supervised.FileName, [.. supervised.Arguments], log, restart, expectReversePort);
     }
 
     public static RemoteTunnel ForSsh(string host, int localPort, int remotePort, TextWriter log) =>
@@ -77,6 +92,21 @@ public sealed class RemoteTunnel : IAsyncDisposable
                 "-L", $"127.0.0.1:{localPort}:127.0.0.1:{remotePort}", host,
             ],
             log);
+
+    /// <summary>
+    /// Starts a dedicated reverse SSH tunnel (<c>-R 127.0.0.1:0:127.0.0.1:localPort</c>) separate from <see cref="ForSsh"/>
+    /// so toggling or rotating an ephemeral proxy never disrupts remote WebSocket or terminal sessions.
+    /// </summary>
+    public static RemoteTunnel ForReverseSsh(string host, int localPort, TextWriter log) =>
+        Wrapped(
+            [
+                "ssh", "-v", "-N", "-n", "-S", "none",
+                "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3",
+                "-R", $"127.0.0.1:0:127.0.0.1:{localPort}", host,
+            ],
+            log,
+            restart: true,
+            expectReversePort: true);
 
     public static RemoteTunnel ForwardOnce(string host, IReadOnlyList<(string Bind, string Target)> forwards, int port, TextWriter log)
     {
@@ -167,16 +197,53 @@ public sealed class RemoteTunnel : IAsyncDisposable
         }
     }
 
+    internal static bool TryParseAllocatedReversePort(string line, out int port)
+    {
+        port = 0;
+        var span = line.AsSpan().Trim();
+        if (span.StartsWith("debug1:", StringComparison.Ordinal))
+            span = span["debug1:".Length..].TrimStart();
+        const string prefix = "Allocated port ";
+        if (!span.StartsWith(prefix, StringComparison.Ordinal)) return false;
+        span = span[prefix.Length..];
+        const string marker = " for remote forward to ";
+        var markerIndex = span.IndexOf(marker, StringComparison.Ordinal);
+        if (markerIndex <= 0) return false;
+        return int.TryParse(span[..markerIndex], System.Globalization.NumberStyles.None,
+            System.Globalization.CultureInfo.InvariantCulture, out port)
+            && port is > 0 and <= 65535;
+    }
+
     private async Task<string> ReadErrorsAsync(Process process)
     {
         var errors = new System.Text.StringBuilder();
+        var interactiveEnteredForRun = false;
+        int? reversePortForRun = null;
+        var reverseNotifiedForRun = false;
         while (await process.StandardError.ReadLineAsync() is { } line)
         {
+            if (_expectReversePort && TryParseAllocatedReversePort(line, out var allocatedPort))
+                reversePortForRun = allocatedPort;
             // With ExitOnForwardFailure, ssh reaches this point only after its local forwards bind.
+            // For -R 0, OpenSSH prints "debug1: Entering interactive session." BEFORE "Allocated port <N>...",
+            // so reverse tunnels wait for BOTH lines on each spawn before signaling ready.
             if (line == "debug1: Entering interactive session.")
             {
+                interactiveEnteredForRun = true;
+                if (!_expectReversePort)
+                {
+                    _forwardReady.TrySetResult(true);
+                    Forwarding?.Invoke();
+                }
+            }
+            if (_expectReversePort && !reverseNotifiedForRun && interactiveEnteredForRun && reversePortForRun is { } port)
+            {
+                reverseNotifiedForRun = true;
+                Volatile.Write(ref _reversePort, port);
                 _forwardReady.TrySetResult(true);
+                _reverseReady.TrySetResult(port);
                 Forwarding?.Invoke();
+                ReverseForwarding?.Invoke(port);
             }
             if (line.StartsWith("debug1:", StringComparison.Ordinal)
                 || line.StartsWith("debug2:", StringComparison.Ordinal)
@@ -224,8 +291,10 @@ public sealed class RemoteTunnel : IAsyncDisposable
                 await process.WaitForExitAsync(CancellationToken.None);
             }
             Volatile.Write(ref _pid, 0);
+            Volatile.Write(ref _reversePort, 0);
             await errors;
             _forwardReady.TrySetResult(false);
+            _reverseReady.TrySetResult(0);
             if (_stopping.IsCancellationRequested)
             {
                 await output;

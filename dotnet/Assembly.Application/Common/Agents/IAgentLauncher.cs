@@ -28,4 +28,10 @@ public interface IAgentLauncher
 
     /// <summary>Resolves the provider-neutral effective context window policy for this adapter on its host, if any.</summary>
     ContextLimitPolicy? ContextLimit(AgentDescriptor descriptor, IReadOnlyDictionary<string, string> effectiveEnvironment) => null;
+
+    /// <summary>Changes when spawn-time runtime overlays (such as an ephemeral proxy lease) change for this agent.</summary>
+    string RuntimeTag(string agentId) => "";
+
+    /// <summary>Applies spawn-only runtime environment overlays for <paramref name="agentId"/> to a child process environment.</summary>
+    void ApplyRuntimeEnvironment(string agentId, IDictionary<string, string?> environment) { }
 }
