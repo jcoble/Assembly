@@ -1,6 +1,7 @@
 using System.Text.Json.Serialization;
 using Assembly.Application.Common.Calls;
 using Assembly.Application.Common.Git;
+using Assembly.Application.Common.GitHub;
 using Assembly.Application.Common.Projects;
 using Assembly.Application.Features.Chat.Sessions;
 using Assembly.Application.Features.Chat.SourceControl;
@@ -13,7 +14,7 @@ using Assembly.Infrastructure.Remote;
 namespace Assembly.Infrastructure.Chat.SourceControl;
 
 /// <summary>Reads a session's git status, file diffs and branch diff over the socket from its local folder.</summary>
-internal sealed partial class SourceControlFeature(SessionStore sessions, IAppDatabase db, GitOperations operations, MachineForward? forward, RemoteConnections? connections, IGit git, IProjectRoots? projects = null) : IFeature
+internal sealed partial class SourceControlFeature(SessionStore sessions, IAppDatabase db, GitOperations operations, MachineForward? forward, RemoteConnections? connections, IGit git, IProjectRoots? projects = null, IGitHubGitTokenProvider? gitHubTokens = null, bool acceptForwardedGitHubToken = false) : IFeature
 {
     private readonly FolderViews views = new(db, projects);
 

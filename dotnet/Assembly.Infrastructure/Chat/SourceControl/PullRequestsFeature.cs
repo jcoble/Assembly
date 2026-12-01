@@ -8,7 +8,7 @@ using Assembly.Infrastructure.Git;
 namespace Assembly.Infrastructure.Chat.SourceControl;
 
 /// <summary>Fixed PR reads and origin/push helpers. Remote machines supply verified Git origin & push; Desktop runs GitHub API.</summary>
-internal sealed class PullRequestsFeature(SessionStore sessions, PullRequestReader reader, SourceControlFeature routes, ProjectPullRequestReads projectReads, IGit? git = null, CheckoutWrites? writes = null) : IFeature
+internal sealed class PullRequestsFeature(SessionStore sessions, PullRequestReader reader, SourceControlFeature routes, ProjectPullRequestReads projectReads, IGit? git = null, CheckoutWrites? writes = null, bool acceptForwardedGitHubToken = false) : IFeature
 {
     public void Register(ICallRegistry calls)
     {
@@ -25,6 +25,12 @@ internal sealed class PullRequestsFeature(SessionStore sessions, PullRequestRead
         routed.Write("git", "prepareCreatePr", PullRequestCallsJson.Default.PrepareCreatePrArgs, PullRequestCallsJson.Default.PreparedPullRequest, async (args, call) =>
         {
             Owner(call);
+            var forwardedToken = args.GitHubToken;
+            if (forwardedToken is not null)
+            {
+                if (!acceptForwardedGitHubToken) throw new CallFailed("forbidden");
+                if (!GitHubGitAuth.IsValidToken(forwardedToken)) throw new CallBadArguments("Invalid GitHub token.");
+            }
             var root = SourceControlWrites.RequireRoot(sessions, args.Session, args.ExpectedCheckoutRoot, args.ExpectedSource is not null);
             var gitRunner = git ?? new GitCli();
             var lease = writes ?? new CheckoutWrites();
@@ -34,6 +40,7 @@ internal sealed class PullRequestsFeature(SessionStore sessions, PullRequestRead
                 routes.RequireViewWritable(args.Session, call.Cancellation);
                 if (SourceControlWrites.RequireRoot(sessions, args.Session, args.ExpectedCheckoutRoot, args.ExpectedSource is not null) != root)
                     throw new CallFailed("The session's checkout changed. Refresh and try again.", "source_changed");
+                using var _ = GitHubGitAuthScope.Use(forwardedToken);
                 return await PullRequestWriter.PrepareBranchAsync(gitRunner, root, args.Base, call.Cancellation);
             });
             return _ => prepared;
@@ -113,7 +120,7 @@ internal sealed class PullRequestsFeature(SessionStore sessions, PullRequestRead
 
     internal sealed record OriginArgs([property: JsonRequired] string Session, ExpectedSource? ExpectedSource = null);
     internal sealed record GitOriginInfo(string Repository, string Root);
-    internal sealed record PrepareCreatePrArgs([property: JsonRequired] string Session, [property: JsonRequired] string Base, ExpectedSource? ExpectedSource = null, string? ExpectedCheckoutRoot = null);
+    internal sealed record PrepareCreatePrArgs([property: JsonRequired] string Session, [property: JsonRequired] string Base, ExpectedSource? ExpectedSource = null, string? ExpectedCheckoutRoot = null, [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? GitHubToken = null);
     internal sealed record ListArgs(string? Session, IReadOnlyList<string>? Repositories, [property: JsonRequired] string State, string? Search, string? Cursor, ExpectedSource? ExpectedSource = null);
     internal sealed record DetailArgs(string? Session, [property: JsonRequired] int Number, ExpectedSource? ExpectedSource = null, string? ProjectId = null);
     internal sealed record FileArgs(string? Session, [property: JsonRequired] int Number, [property: JsonRequired] string Path, [property: JsonRequired] string BaseSha, [property: JsonRequired] string HeadSha, ExpectedSource? ExpectedSource = null, string? ProjectId = null);

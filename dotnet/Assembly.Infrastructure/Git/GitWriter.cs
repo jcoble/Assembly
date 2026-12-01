@@ -25,7 +25,7 @@ public sealed partial class GitWriter(IGit git)
         if (run.ExitCode != 0)
         {
             var safe = run with { Output = WithoutSource(run.Output, source), Error = WithoutSource(run.Error, source) };
-            throw GitErrors.From("clone", safe);
+            throw GitErrors.From("clone", safe, GitHubGitAuth.IsGitHubHttpsUrl(source));
         }
         return new("Copied repository", await new GitStatusReader(git).ReadAsync(destination, ct));
     }

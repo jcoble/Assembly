@@ -236,7 +236,7 @@ public static class ServeRun
             var sessionGit = new GitSessionOperations(sessionStore, git, prWriter, checkoutWrites, gitOperations, new(git, utility), prReader, db);
             var localFolders = new LocalProjectFolders(git);
             var projectFolders = new ProjectFolderCreation(localFolders, new GitWriter(git), checkoutWrites, gitOperations);
-            var gitRoutes = new SourceControlFeature(sessionStore, db, gitOperations, null, null, git);
+            var gitRoutes = new SourceControlFeature(sessionStore, db, gitOperations, null, null, git, acceptForwardedGitHubToken: true);
             var projectPrReads = new ProjectPullRequestReads(db, projectRoots, sessionSources, engine.Machine, prReader, null, null);
             var projectPrActions = new ProjectPullRequestActions(projectPrReads, gitOperations, sessionGit, null);
             var railEngine = new Assembly.Infrastructure.Engine.Sessions.SessionRailEngineBridge(engine, cutover, db, TimeProvider.System);
@@ -282,8 +282,8 @@ public static class ServeRun
                     new WorktreesFeature(sessionStore, git, checkoutWrites, gitRoutes, utility, worktreeStarter, TimeProvider.System,
                         () => ReadPreferenceString(preferences, "defaultAgent")),
                     gitRoutes, new SourceControlWrites(sessionStore, git, checkoutWrites, TimeProvider.System, gitRoutes, branches),
-                    new PullRequestsFeature(sessionStore, prReader, gitRoutes, projectPrReads, git, checkoutWrites), new FoldersFeature(localFolders),
-                    new GitProjectOperations(gitOperations, projectFolders, sessionGit, gitRoutes, projectPrActions)],
+                    new PullRequestsFeature(sessionStore, prReader, gitRoutes, projectPrReads, git, checkoutWrites, acceptForwardedGitHubToken: true), new FoldersFeature(localFolders),
+                    new GitProjectOperations(gitOperations, projectFolders, sessionGit, gitRoutes, projectPrActions, acceptForwardedGitHubToken: true)],
                 board, Engine: engine), options.Port, out _);
             using var stopping = app.Lifetime.ApplicationStopping.Register(() => { _ = BeginStop(); });
             await app.StartAsync(cancellationToken);

@@ -1,3 +1,4 @@
+using Assembly.Application.Common.Git;
 using Assembly.Infrastructure.Git;
 
 namespace Assembly.Infrastructure.Engine.Handoff;
@@ -5,19 +6,51 @@ namespace Assembly.Infrastructure.Engine.Handoff;
 /// <summary>Exact output validation around the existing Git process and cancellation owner.</summary>
 internal static class HandoffGit
 {
-    internal static readonly GitCli Cli = new();
+    private static readonly Lock Gate = new();
+    private static IGit _cli = new GitCli();
 
-    internal static async Task<List<string>> Records(string folder, string[] args, CancellationToken ct)
+    internal static IGit Cli
+    {
+        get { lock (Gate) return _cli; }
+    }
+
+    internal static IDisposable Bind(IGit git)
+    {
+        ArgumentNullException.ThrowIfNull(git);
+        IGit previous;
+        lock (Gate)
+        {
+            previous = _cli;
+            _cli = git;
+        }
+        return new Restore(git, previous);
+    }
+
+    internal static async Task<List<string>> Records(string folder, string[] args, CancellationToken ct, IGit? git = null)
     {
         var result = new List<string>();
-        await foreach (var value in Cli.ReadAsync(folder, args, null, ct)) result.Add(value);
+        await foreach (var value in (git ?? Cli).ReadAsync(folder, args, null, ct)) result.Add(value);
         return result;
     }
 
-    internal static async Task<string> Scalar(string folder, string[] args, CancellationToken ct)
+    internal static async Task<string> Scalar(string folder, string[] args, CancellationToken ct, IGit? git = null)
     {
-        var values = await Records(folder, args, ct);
+        var values = await Records(folder, args, ct, git);
         return values.Count == 1 ? values[0].TrimEnd('\r', '\n') : "";
+    }
+
+    private sealed class Restore(IGit bound, IGit previous) : IDisposable
+    {
+        private int _disposed;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            lock (Gate)
+            {
+                if (ReferenceEquals(_cli, bound)) _cli = previous;
+            }
+        }
     }
 
     internal static bool IsOid(string? value) => value is { Length: 40 or 64 } &&

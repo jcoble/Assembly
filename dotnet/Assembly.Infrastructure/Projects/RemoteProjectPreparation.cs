@@ -1,6 +1,7 @@
 using Assembly.Application.Common.Projects;
 using System.Text.Json;
 using Assembly.Application.Common.Calls;
+using Assembly.Application.Common.GitHub;
 using Assembly.Application.Common.Machines;
 using Assembly.Application.Features.Projects;
 using Assembly.Infrastructure.Git;
@@ -10,7 +11,7 @@ namespace Assembly.Infrastructure.Projects;
 
 /// <summary>One captured execution owner's child operation, observed by the desktop's existing operation.</summary>
 internal sealed class RemoteProjectPreparation(RemoteConnections connections, RemoteConnections.ProjectOwner owner,
-    GitOperations operations) : IAsyncDisposable
+    GitOperations operations, IGitHubGitTokenProvider? gitHubTokens = null) : IAsyncDisposable
 {
     private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource<GitOperationStatus> _terminal = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -41,6 +42,12 @@ internal sealed class RemoteProjectPreparation(RemoteConnections connections, Re
         _stop = CancellationTokenSource.CreateLinkedTokenSource(ct, owner.Binding.Invalidated);
         _pump = ObserveAsync(_stop.Token);
         await _ready.Task.WaitAsync(ct);
+        string? gitHubToken = null;
+        if (gitHubTokens is not null && request.Kind == "clone" && GitHubGitAuth.IsGitHubHttpsUrl(request.Source))
+        {
+            var candidate = await gitHubTokens.TryGetTokenAsync(ct);
+            if (GitHubGitAuth.IsValidToken(candidate)) gitHubToken = candidate;
+        }
         connections.RequireProjectOwner(owner, ct);
         operations.FolderMutationDispatched(id);
         Interlocked.Exchange(ref _dispatched, 1);
@@ -48,7 +55,8 @@ internal sealed class RemoteProjectPreparation(RemoteConnections connections, Re
         try
         {
             var args = new GitOperationStart(_instance, id, null, "prepareProjectFolder",
-                JsonSerializer.SerializeToElement(request, ProjectsJson.Default.ProjectFolderCreate));
+                JsonSerializer.SerializeToElement(request, ProjectsJson.Default.ProjectFolderCreate),
+                GitHubToken: gitHubToken);
             status = ReadStatus(await owner.Machine.CallGitWriteAsync("start", JsonSerializer.SerializeToElement(args,
                 GitOperationsJson.Default.GitOperationStart), owner.Engine, owner.Socket, ct));
             connections.RequireProjectOwner(owner, ct);

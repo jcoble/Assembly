@@ -25,7 +25,7 @@ internal sealed class GitSessionOperations(SessionStore sessions, IGit git, Pull
         if (!string.IsNullOrEmpty(actual.Machine)) throw new CallFailed("This session is owned by another machine.");
     }
 
-    internal Func<CancellationToken, Task<JsonElement>> Prepare(GitOperationStart request)
+    internal Func<CancellationToken, Task<JsonElement>> Prepare(GitOperationStart request, string? forwardedGitHubToken = null)
     {
         if (!Supports(request.Action) || request.Session is not { } session) throw new CallFailed("forbidden");
         RequireSession(session);
@@ -42,6 +42,7 @@ internal sealed class GitSessionOperations(SessionStore sessions, IGit git, Pull
             if (SourceControlWrites.RequireRoot(sessions, session, request.ExpectedCheckoutRoot, request.ExpectedSource is not null) != root)
                 throw new CallFailed("The session's checkout changed. Refresh and try again.", "source_changed");
             if (FolderView.IsView(session)) new FolderViews(db, null).RequireWritable(root, ct);
+            using var _ = GitHubGitAuthScope.Use(forwardedGitHubToken);
             try { return await execute(root, ct); }
             catch (Exception error) when (error is GitHubApiInterrupted or GitHubApiUnconfirmed)
             { throw new CallUncertain(machine, "This may have posted. Refresh before trying again."); }

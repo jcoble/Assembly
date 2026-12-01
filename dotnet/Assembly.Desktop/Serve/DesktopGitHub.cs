@@ -17,6 +17,7 @@ internal sealed class DesktopGitHub : IAsyncDisposable
 
     public IFeature Feature => _calls;
     public IGitHubApi Api { get; }
+    public IGitHubGitTokenProvider GitTokenProvider { get; }
 
     public DesktopGitHub(string home, IAppDatabase db, HttpClient http)
     {
@@ -38,6 +39,7 @@ internal sealed class DesktopGitHub : IAsyncDisposable
         var oauth = new GitHubOAuth(http, settings, TimeProvider.System);
         _calls = new GitHubCalls(settings, oauth);
         Api = client;
+        GitTokenProvider = new GitHubSettingsGitTokenProvider(settings);
     }
 
     public async ValueTask DisposeAsync()

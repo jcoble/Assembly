@@ -1,5 +1,6 @@
 using Assembly.Application.Common.Projects;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Assembly.Application.Common;
 using Assembly.Application.Common.Calls;
 using Assembly.Application.Common.Topics;
@@ -10,7 +11,8 @@ using Assembly.Application.Features.Projects;
 namespace Assembly.Infrastructure.Git;
 
 public sealed record GitOperationStart(string InstanceId, Guid OperationId, string? Session,
-    string Action, JsonElement Args, string? Machine = null, ExpectedSource? ExpectedSource = null, string? ExpectedCheckoutRoot = null, string? ProjectId = null, string? ExpectedRepository = null);
+    string Action, JsonElement Args, string? Machine = null, ExpectedSource? ExpectedSource = null, string? ExpectedCheckoutRoot = null, string? ProjectId = null, string? ExpectedRepository = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? GitHubToken = null);
 public sealed record GitOperationStatus(Guid OperationId, string InstanceId, string Machine,
     long Version, string State, JsonElement? Result, string? Error);
 public sealed record GitOperationHost(string InstanceId, string Machine);
@@ -23,7 +25,7 @@ public sealed partial class GitOperations : IAsyncDisposable
 {
     private sealed class Entry(GitOperationStart request, CancellationTokenSource deadline, IDisposable? executionLease, ProjectPullRequestReads.Target? projectTarget)
     {
-        internal readonly GitOperationStart Request = request with { Args = request.Args.Clone() };
+        internal readonly GitOperationStart Request = request with { Args = request.Args.Clone(), GitHubToken = null };
         internal readonly CancellationTokenSource Deadline = deadline;
         internal readonly IDisposable? ExecutionLease = executionLease;
         internal readonly ProjectPullRequestReads.Target? ProjectTarget = projectTarget;
