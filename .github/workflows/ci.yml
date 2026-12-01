@@ -72,7 +72,8 @@ jobs:
       - run: dotnet build -warnaserror
       # The trx file holds every test's duration (the console log prints none for a passing test). The slowest 40 go to
       # the job summary and the whole file is kept as an artifact, to decide which tests to cut or speed up.
-      - run: dotnet test --no-build --logger "trx;LogFileName=tests.trx" --results-directory TestResults
+      # Tier 3 scale/soak (Tier=Heavy) and memory soak (Tier=Memory) suites run on demand via tier3-memory-stress.yml.
+      - run: dotnet test --no-build --filter "Tier!=Heavy&Tier!=Memory" --logger "trx;LogFileName=tests.trx" --results-directory TestResults
       - name: Slowest tests
         if: ${{ !cancelled() }}
         run: |
