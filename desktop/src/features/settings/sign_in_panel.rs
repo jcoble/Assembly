@@ -81,11 +81,29 @@ pub struct SignInPanel {
 }
 
 /// This same view is the entry for the new-session form and later recovery surfaces.
+/// In hybrid shell mode (`HybridFrame`), sign-in opens in SvelteKit's top modal layer so it is
+/// never tucked behind SvelteKit's right-hand workbench drawer.
 pub fn open(
     target: SignInTarget,
     window: &mut Window,
     cx: &mut App,
 ) -> Option<Entity<SignInPanel>> {
+    if crate::features::shell::hybrid_frame::is_mounted(cx) {
+        crate::core::native_views::shared_webview::SharedWebView::push_hybrid_event(
+            &serde_json::json!({
+                "type": "openProviderSignIn",
+                "machine": target.machine,
+                "machineLabel": target.machine_label,
+                "provider": target.provider,
+                "providerName": target.provider_name,
+                "providerTargetId": target.provider_target_id,
+                "accountContext": target.account_context,
+            }),
+            cx,
+        );
+        crate::core::native_views::shared_webview::SharedWebView::focus_webview(cx);
+        return None;
+    }
     if window.has_active_sheet(cx) {
         return None;
     }

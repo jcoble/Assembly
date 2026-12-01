@@ -2,6 +2,7 @@ using Assembly.Application.Features.Chat.Attachments;
 using Assembly.Application.Features.Chat.Sessions.Mcp;
 using System.Collections.Concurrent;
 using Assembly.Application.Common;
+using Assembly.Application.Common.Acp;
 using Assembly.Application.Common.Agents;
 using Assembly.Application.Features.Chat.Helpers;
 using Assembly.Application.Features.Chat.Sessions.Configuration;
@@ -69,7 +70,8 @@ public sealed partial class SessionRegistry : IAsyncDisposable, Assembly.Applica
         var captured = ConfigTargetIdentity.Capture(_launcher, agent.Id);
         var account = AccountContext.Of(captured.Descriptor, key => captured.Environment.GetValueOrDefault(key));
         return new ConfigTarget(captured.Descriptor.Id, captured.Descriptor.Name, captured.TargetId,
-            account, captured.Descriptor.Id + "/" + account);
+            account, captured.Descriptor.Id + "/" + account,
+            ProviderGlyph.Of(captured.Descriptor.VendorFamily ?? captured.Descriptor.Id));
     }).ToList();
 
     /// <summary>The composer's settings for one configuration and folder: a saved answer can return immediately, with one background refresh per backend run.</summary>

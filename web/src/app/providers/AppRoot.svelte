@@ -9,6 +9,7 @@
     sessionInspectedTargetStore,
     sessionSelectionStore
   } from '@/entities/session';
+  import { providerSignInModalStore } from '@/features/provider-auth';
   import { githubRepositorySlug } from '@/pages/pull-requests';
   import { socketConnectionStore } from '@/shared/api';
   import { appSettingsStore, preferencesStore } from '@/shared/config';
@@ -34,6 +35,21 @@
   setNativeChatSlotBridge(nativeBridge);
 
   function handleHybridHostEvent(event: HybridHostEvent): void {
+    if (event.type === 'openProviderSignIn') {
+      const matchedAgent = Object.values(providerDirectoryStore.agentsByMachine)
+        .flat()
+        .find((agent) => agent.id === event.provider);
+      providerSignInModalStore.open({
+        machine: event.machine,
+        machineLabel: event.machineLabel,
+        provider: event.provider,
+        providerName: event.providerName,
+        providerTargetId: event.providerTargetId,
+        accountContext: event.accountContext,
+        icon: matchedAgent?.icon ?? null
+      });
+      return;
+    }
     sessionSelectionStore.syncFromNative(event);
     if (event.type === 'openFile') {
       const target = resolveHostFileTarget(

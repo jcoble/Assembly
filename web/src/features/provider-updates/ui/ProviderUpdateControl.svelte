@@ -16,10 +16,28 @@
   } from '../model/providerUpdateStore.svelte';
   import RestartProvidersButton from './RestartProvidersButton.svelte';
 
-  let { profileId, machineName }: { profileId?: string; machineName?: string } = $props();
+  let {
+    profileId = undefined,
+    machineName = undefined,
+    providerId = undefined
+  }: { profileId?: string; machineName?: string; providerId?: string } = $props();
   const remoteState = createProviderUpdateState();
   const updateState = $derived(profileId ? remoteState : providerUpdateState);
   const scope = createAbortScope();
+
+  function matchesProvider(adapterId: string, filterId: string | undefined): boolean {
+    if (!filterId) return true;
+    const target = filterId.toLowerCase();
+    const candidate = adapterId.toLowerCase();
+    return candidate === target || candidate.startsWith(`${target}-`);
+  }
+
+  const visibleProviders = $derived(
+    (updateState.status?.providers ?? []).filter((entry) => matchesProvider(entry.provider, providerId))
+  );
+  const scopedHidden = $derived(
+    Boolean(providerId) && updateState.status !== null && visibleProviders.length === 0
+  );
 
   $effect(() =>
     untrack(() => {
@@ -41,34 +59,65 @@
   const resolveLabel = (id: string): string => providerDirectoryStore.displayNameFor(id);
 </script>
 
-<div class="flex flex-col items-end gap-1.5">
-  {#if profileId}<span class="text-[12px]">Provider adapters · {machineName}</span>{/if}
-  <div class="flex items-center gap-2">
-    <Button
-      variant="secondary"
-      size="sm"
-      disabled={updateState.phase === 'checking' || updateState.phase === 'installing'}
-      onclick={() => void checkForProviderUpdates(scope.next(), updateState, profileId)}
-    >
-      {#if updateState.phase === 'checking'}
-        <WorkingSpinner size={12} />Checking…
-      {:else}
-        Check now
-      {/if}
-    </Button>
-    {#if updateState.status?.updating && updateState.status?.cancellable}
+{#if !scopedHidden}
+<div class="flex flex-col {providerId ? 'items-start' : 'items-end'} gap-1.5">
+  {#if profileId && !providerId}<span class="text-[12px]">Provider adapters · {machineName ?? profileId}</span>{/if}
+  {#if providerId}
+    <div class="flex w-full flex-wrap items-center justify-between gap-2">
+      <span class="text-[12px] font-medium text-[var(--color-text-2)]">ACP adapter</span>
+      <div class="flex items-center gap-2">
+        <Button
+          variant="secondary"
+          size="xs"
+          disabled={updateState.phase === 'checking' || updateState.phase === 'installing'}
+          onclick={() => void checkForProviderUpdates(scope.next(), updateState, profileId)}
+        >
+          {#if updateState.phase === 'checking'}
+            <WorkingSpinner size={11} />Checking…
+          {:else}
+            Check adapter
+          {/if}
+        </Button>
+        {#if updateState.status?.updating && updateState.status?.cancellable}
+          <Button
+            variant="ghost"
+            size="xs"
+            onclick={() => void cancelProviderUpdates(scope.signal, updateState)}
+          >
+            Cancel
+          </Button>
+        {/if}
+        <RestartProvidersButton {updateState} {profileId} />
+      </div>
+    </div>
+  {:else}
+    <div class="flex items-center gap-2">
       <Button
-        variant="ghost"
+        variant="secondary"
         size="sm"
-        onclick={() => void cancelProviderUpdates(scope.signal, updateState)}
+        disabled={updateState.phase === 'checking' || updateState.phase === 'installing'}
+        onclick={() => void checkForProviderUpdates(scope.next(), updateState, profileId)}
       >
-        Cancel
+        {#if updateState.phase === 'checking'}
+          <WorkingSpinner size={12} />Checking…
+        {:else}
+          Check now
+        {/if}
       </Button>
-    {/if}
-    <RestartProvidersButton {updateState} {profileId} />
-  </div>
+      {#if updateState.status?.updating && updateState.status?.cancellable}
+        <Button
+          variant="ghost"
+          size="sm"
+          onclick={() => void cancelProviderUpdates(scope.signal, updateState)}
+        >
+          Cancel
+        </Button>
+      {/if}
+      <RestartProvidersButton {updateState} {profileId} />
+    </div>
+  {/if}
   {#if updateState.status}
-    {#each updateState.status.providers as provider (provider.provider)}
+    {#each visibleProviders as provider (provider.provider)}
       <div class="flex items-center gap-2 text-[12px]">
         {#if updateState.installingProvider === provider.provider}
           <span
@@ -83,24 +132,31 @@
         {#if provider.updateAvailable}
           <Button
             variant="secondary"
-            size="sm"
+            size={providerId ? 'xs' : 'sm'}
             disabled={updateState.phase === 'installing'}
             onclick={() =>
               void installProviderUpdates(provider.provider, scope.signal, updateState, profileId)}
           >
             {updateState.installingProvider === provider.provider
               ? 'Installing…'
-              : provider.currentVersion
-                ? 'Update'
-                : 'Install'}
+              : !provider.currentVersion
+                ? 'Install'
+                : provider.availableVersion && provider.currentVersion === provider.availableVersion
+                  ? 'Refresh'
+                  : 'Update'}
           </Button>
         {/if}
       </div>
     {/each}
   {/if}
-  {#if updateState.message}
-    <p class="max-w-[360px] text-right text-[12px] leading-[1.4] text-[var(--color-text-2)]">
+  {#if updateState.message && (!providerId || updateState.phase === 'error' || updateState.phase === 'installing' || updateState.phase === 'restart')}
+    <p
+      class="{providerId
+        ? 'text-left'
+        : 'max-w-[360px] text-right'} text-[12px] leading-[1.4] text-[var(--color-text-2)]"
+    >
       {updateState.message}
     </p>
   {/if}
 </div>
+{/if}

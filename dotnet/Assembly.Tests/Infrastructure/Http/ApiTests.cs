@@ -176,7 +176,7 @@ public sealed partial class ApiTests : IAsyncLifetime
         _launcher.Agents = [descriptor];
         var capture = ConfigTargetIdentity.Capture(_launcher, descriptor.Id);
         var item = (await ResultAsync("machines", "agents", "{}")).GetProperty("agents").EnumerateArray().Single();
-        Assert.Equal(["accountContext", "id", "name", "providerTargetId", "targetId"], item.EnumerateObject().Select(p => p.Name).Order());
+        Assert.Equal(["accountContext", "icon", "id", "name", "providerTargetId", "targetId"], item.EnumerateObject().Select(p => p.Name).Order());
         Assert.Equal(descriptor.Id, item.GetProperty("id").GetString());
         Assert.Equal(descriptor.Name, item.GetProperty("name").GetString());
         Assert.Equal(capture.TargetId, item.GetProperty("targetId").GetString());

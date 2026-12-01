@@ -3,6 +3,7 @@
 
 use gpui_kit::*;
 use serde_json::json;
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use crate::core::state::machines::{Machines, THIS_MACHINE};
@@ -33,7 +34,9 @@ pub struct NewSessionForm {
     /// `None` for this computer.
     machine: Option<String>,
     agent: Option<String>,
-    /// The chosen machine's agents, as (id, name).
+    /// All agents advertised by the chosen machine before `providers.disabled` filtering.
+    all_agents: Vec<AgentTarget>,
+    /// The chosen machine's enabled agents shown in the picker, as (id, name).
     agents: Vec<AgentTarget>,
     auth_machine: Option<String>,
     auth_error: SharedString,
@@ -79,6 +82,24 @@ pub enum DraftEvent {
     Failed,
 }
 
+fn disabled_providers(cx: &App) -> HashSet<String> {
+    let Some(value) = crate::core::state::preferences::Preferences::value("providers.disabled", cx)
+    else {
+        return HashSet::new();
+    };
+    value
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str().map(str::trim))
+                .filter(|id| !id.is_empty())
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 impl EventEmitter<DraftEvent> for NewSessionForm {}
 
 impl NewSessionForm {
@@ -100,7 +121,8 @@ impl NewSessionForm {
             self.location_source = None;
             self.inspection = None;
             self.cwd = None;
-            (self.machine, self.agent, self.agents) = (machine, None, Vec::new());
+            (self.machine, self.agent, self.all_agents, self.agents) =
+                (machine, None, Vec::new(), Vec::new());
             self.error = SharedString::default();
             self.route = self.machine_route(cx);
             self.reload_location(cx);
@@ -143,7 +165,14 @@ impl NewSessionForm {
                 match answer {
                     Ok(list) => {
                         let selected = form.agent.clone();
-                        form.agents = list.agents;
+                        form.all_agents = list.agents;
+                        let disabled = disabled_providers(cx);
+                        form.agents = form
+                            .all_agents
+                            .iter()
+                            .filter(|a| !disabled.contains(&a.id))
+                            .cloned()
+                            .collect();
                         form.agent = selected
                             .filter(|id| form.agents.iter().any(|a| a.id == *id))
                             .or_else(|| form.agents.first().map(|a| a.id.clone()));
@@ -187,6 +216,7 @@ impl NewSessionForm {
         self.list_generation += 1;
         self._load = None;
         self.loading = false;
+        self.all_agents.clear();
         self.agents.clear();
         if !connected {
             self.agent = None;
@@ -201,6 +231,37 @@ impl NewSessionForm {
         if connected {
             self.load_agents(cx);
             self.reload_location(cx);
+        }
+    }
+
+    pub(super) fn apply_disabled_providers(&mut self, cx: &mut Context<Self>) {
+        let disabled = disabled_providers(cx);
+        let filtered: Vec<AgentTarget> = self
+            .all_agents
+            .iter()
+            .filter(|a| !disabled.contains(&a.id))
+            .cloned()
+            .collect();
+        let next_agent = self
+            .agent
+            .clone()
+            .filter(|id| filtered.iter().any(|a| a.id == *id))
+            .or_else(|| filtered.first().map(|a| a.id.clone()));
+        let agent_changed = next_agent != self.agent;
+        let list_changed = filtered.len() != self.agents.len()
+            || filtered
+                .iter()
+                .zip(self.agents.iter())
+                .any(|(a, b)| a.id != b.id);
+        self.agents = filtered;
+        self.agent = next_agent;
+        if agent_changed {
+            self.picks = 0;
+            self.load_auth_machine(cx);
+            self.discover(cx);
+        }
+        if agent_changed || list_changed {
+            cx.notify();
         }
     }
 
@@ -294,6 +355,13 @@ impl NewSessionForm {
             && self.attempt.is_none()
             && self.config.is_none()
         {
+            self.discover(cx);
+        }
+    }
+
+    /// Re-runs model/effort discovery after sign-in completes in the SvelteKit hybrid shell.
+    pub fn refresh_after_sign_in(&mut self, cx: &mut Context<Self>) {
+        if !self.starting && self.attempt.is_none() {
             self.discover(cx);
         }
     }

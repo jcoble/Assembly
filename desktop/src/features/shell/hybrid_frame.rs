@@ -244,6 +244,11 @@ impl HybridFrame {
                     HybridIpcMessage::OpenExternalUrl { url } => {
                         dispatch_open_external_url(url, window, cx);
                     }
+                    HybridIpcMessage::ProviderSignedIn => {
+                        if let Some((form, _)) = &frame.creating {
+                            form.update(cx, |form, cx| form.refresh_after_sign_in(cx));
+                        }
+                    }
                     HybridIpcMessage::BrowserCommand {
                         request_id,
                         command,

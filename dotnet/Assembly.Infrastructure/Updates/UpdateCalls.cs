@@ -40,13 +40,18 @@ internal sealed class UpdateCalls(IAgentLauncher launcher, string machine, HttpC
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20), time);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(call.Cancellation, call.Closed, hostStop, deadline.Token);
         CliInstalled? installed = null; CliCandidate? candidate = null; string? reason = null;
+        var family = captured.Descriptor.VendorFamily!;
+        var hasReleaseFeed = CliReleaseSource.Supports(family);
         var command = new CliCommand(time);
         try
         {
             try { installed = await command.ProbeAsync(launcher, captured.Descriptor, captured.Environment, stop.Token); }
             catch (CallFailed error) { reason = error.Reason ?? "probe_failed"; }
-            try { candidate = await new CliReleaseSource(http, time).LatestAsync(captured.Descriptor.VendorFamily!, stop.Token); }
-            catch (CallFailed) { reason ??= "release_unverified"; }
+            if (hasReleaseFeed)
+            {
+                try { candidate = await new CliReleaseSource(http, time).LatestAsync(family, stop.Token); }
+                catch (CallFailed) { reason ??= "release_unverified"; }
+            }
             CliCommand.RequireSelectedConfiguration(launcher, captured.Descriptor, captured.Environment);
             if (AccountContext.Of(captured.Descriptor, key => captured.Environment.GetValueOrDefault(key)) != args.AccountContext)
                 throw Refuse("selection_changed");
@@ -61,7 +66,9 @@ internal sealed class UpdateCalls(IAgentLauncher launcher, string machine, HttpC
         catch (CallFailed) { throw Refuse("selection_changed"); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
         { throw Refuse("installation_changed"); }
-        var comparison = reason is not null || installed is null || candidate is null ? "unverified"
+        var comparison = reason is not null || installed is null ? "unverified"
+            : !hasReleaseFeed && CliCommand.UpdatesItself(family) ? "self_managed"
+            : candidate is null ? "unverified"
             : installed.Source != "npm" || installed.Manager != "npm" ? "unsupported"
             : CliVersion.Compare(installed.Version, candidate.Version);
         if (comparison == "unsupported") reason = "unsupported_installation";

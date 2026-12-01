@@ -112,6 +112,43 @@ public sealed class CliUpdateTests
     }
 
     [Fact]
+    public async Task Local_antigravity_cli_checks_and_self_updates_without_npm_feed()
+    {
+        using var f = new CliCheckFixture("claude", "1.0.0");
+        File.Delete(Path.Combine(f.Bin, "npm"));
+        var agyBin = Path.Combine(f.Bin, "agy");
+        var versionFile = Path.Combine(f.Home, "agy-version.txt");
+        File.WriteAllText(versionFile, "1.5.14");
+        CliCheckFixture.WriteExecutable(agyBin, $$"""
+            if (@ARGV == 1 && $ARGV[0] eq '--version') {
+                open(my $vf, '<', {{CliCheckFixture.Quote(versionFile)}}) or die;
+                my $v = <$vf>; chomp($v); close($vf);
+                print "$v\n";
+                exit 0;
+            }
+            if (@ARGV == 1 && $ARGV[0] eq 'update') {
+                open(my $vf, '>', {{CliCheckFixture.Quote(versionFile)}}) or die;
+                print $vf "1.5.20"; close($vf);
+                exit 0;
+            }
+            die "unexpected args: @ARGV";
+            """);
+        f.Launcher.Agents = [new("antigravity", "Antigravity", agyBin, ["acp"],
+            new Dictionary<string, string> { ["PATH"] = f.Bin }, Cli: agyBin, VendorFamily: "antigravity")];
+
+        var calls = new UpdateCalls(f.Launcher, "local-machine", f.Http, f.Time, default, (_, _) => null, new RemoteCliClient(f.Http, f.Time));
+        var checkedBefore = await calls.CheckAsync(f.Args, Owner());
+        Assert.Equal("1.5.14", checkedBefore.InstalledVersion);
+        Assert.Equal("self_managed", checkedBefore.Comparison);
+        Assert.Null(checkedBefore.Reason);
+
+        var updated = await calls.UpdateCliAsync(ToUpdateArgs(f.Args), Owner());
+        Assert.True(updated.Updated);
+        Assert.Equal("1.5.14", updated.PreviousVersion);
+        Assert.Equal("1.5.20", updated.InstalledVersion);
+    }
+
+    [Fact]
     public async Task Concurrent_update_is_rejected_and_cancellation_frees_slot_and_kills_child()
     {
         using var f = new CliCheckFixture("claude", "1.0.0");

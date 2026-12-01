@@ -77,6 +77,8 @@ export function focusNativeWebView(): void {
   postHybridIpc({ t: 'focus_web' });
 }
 
+export function notifyProviderSignedIn(): void {
+  postHybridIpc({ t: 'provider_signed_in' });
 export interface NativeAppearanceSync {
   themeId: string;
   appFontSize: number;
@@ -174,6 +176,13 @@ export type HybridHostEvent =
       path: string;
     }
   | {
+      type: 'openProviderSignIn';
+      machine: string;
+      machineLabel: string;
+      provider: string;
+      providerName: string;
+      providerTargetId: string;
+      accountContext: string;
       type: 'openDiff';
       sessionId: string | null;
       path: string;
@@ -347,6 +356,20 @@ function parseHybridHostEvent(raw: unknown): HybridHostEvent | null {
       path: candidate.path
     };
   }
+  if (
+    candidate.type === 'openProviderSignIn' &&
+    typeof candidate.machine === 'string' &&
+    typeof candidate.provider === 'string' &&
+    typeof candidate.providerTargetId === 'string'
+  ) {
+    return {
+      type: 'openProviderSignIn',
+      machine: candidate.machine,
+      machineLabel: typeof candidate.machineLabel === 'string' ? candidate.machineLabel : 'This Mac',
+      provider: candidate.provider,
+      providerName: typeof candidate.providerName === 'string' ? candidate.providerName : candidate.provider,
+      providerTargetId: candidate.providerTargetId,
+      accountContext: typeof candidate.accountContext === 'string' ? candidate.accountContext : ''
   if (candidate.type === 'openDiff' && typeof candidate.path === 'string') {
     return {
       type: 'openDiff',

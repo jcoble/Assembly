@@ -32,9 +32,13 @@ internal sealed class RemoteCliClient(HttpClient http, TimeProvider time,
         Func<RemoteCliBinding?> currentBinding, CancellationToken caller, CancellationToken hostStop)
     {
         RequireSame();
+        var hasReleaseFeed = CliReleaseSource.Supports(binding.VendorFamily);
         CliCandidate? candidate = null; string? releaseReason = null;
-        try { candidate = await new CliReleaseSource(http, time).LatestAsync(binding.VendorFamily, caller); }
-        catch (CallFailed) { releaseReason = "release_unverified"; }
+        if (hasReleaseFeed)
+        {
+            try { candidate = await new CliReleaseSource(http, time).LatestAsync(binding.VendorFamily, caller); }
+            catch (CallFailed) { releaseReason = "release_unverified"; }
+        }
         RequireSame();
         var command = FixedInvocation(binding);
         var bytes = JsonSerializer.SerializeToUtf8Bytes(request, UpdatesJson.Default.CliCheckArgs);
@@ -59,7 +63,9 @@ internal sealed class RemoteCliClient(HttpClient http, TimeProvider time,
             throw Failure("invalid_remote_result");
         RequireSame();
         var reason = result.Reason ?? releaseReason;
-        var comparison = reason is not null || result.InstalledVersion is null || candidate is null ? "unverified"
+        var comparison = reason is not null || result.InstalledVersion is null ? "unverified"
+            : !hasReleaseFeed && CliCommand.UpdatesItself(binding.VendorFamily) ? "self_managed"
+            : candidate is null ? "unverified"
             : result.Source != "npm" || result.Manager != "npm" ? "unsupported"
             : CliVersion.Compare(result.InstalledVersion, candidate.Version);
         if (comparison == "unsupported") reason = "unsupported_installation";
