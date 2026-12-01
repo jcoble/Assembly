@@ -1,6 +1,7 @@
 using Assembly.Engine.Handoffs;
 using Assembly.Engine.Prs;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Assembly.Application.Common.Database;
 using Assembly.Engine.Hosting;
 using Assembly.Engine.Relays;
@@ -19,7 +20,9 @@ using Assembly.Infrastructure.Engine.Handoff;
 namespace Assembly.Infrastructure.Engine;
 
 public sealed record MachineCommand(Guid CommandId, string FromMachine, string EntityId,
-    long ExpectedVersion, long Epoch, EngineCommand Command);
+    long ExpectedVersion, long Epoch, EngineCommand Command,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ParentVendorFamily = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ParentModel = null);
 public sealed record StartLocationArgs(string ParentSessionId);
 public sealed record StartLocation(string Folder);
 
@@ -54,7 +57,7 @@ public sealed partial class MachineCalls(EngineRuntime runtime, TimeProvider tim
                 {
                     var context = new CommandContext(args.CommandId, runtime.Machine, new(ActorKind.System, "machine:" + args.FromMachine),
                         args.EntityId, args.ExpectedVersion, args.Epoch, time.GetUtcNow().ToUnixTimeMilliseconds());
-                    var effectiveError = error ?? CheckSubAgentPolicy(scope, args.Command);
+                    var effectiveError = error ?? CheckSubAgentPolicy(scope, args.Command, args.ParentVendorFamily, args.ParentModel);
                     // Replay precedes prepared refusals and the transition's authoritative same-scope ownership checks.
                     return title is null ? runtime.Commands.Apply(scope, context, args.Command, effectiveError)
                         : runtime.Commands.ApplyPreparedSessionTitle(scope, context, title, effectiveError);
@@ -93,17 +96,26 @@ public sealed partial class MachineCalls(EngineRuntime runtime, TimeProvider tim
         return null;
     }
 
-    private string? CheckSubAgentPolicy(IWriteScope scope, EngineCommand command)
+    private string? CheckSubAgentPolicy(IWriteScope scope, EngineCommand command, string? sourceParentVendorFamily, string? sourceParentModel)
     {
         if (command is not StartSession { ParentId: { } parentId } start) return null;
         var targetAgent = launcher.Agents.FirstOrDefault(agent => agent.Id == start.Provider);
         if (!(AccountContext.IsAntigravity(start.Provider) || AccountContext.IsAntigravity(targetAgent?.VendorFamily)))
             return null;
-        var parent = scope.QueryFirst("SELECT provider, model FROM engine_session WHERE id=$id",
-            r => new { Provider = r.Text(0), Model = r.IsNull(1) ? null : r.Text(1) }, new SqlArg("$id", parentId));
-        var parentFamily = parent is null ? null : launcher.Agents.FirstOrDefault(agent => agent.Id == parent.Provider)?.VendorFamily;
+        var parent = scope.QueryFirst("SELECT provider, model, state FROM engine_session WHERE id=$id",
+            r => new { Provider = r.Text(0), Model = r.IsNull(1) ? null : r.Text(1), State = r.Text(2) }, new SqlArg("$id", parentId));
+        var parentFamily = parent is null
+            ? null
+            : parent.State == "foreign"
+                ? sourceParentVendorFamily
+                : launcher.Agents.FirstOrDefault(agent => agent.Id == parent.Provider)?.VendorFamily;
+        var parentModel = parent is null
+            ? null
+            : parent.State == "foreign"
+                ? sourceParentModel ?? parent.Model
+                : parent.Model;
         return AccountContext.AllowsSubAgent(start.Provider, targetAgent?.VendorFamily, start.Model,
-            parent?.Provider, parentFamily, parent?.Model) ? null : "provider_subagent_blocked";
+            parent?.Provider, parentFamily, parentModel) ? null : "provider_subagent_blocked";
     }
 
     private static bool EntityId(string id, EngineCommand command) => Guid.TryParse(id, out _) ||
@@ -190,7 +202,8 @@ public sealed partial class MachineCalls(EngineRuntime runtime, TimeProvider tim
                             throw new CallFailed("wrong_machine");
                         var context = new CommandContext(query.CommandId, runtime.Machine, new(ActorKind.System, "machine:" + query.FromMachine),
                             query.EntityId, query.ExpectedVersion, query.Epoch, time.GetUtcNow().ToUnixTimeMilliseconds());
-                        return runtime.Commands.ApplyPreparedSessionTitle(scope, context, prepared!, error);
+                        var effectiveError = error ?? CheckSubAgentPolicy(scope, prepared!.Command, request.ParentVendorFamily, request.ParentModel);
+                        return runtime.Commands.ApplyPreparedSessionTitle(scope, context, prepared!, effectiveError);
                     }
                     finally { prepared = null; }
                 };

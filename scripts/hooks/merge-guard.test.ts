@@ -69,6 +69,25 @@ test('headless agy -p / --print invocations are blocked while safe agy commands 
   }
 });
 
+test('headless agy guard normalizes shell line continuations without merging separate commands', () => {
+  for (const bad of [
+    'agy \\\n-p "summarize"',
+    'agy \\\r\n  --print "hi"',
+    'agy\\\n --prompt="hi"',
+    'ag\\\ny \\\n-p "hi"',
+    'agy \\\n\\\n -p "hi"'
+  ]) {
+    assert.ok(blockedAgyHeadless(bad), `expected blocked: ${bad}`);
+  }
+  for (const ok of [
+    'agy --version\necho -p',
+    'agy \\\n--version',
+    'echo ok \\\\\nagy --version'
+  ]) {
+    assert.equal(blockedAgyHeadless(ok), undefined, `expected allowed: ${ok}`);
+  }
+});
+
 test('input the guard cannot read is still refused, inside or outside a repository', () => {
   const folder = realpathSync(mkdtempSync(join(tmpdir(), 'merge-guard-')));
   try {
