@@ -38,10 +38,10 @@ public sealed class DirectoryGeneration
                 };
                 entry = new Root(Guid.NewGuid().ToString("N"), watcher);
                 var captured = entry;
-                watcher.Changed += (_, _) => Advance(root, captured);
-                watcher.Created += (_, _) => Advance(root, captured);
-                watcher.Deleted += (_, _) => Advance(root, captured);
-                watcher.Renamed += (_, _) => Advance(root, captured);
+                watcher.Changed += (_, args) => { if (!IsGitInternalPath(args.Name, includeGitDirectory: true)) Advance(root, captured); };
+                watcher.Created += (_, args) => { if (!IsGitInternalPath(args.Name, includeGitDirectory: false)) Advance(root, captured); };
+                watcher.Deleted += (_, args) => { if (!IsGitInternalPath(args.Name, includeGitDirectory: false)) Advance(root, captured); };
+                watcher.Renamed += (_, args) => { if (!IsGitInternalPath(args.OldName, includeGitDirectory: false) || !IsGitInternalPath(args.Name, includeGitDirectory: false)) Advance(root, captured); };
                 watcher.Error += (_, _) => Advance(root, captured);
                 roots.Add(root, entry);
                 try { watcher.EnableRaisingEvents = true; }
@@ -50,6 +50,25 @@ public sealed class DirectoryGeneration
             entry.Leases++;
             return new Lease(this, root, entry);
         }
+    }
+
+    /// <summary>
+    /// Internal files inside a <c>.git/</c> directory (for example <c>.git/objects/maintenance.lock</c> from detached
+    /// <c>git maintenance run --auto</c> or <c>.git/index.lock</c>) are excluded from file listings/searches and must not
+    /// invalidate active cursors. Creation/removal of the <c>.git</c> entry itself still advances generation.
+    /// </summary>
+    internal static bool IsGitInternalPath(string? relativePath, bool includeGitDirectory = false)
+    {
+        if (string.IsNullOrEmpty(relativePath)) return false;
+        var span = relativePath.AsSpan();
+        while (span.Length > 0)
+        {
+            var sep = span.IndexOfAny('/', '\\');
+            if (sep < 0) return includeGitDirectory && span.Equals(".git", StringComparison.Ordinal);
+            if (span[..sep].Equals(".git", StringComparison.Ordinal)) return true;
+            span = span[(sep + 1)..];
+        }
+        return false;
     }
 
     private void Advance(string root, Root captured)

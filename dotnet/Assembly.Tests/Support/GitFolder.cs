@@ -37,7 +37,7 @@ internal sealed class GitFolder : IDisposable
     public static void Commit(string root)
     {
         Run(root, "add", "-A");
-        Run(root, "-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "--quiet", "-m", "start");
+        Run(root, "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "--quiet", "-m", "start");
     }
 
     public static void Run(string root, params string[] arguments)
