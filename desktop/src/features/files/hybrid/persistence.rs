@@ -7,10 +7,11 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
-use gpui_kit::{AsyncApp, Entity};
+use gpui_kit::{AsyncApp, Context, Entity};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use super::pane::HybridFilesPane;
 use crate::core::socket::client::SocketClient;
 use crate::core::socket::outcome::Outcome;
 use crate::core::state::workspace_panes::WorkspaceKey;
@@ -198,5 +199,101 @@ async fn try_save(
     match call.await {
         Outcome::Ok(saved) => Some(saved.revision),
         Outcome::Failed(_) | Outcome::Aborted => None,
+    }
+}
+
+impl HybridFilesPane {
+    /// Schedules a 400ms debounced `workspaces/save` for the active workspace after expand/select/pref changes.
+    pub(super) fn mark_workspace_dirty(&mut self, cx: &mut Context<Self>) {
+        self.snapshot_into_cache();
+        let Some(key) = self.effective_workspace_key() else {
+            return;
+        };
+        let Some(socket) = SocketClient::try_bulk(cx).or_else(|| SocketClient::try_global(cx))
+        else {
+            return;
+        };
+        self.save_dirty = true;
+        let tree = self.current_tree_snapshot();
+        let saved_scroll_y = tree.scroll;
+        let prefs = self.current_prefs();
+        let revision = self.workspace_revision;
+        let base_snapshot = self.workspace_snapshot.clone();
+        let target_gen = self.target_generation;
+        self.save_task = Some(cx.spawn(async move |pane, cx| {
+            cx.background_executor().timer(SAVE_DEBOUNCE).await;
+            let saved = save_workspace_tree(
+                socket,
+                key.clone(),
+                revision,
+                base_snapshot,
+                tree,
+                prefs,
+                cx,
+            )
+            .await;
+            let _ = pane.update(cx, |pane, _| {
+                if pane.target_generation == target_gen
+                    && pane.effective_workspace_key().as_ref() == Some(&key)
+                {
+                    pane.save_task = None;
+                    if let Some((next_rev, merged)) = saved {
+                        pane.workspace_revision = next_rev;
+                        pane.workspace_snapshot = Some(merged);
+                        pane.workspace_loaded = true;
+                        pane.last_saved_scroll_y = saved_scroll_y;
+                        pane.save_dirty = false;
+                    }
+                }
+            });
+        }));
+    }
+
+    /// Immediately flushes pending tree edits or scroll-only changes when hiding or switching sessions.
+    /// Outgoing flushes live in `flush_tasks` keyed by `WorkspaceKey` so acting in the next session
+    /// never cancels the previous session's in-flight `workspaces/save`.
+    pub(super) fn flush_save_now(&mut self, cx: &mut Context<Self>) {
+        if !self.save_dirty && !self.needs_scroll_flush() {
+            return;
+        }
+        self.save_dirty = false;
+        self.save_task = None;
+        let Some(key) = self.effective_workspace_key() else {
+            return;
+        };
+        let Some(socket) = SocketClient::try_bulk(cx).or_else(|| SocketClient::try_global(cx))
+        else {
+            return;
+        };
+        let tree = self.current_tree_snapshot();
+        let saved_scroll_y = tree.scroll;
+        let prefs = self.current_prefs();
+        let revision = self.workspace_revision;
+        let base_snapshot = self.workspace_snapshot.clone();
+        let key_for_task = key.clone();
+        let task = cx.spawn(async move |pane, cx| {
+            let saved = save_workspace_tree(
+                socket,
+                key_for_task.clone(),
+                revision,
+                base_snapshot,
+                tree,
+                prefs,
+                cx,
+            )
+            .await;
+            let _ = pane.update(cx, |pane, _| {
+                pane.flush_tasks.remove(&key_for_task);
+                if pane.effective_workspace_key().as_ref() == Some(&key_for_task)
+                    && let Some((next_rev, merged)) = saved
+                {
+                    pane.workspace_revision = next_rev;
+                    pane.workspace_snapshot = Some(merged);
+                    pane.workspace_loaded = true;
+                    pane.last_saved_scroll_y = saved_scroll_y;
+                }
+            });
+        });
+        self.flush_tasks.insert(key, task);
     }
 }

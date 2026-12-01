@@ -28,7 +28,11 @@ pub struct HybridFilesPane {
     pub(super) focus: FocusHandle,
     pub(super) target: FilesTarget,
     pub(super) visible: bool,
+    /// Bumped on every tree-load cancellation (target switch, hide, shutdown, refresh, stop).
     pub(super) generation: u64,
+    /// Bumped ONLY on target/visibility lifecycle transitions (target switch, hide, shutdown) so tree
+    /// refreshes (`FolderTouched`, Sort, Refresh) never strand in-flight searches, actions, or saves.
+    pub(super) target_generation: u64,
     pub(super) tree: FileTree,
     pub(super) cache: FilesTreeCache,
     pub(super) unmaterialized: bool,
@@ -94,6 +98,7 @@ impl HybridFilesPane {
             target: FilesTarget::default(),
             visible: false,
             generation: 0,
+            target_generation: 0,
             tree: FileTree::default(),
             cache: FilesTreeCache::default(),
             unmaterialized: false,
@@ -131,6 +136,7 @@ impl HybridFilesPane {
     /// Releases every active watch lease, search cursor, and task when the window tears down.
     pub fn shutdown(&mut self, cx: &App) {
         self.generation = self.generation.wrapping_add(1);
+        self.target_generation = self.target_generation.wrapping_add(1);
         self.batch_task = None;
         self.loads.clear();
         self.action_task = None;
@@ -150,6 +156,7 @@ impl HybridFilesPane {
             self.snapshot_into_cache();
             self.flush_save_now(cx);
             self.generation = self.generation.wrapping_add(1);
+            self.target_generation = self.target_generation.wrapping_add(1);
             self.batch_task = None;
             self.loads.clear();
             self.action_task = None;
@@ -179,6 +186,7 @@ impl HybridFilesPane {
         self.release_watch(cx);
         self.clear_search(window, cx);
         self.generation = self.generation.wrapping_add(1);
+        self.target_generation = self.target_generation.wrapping_add(1);
         self.batch_task = None;
         self.loads.clear();
         self.action_task = None;
@@ -218,16 +226,38 @@ impl HybridFilesPane {
         };
         self.socket_sub = Some(
             cx.subscribe(&socket, |pane, _, state: &ConnectionState, cx| {
-                if matches!(state, ConnectionState::Connected { .. })
-                    && pane.visible
-                    && pane.target.rpc_session().is_some()
-                    && (!pane.tree.is_root_loaded() || pane.lease.is_none())
-                {
-                    pane.source = None;
-                    pane.activate_current_target(cx);
-                }
+                pane.on_connection_state(state, cx);
             }),
         );
+    }
+
+    /// Drops dead connection-owned leases/cursors/source on socket disconnect, and recovers cleanly on reconnect
+    /// without blanking an already-loaded visible tree.
+    pub(super) fn on_connection_state(
+        &mut self,
+        state: &ConnectionState,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(state, ConnectionState::Connected { .. }) {
+            // Connection-scoped resources died with the socket; drop them without sending RPCs on a closed socket.
+            self.lease = None;
+            self.search.next_search_id = None;
+            self.source = None;
+            self.owner = None;
+            return;
+        }
+        if self.visible
+            && self.target.rpc_session().is_some()
+            && (!self.tree.is_root_loaded() || self.lease.is_none())
+        {
+            self.source = None;
+            self.owner = None;
+            if self.tree.is_root_loaded() {
+                self.revalidate_in_background(cx);
+            } else {
+                self.activate_current_target(cx);
+            }
+        }
     }
 
     /// Re-validates the visible tree silently without collapsing open folders.
@@ -529,9 +559,16 @@ impl HybridFilesPane {
             && (self.current_scroll_y() - self.last_saved_scroll_y).abs() > 1.0
     }
 
-    /// Guard checked by async callbacks before mutating `HybridFilesPane`: stale generations or hidden panes drop replies.
+    /// Guard checked by async tree-load callbacks before mutating `HybridFilesPane`: stale tree generations or hidden panes drop replies.
     pub(super) fn accepts_reply(&self, generation: u64) -> bool {
         self.visible && self.generation == generation
+    }
+
+    /// Guard checked by async search callbacks: independent of `generation` so tree refreshes never strand `"Searching…"`.
+    pub(super) fn accepts_search_reply(&self, target_generation: u64, search_generation: u64) -> bool {
+        self.visible
+            && self.target_generation == target_generation
+            && self.search.generation == search_generation
     }
 }
 

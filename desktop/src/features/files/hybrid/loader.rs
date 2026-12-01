@@ -9,10 +9,10 @@ use gpui_kit::*;
 use serde_json::json;
 
 use super::pane::HybridFilesPane;
-use super::persistence::{SAVE_DEBOUNCE, read_workspace_tree, save_workspace_tree};
+use super::persistence::read_workspace_tree;
 use super::rpc::{
-    RpcFailure, acquire_observe, fetch_all_batches, release_lease_now, resolve_owner,
-    resolve_source, should_invalidate_source,
+    RpcFailure, acquire_observe, fetch_all_batches, release_lease_now, release_lease_on_socket,
+    resolve_owner, resolve_source, should_invalidate_source,
 };
 use super::target::is_unmaterialized_error;
 use crate::core::socket::client::SocketClient;
@@ -154,8 +154,12 @@ impl HybridFilesPane {
                 .map(|ws| ws.tree.clone())
                 .unwrap_or_default();
 
-            let lease_id = match acquire_observe(&socket, &session, source.as_ref(), cx).await {
-                Ok(id) => Some(id),
+            match acquire_observe(&socket, &session, source.as_ref(), cx).await {
+                Ok(id) => {
+                    if !hand_off_lease(&pane, &socket, generation, id, cx) {
+                        return;
+                    }
+                }
                 Err(failure) if is_unmaterialized_error(&failure.message) => {
                     let _ = pane.update(cx, |pane, cx| {
                         if pane.accepts_reply(generation) {
@@ -176,8 +180,8 @@ impl HybridFilesPane {
                     });
                     return;
                 }
-                Err(_) => None,
-            };
+                Err(_) => {}
+            }
 
             let mut dirs = Vec::with_capacity(saved_tree.expanded_paths.len() + 1);
             dirs.push(String::new());
@@ -196,18 +200,12 @@ impl HybridFilesPane {
 
             let _ = pane.update(cx, |pane, cx| {
                 if !pane.accepts_reply(generation) {
-                    if let Some(id) = lease_id {
-                        release_lease_now(id, cx);
-                    }
                     return;
                 }
                 pane.batch_task = None;
                 pane.source = source;
                 if let Some(resolved) = owner {
                     pane.owner = Some(resolved);
-                }
-                if let Some(id) = lease_id {
-                    pane.replace_lease(Some(id), cx);
                 }
                 if let Some(ws) = loaded_ws {
                     pane.workspace_revision = ws.revision;
@@ -294,13 +292,12 @@ impl HybridFilesPane {
             } else {
                 None
             };
-            let lease_id = if need_lease {
-                acquire_observe(&socket, &session, source.as_ref(), cx)
-                    .await
-                    .ok()
-            } else {
-                None
-            };
+            if need_lease
+                && let Ok(id) = acquire_observe(&socket, &session, source.as_ref(), cx).await
+                && !hand_off_lease(&pane, &socket, generation, id, cx)
+            {
+                return;
+            }
             let batch = fetch_all_batches(
                 &socket,
                 &session,
@@ -314,9 +311,6 @@ impl HybridFilesPane {
 
             let _ = pane.update(cx, |pane, cx| {
                 if !pane.accepts_reply(generation) {
-                    if let Some(id) = lease_id {
-                        release_lease_now(id, cx);
-                    }
                     return;
                 }
                 pane.batch_task = None;
@@ -324,9 +318,6 @@ impl HybridFilesPane {
                 let had_owner = pane.owner.is_some();
                 if let Some(resolved) = owner {
                     pane.owner = Some(resolved);
-                }
-                if let Some(id) = lease_id {
-                    pane.replace_lease(Some(id), cx);
                 }
                 if let Some(ws) = loaded_ws
                     && !pane.workspace_loaded
@@ -427,97 +418,21 @@ impl HybridFilesPane {
         self.loads.insert(dir, task);
     }
 
-    pub(super) fn mark_workspace_dirty(&mut self, cx: &mut Context<Self>) {
-        self.snapshot_into_cache();
-        let Some(key) = self.effective_workspace_key() else {
-            return;
-        };
-        let Some(socket) = SocketClient::try_bulk(cx).or_else(|| SocketClient::try_global(cx))
-        else {
-            return;
-        };
-        self.save_dirty = true;
-        let tree = self.current_tree_snapshot();
-        let saved_scroll_y = tree.scroll;
-        let prefs = self.current_prefs();
-        let revision = self.workspace_revision;
-        let base_snapshot = self.workspace_snapshot.clone();
-        let generation = self.generation;
-        self.save_task = Some(cx.spawn(async move |pane, cx| {
-            cx.background_executor().timer(SAVE_DEBOUNCE).await;
-            let saved = save_workspace_tree(
-                socket,
-                key.clone(),
-                revision,
-                base_snapshot,
-                tree,
-                prefs,
-                cx,
-            )
-            .await;
-            let _ = pane.update(cx, |pane, _| {
-                if pane.generation == generation
-                    && pane.effective_workspace_key().as_ref() == Some(&key)
-                {
-                    pane.save_task = None;
-                    if let Some((next_rev, merged)) = saved {
-                        pane.workspace_revision = next_rev;
-                        pane.workspace_snapshot = Some(merged);
-                        pane.workspace_loaded = true;
-                        pane.last_saved_scroll_y = saved_scroll_y;
-                        pane.save_dirty = false;
-                    }
-                }
-            });
-        }));
-    }
-
-    /// Immediately flushes pending tree edits or scroll-only changes when hiding or switching sessions.
-    /// Outgoing flushes live in `flush_tasks` keyed by `WorkspaceKey` so acting in the next session
-    /// never cancels the previous session's in-flight `workspaces/save`.
-    pub(super) fn flush_save_now(&mut self, cx: &mut Context<Self>) {
-        if !self.save_dirty && !self.needs_scroll_flush() {
-            return;
+    /// Transfers an acquired `files/observe` lease into `self.lease` immediately while `generation` is still live,
+    /// or releases it right away if the pane moved on or hid, preventing leaks if `batch_task` is dropped mid-batch.
+    pub(super) fn adopt_observe_lease(
+        &mut self,
+        generation: u64,
+        lease_id: String,
+        cx: &App,
+    ) -> bool {
+        if self.accepts_reply(generation) {
+            self.replace_lease(Some(lease_id), cx);
+            true
+        } else {
+            release_lease_now(lease_id, cx);
+            false
         }
-        self.save_dirty = false;
-        self.save_task = None;
-        let Some(key) = self.effective_workspace_key() else {
-            return;
-        };
-        let Some(socket) = SocketClient::try_bulk(cx).or_else(|| SocketClient::try_global(cx))
-        else {
-            return;
-        };
-        let tree = self.current_tree_snapshot();
-        let saved_scroll_y = tree.scroll;
-        let prefs = self.current_prefs();
-        let revision = self.workspace_revision;
-        let base_snapshot = self.workspace_snapshot.clone();
-        let key_for_task = key.clone();
-        let task = cx.spawn(async move |pane, cx| {
-            let saved = save_workspace_tree(
-                socket,
-                key_for_task.clone(),
-                revision,
-                base_snapshot,
-                tree,
-                prefs,
-                cx,
-            )
-            .await;
-            let _ = pane.update(cx, |pane, _| {
-                pane.flush_tasks.remove(&key_for_task);
-                if pane.effective_workspace_key().as_ref() == Some(&key_for_task)
-                    && let Some((next_rev, merged)) = saved
-                {
-                    pane.workspace_revision = next_rev;
-                    pane.workspace_snapshot = Some(merged);
-                    pane.workspace_loaded = true;
-                    pane.last_saved_scroll_y = saved_scroll_y;
-                }
-            });
-        });
-        self.flush_tasks.insert(key, task);
     }
 
     pub(super) fn replace_lease(&mut self, next: Option<String>, cx: &App) {
@@ -570,5 +485,29 @@ impl HybridFilesPane {
             return Some(source.clone());
         }
         None
+    }
+}
+
+/// Hands a newly acquired `files/observe` lease to `pane` BEFORE awaiting `fetch_all_batches`.
+/// If `pane` was switched, hidden, or dropped while `acquire_observe` was in flight, releases the lease right away.
+fn hand_off_lease(
+    pane: &WeakEntity<HybridFilesPane>,
+    socket: &Entity<SocketClient>,
+    generation: u64,
+    lease_id: String,
+    cx: &mut AsyncApp,
+) -> bool {
+    let mut pending = Some(lease_id);
+    match pane.update(cx, |pane, cx| {
+        let id = pending.take().expect("lease moved once");
+        pane.adopt_observe_lease(generation, id, cx)
+    }) {
+        Ok(accepted) => accepted,
+        Err(_) => {
+            if let Some(id) = pending.take() {
+                cx.update(|cx| release_lease_on_socket(socket, id, cx));
+            }
+            false
+        }
     }
 }

@@ -17,6 +17,8 @@ mod search;
 mod target;
 
 #[cfg(test)]
+mod lifecycle_tests;
+#[cfg(test)]
 mod tests;
 
 pub use pane::HybridFilesPane;

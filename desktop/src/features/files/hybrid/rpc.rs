@@ -76,11 +76,16 @@ pub(super) fn should_invalidate_source(failure: &CallFailure) -> bool {
 
 pub(super) fn release_lease_now(lease: String, cx: &App) {
     if let Some(socket) = SocketClient::try_global(cx) {
-        socket
-            .read(cx)
-            .call::<Value>("files", "unobserve", json!({ "lease": lease }), None)
-            .ignore_reply();
+        release_lease_on_socket(&socket, lease, cx);
     }
+}
+
+/// Releases `lease` directly through `socket` (used even if the owning `HybridFilesPane` was dropped mid-flight).
+pub(super) fn release_lease_on_socket(socket: &Entity<SocketClient>, lease: String, cx: &App) {
+    socket
+        .read(cx)
+        .call::<Value>("files", "unobserve", json!({ "lease": lease }), None)
+        .ignore_reply();
 }
 
 pub(super) async fn resolve_source(

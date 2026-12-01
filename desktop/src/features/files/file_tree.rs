@@ -339,11 +339,14 @@ impl FileTree {
             let Some(listing) = self.loaded.get(&parent) else {
                 return false;
             };
-            if !listing
+            let in_page = listing
                 .entries
                 .iter()
-                .any(|entry| entry.path == target && entry.is_directory)
-            {
+                .any(|entry| entry.path == target && entry.is_directory);
+            // When `parent` is truncated (>500 entries), a saved expanded subfolder past entry 500
+            // won't appear in page 1 even though `files/listBatch` returned its listing in `self.loaded`.
+            let confirmed_beyond_page = listing.truncated && self.loaded.contains_key(&target);
+            if !in_page && !confirmed_beyond_page {
                 return false;
             }
             parent = target;

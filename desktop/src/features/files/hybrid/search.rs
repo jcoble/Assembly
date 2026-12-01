@@ -175,7 +175,7 @@ impl HybridFilesPane {
             self.search.error = Some("The backend isn't running.".into());
             return;
         };
-        let pane_gen = self.generation;
+        let target_gen = self.target_generation;
         let search_gen = self.search.generation;
         let query = self.search.query.clone();
         let include_excluded = self.include_excluded;
@@ -206,10 +206,7 @@ impl HybridFilesPane {
             };
             let outcome = call.await;
             let _ = pane.update(cx, |pane, cx| {
-                if !pane.visible
-                    || pane.generation != pane_gen
-                    || pane.search.generation != search_gen
-                {
+                if !pane.accepts_search_reply(target_gen, search_gen) {
                     // Stale search reply: release any server cursor immediately so it cannot leak.
                     if let Outcome::Ok(page) = outcome
                         && page.more

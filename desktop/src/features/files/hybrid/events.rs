@@ -88,7 +88,7 @@ impl HybridFilesPane {
         ) else {
             return;
         };
-        let generation = self.generation;
+        let target_gen = self.target_generation;
         let call = socket.read(cx).call::<FileOwnership>(
             "files",
             "owner",
@@ -98,7 +98,7 @@ impl HybridFilesPane {
         self.action_task = Some(cx.spawn(async move |pane, cx| {
             let outcome = call.await;
             let _ = pane.update(cx, |pane, cx| {
-                if pane.generation != generation {
+                if pane.target_generation != target_gen {
                     return;
                 }
                 pane.action_task = None;

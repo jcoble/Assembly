@@ -348,7 +348,7 @@ impl HybridFilesPane {
             self.set_action_failure("The backend isn't running.".into(), from_inline);
             return;
         };
-        let generation = self.generation;
+        let target_gen = self.target_generation;
         let source = self.source.clone();
         let cached_owner = self.owner.clone();
 
@@ -377,7 +377,7 @@ impl HybridFilesPane {
                                 _ => ("The owning checkout could not be verified.".into(), true),
                             };
                             let _ = pane.update(cx, |pane, cx| {
-                                if pane.generation == generation {
+                                if pane.target_generation == target_gen {
                                     pane.action_task = None;
                                     pane.clear_source_if(invalidate);
                                     pane.set_action_failure(message, from_inline);
@@ -391,7 +391,7 @@ impl HybridFilesPane {
             };
 
             let Ok(call) = pane.update(cx, |pane, cx| {
-                if pane.generation == generation {
+                if pane.target_generation == target_gen {
                     pane.owner = Some(owner.clone());
                 }
                 socket.read(cx).call::<ActionReply>(
@@ -412,7 +412,7 @@ impl HybridFilesPane {
             };
             let outcome = call.await;
             let _ = pane.update(cx, |pane, cx| {
-                if pane.generation != generation {
+                if pane.target_generation != target_gen {
                     return;
                 }
                 pane.action_task = None;
