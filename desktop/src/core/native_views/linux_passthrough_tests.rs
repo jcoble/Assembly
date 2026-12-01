@@ -26,6 +26,7 @@ fn apply_releases_geometry_lock_before_pumping_reentrant_slot_ipc() {
             width: 500.0,
             height: 800.0,
         }),
+        files_hole: None,
         browser_hole: Some(LogicalRect {
             x: 750.0,
             y: 88.0,
@@ -90,6 +91,7 @@ fn shape_rects_cut_chat_and_browser_holes_while_preserving_occluders() {
             width: 500.0,
             height: 800.0,
         }),
+        files_hole: None,
         browser_hole: Some(LogicalRect {
             x: 760.0,
             y: 88.0,
@@ -115,4 +117,45 @@ fn shape_rects_cut_chat_and_browser_holes_while_preserving_occluders() {
     assert!(!rect_contains_point(&rects, 900, 300));
     // Floating SvelteKit popover menu over the browser viewport is unioned back on top.
     assert!(rect_contains_point(&rects, 1200, 180));
+}
+
+/// Kind 1 geometry test: XShape cutout punches Chat, Files, and Browser holes simultaneously while floating
+/// SvelteKit occluders stay solid on top of `#native-files-slot`.
+#[test]
+fn shape_rects_cut_multi_hole_including_files_hole_while_preserving_occluders() {
+    let geometry = HoleGeometry {
+        hole: Some(LogicalRect {
+            x: 240.0,
+            y: 44.0,
+            width: 500.0,
+            height: 800.0,
+        }),
+        files_hole: Some(LogicalRect {
+            x: 1400.0,
+            y: 88.0,
+            width: 280.0,
+            height: 756.0,
+        }),
+        browser_hole: Some(LogicalRect {
+            x: 760.0,
+            y: 88.0,
+            width: 600.0,
+            height: 756.0,
+        }),
+        occluders: vec![LogicalRect {
+            x: 1450.0,
+            y: 200.0,
+            width: 190.0,
+            height: 220.0,
+        }],
+        drag_rects: Vec::new(),
+    };
+
+    let rects = build_shape_rects(1710, 990, &geometry);
+
+    assert!(rect_contains_point(&rects, 1500, 60));
+    assert!(!rect_contains_point(&rects, 400, 300));
+    assert!(!rect_contains_point(&rects, 900, 300));
+    assert!(!rect_contains_point(&rects, 1420, 120));
+    assert!(rect_contains_point(&rects, 1520, 300));
 }

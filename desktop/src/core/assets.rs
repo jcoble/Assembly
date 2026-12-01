@@ -86,6 +86,9 @@ gpui_kit::assets::icon_assets!(
         ShieldCheck,
         ShieldAlert,
         FolderPlus,
+        FilePlus,
+        ArrowDownAZ,
+        ArrowUpZA,
         Link,
         Monitor
     ]

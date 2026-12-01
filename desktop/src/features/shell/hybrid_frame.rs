@@ -22,6 +22,7 @@ use crate::core::native_views::shared_webview::SharedWebView;
 use crate::core::native_views::views::NativeViews;
 use crate::core::state::selected_session::SelectedSession;
 use crate::core::theme::look::Look;
+use crate::features::files::hybrid::{FilesTarget, HybridFilesPane};
 use crate::features::session::client::socket_session_client::SocketSessionClient;
 use crate::features::session::view::session_pane::SessionPane;
 use crate::features::sessions::new_session_form::{Created, DraftEvent, NewSessionForm};
@@ -59,6 +60,8 @@ pub fn is_mounted(cx: &App) -> bool {
 pub struct HybridFrame {
     /// The real native GPUIKit Chat pane rendered in Layer 1 behind SvelteKit's transparent Chat hole.
     chat: Entity<SessionPane>,
+    /// The real native GPUIKit Files pane rendered in Layer 1 behind SvelteKit's transparent `#native-files-slot`.
+    files: Entity<HybridFilesPane>,
     /// Owns all native embedded browser tabs, element-picker tasks, and viewport capture tasks.
     browser: Entity<BrowserHost>,
     /// Active new-session draft shown inside `chat` when triggered by SvelteKit's `+` button.
@@ -67,6 +70,8 @@ pub struct HybridFrame {
     webview_id: Option<NativeViewId>,
     /// Current `#native-chat-slot` bounds reported by SvelteKit's `ResizeObserver`.
     chat_rect: Option<Bounds<Pixels>>,
+    /// Current `#native-files-slot` bounds reported by SvelteKit's `ResizeObserver`.
+    files_rect: Option<Bounds<Pixels>>,
     /// Armed on a left mouse-down inside an empty top-bar drag strip so the next move starts a macOS window drag.
     should_move: bool,
     /// Processes `window.ipc.postMessage` slot and session-selection messages; dropped with the frame.
@@ -84,6 +89,7 @@ pub struct HybridFrame {
 impl HybridFrame {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let chat = cx.new(|cx| SessionPane::chat(Rc::new(SocketSessionClient), window, cx));
+        let files = cx.new(|cx| HybridFilesPane::new(window, cx));
         let browser = cx.new(|cx| BrowserHost::new(window, cx));
         cx.set_global(HybridChatPane(Some(chat.downgrade())));
         let (tx, mut rx) = unbounded::<HybridIpcMessage>();
@@ -113,6 +119,7 @@ impl HybridFrame {
             push_selected_session(selected.read(cx), cx);
         });
         let _release = cx.on_release(|frame, cx| {
+            frame.files.update(cx, |pane, cx| pane.shutdown(cx));
             frame.browser.update(cx, |host, cx| host.shutdown(cx));
             if cx.has_global::<HybridChatPane>() {
                 cx.global_mut::<HybridChatPane>().0 = None;
@@ -123,11 +130,25 @@ impl HybridFrame {
         let _ipc = cx.spawn_in(window, async move |this, cx| {
             while let Ok(message) = rx.recv().await {
                 let updated = this.update_in(cx, |frame, window, cx| match message {
-                    HybridIpcMessage::Slot { hole, .. } => {
-                        let next = hole.map(|rect| rect.to_gpui_bounds());
+                    HybridIpcMessage::Slot {
+                        hole, files_hole, ..
+                    } => {
+                        let next_chat = hole.map(|rect| rect.to_gpui_bounds());
+                        let next_files = files_hole.map(|rect| rect.to_gpui_bounds());
                         SharedWebView::sync_shape(cx);
-                        if frame.chat_rect != next {
-                            frame.chat_rect = next;
+                        let mut changed = false;
+                        if frame.chat_rect != next_chat {
+                            frame.chat_rect = next_chat;
+                            changed = true;
+                        }
+                        if frame.files_rect != next_files {
+                            frame.files_rect = next_files;
+                            frame.files.update(cx, |pane, cx| {
+                                pane.set_visible(next_files.is_some(), cx);
+                            });
+                            changed = true;
+                        }
+                        if changed {
                             cx.notify();
                         }
                     }
@@ -137,11 +158,54 @@ impl HybridFrame {
                             pane.open_for_hybrid(id, machine, window, cx);
                         });
                     }
+                    HybridIpcMessage::SetFilesTarget {
+                        session_id,
+                        machine,
+                        checkout_root,
+                        folder_view_id,
+                        read_only_reason,
+                    } => {
+                        frame.files.update(cx, |pane, cx| {
+                            pane.set_target(
+                                FilesTarget {
+                                    session_id,
+                                    machine,
+                                    checkout_root,
+                                    folder_view_id,
+                                    read_only_reason,
+                                },
+                                window,
+                                cx,
+                            );
+                        });
+                    }
+                    HybridIpcMessage::FocusFilesFilter => {
+                        frame.files.update(cx, |pane, cx| {
+                            pane.focus_filter(window, cx);
+                        });
+                    }
+                    HybridIpcMessage::RefreshFiles => {
+                        frame.files.update(cx, |pane, cx| {
+                            pane.refresh_keeping_state(cx);
+                        });
+                    }
+                    HybridIpcMessage::FilesCommand {
+                        action,
+                        path,
+                        destination,
+                    } => {
+                        frame.files.update(cx, |pane, cx| {
+                            pane.handle_command(action, path, destination, window, cx);
+                        });
+                    }
                     HybridIpcMessage::NewSession => {
                         frame.show_new_session(window, cx);
                     }
                     HybridIpcMessage::Ready => {
                         SharedWebView::push_backend(cx);
+                        frame.files.update(cx, |pane, cx| {
+                            pane.ensure_socket_subscription(cx);
+                        });
                         let selected = SelectedSession::global(cx);
                         push_selected_session(selected.read(cx), cx);
                     }
@@ -183,10 +247,12 @@ impl HybridFrame {
 
         Self {
             chat,
+            files,
             browser,
             creating: None,
             webview_id,
             chat_rect: None,
+            files_rect: None,
             should_move: false,
             _ipc,
             _gtk_pump,
@@ -340,6 +406,26 @@ impl Render for HybridFrame {
                             SharedWebView::focus_parent(cx);
                         })
                         .child(self.chat.clone()),
+                )
+            })
+            // Layer 1 (back): native GPUIKit HybridFilesPane positioned in SvelteKit's transparent `#native-files-slot`.
+            // Bottom-only rounded corners match the right panel's opaque SvelteKit tab header above it.
+            .when_some(self.files_rect, |root, rect| {
+                root.child(
+                    div()
+                        .absolute()
+                        .left(rect.origin.x)
+                        .top(rect.origin.y)
+                        .w(rect.size.width)
+                        .h(rect.size.height)
+                        .rounded_bl(CARD_CORNER_RADIUS)
+                        .rounded_br(CARD_CORNER_RADIUS)
+                        .overflow_hidden()
+                        .bg(look.tile)
+                        .capture_any_mouse_down(|_, _, cx| {
+                            SharedWebView::focus_parent(cx);
+                        })
+                        .child(self.files.clone()),
                 )
             })
     }

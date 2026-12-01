@@ -47,6 +47,8 @@ internal sealed partial class FilesFeature(SessionStore sessions, FileOwner owne
         calls.Closed(observations.Close);
         calls.Read(Feature, "list", FilesJson.Default.ListArgs, FilesJson.Default.FileListing, (args, call) =>
             DirectoryListing.ListAsync(LocalRoot(SessionOnly(args.Session, args.Target), call.Cancellation, args.ExpectedOwner), args.Dir, args.IncludeExcluded, call.Cancellation, args.Descending, args.Cursor));
+        calls.Read(Feature, "listBatch", FilesJson.Default.ListBatchArgs, FilesJson.Default.FileBatchListing, (args, call) =>
+            DirectoryListing.ListBatchAsync(LocalRoot(SessionOnly(args.Session, args.Target), call.Cancellation, args.ExpectedOwner), args.Dirs ?? [], args.IncludeExcluded, call.Cancellation, args.Descending));
         calls.Read(Feature, "search", FilesJson.Default.SearchArgs, FilesJson.Default.SearchResult, (args, call) =>
             searches.PageAsync(LocalRoot(SessionOnly(args.Session, args.Target), call.Cancellation, args.ExpectedOwner), args, call.Connection, call.Cancellation));
         calls.Read(Feature, "releaseSearch", FilesJson.Default.ReleaseSearch, FilesJson.Default.UnobservedRoot, (args, call) =>
@@ -149,6 +151,8 @@ internal sealed partial class FilesFeature(SessionStore sessions, FileOwner owne
 
     internal sealed record ListArgs([property: JsonRequired] string Session, string Dir = "", bool IncludeExcluded = false, bool Descending = false, PageCursor? Cursor = null, string? RelayScope = null, ExpectedSource? ExpectedSource = null, FileOwnership? ExpectedOwner = null, PathTarget? Target = null);
 
+    internal sealed record ListBatchArgs([property: JsonRequired] string Session, IReadOnlyList<string> Dirs, bool IncludeExcluded = false, bool Descending = false, string? RelayScope = null, ExpectedSource? ExpectedSource = null, FileOwnership? ExpectedOwner = null, PathTarget? Target = null);
+
     internal sealed record ReadArgs(string? Session = null, string? Path = null, long Offset = 0,
         string? Revision = null, string? RelayScope = null, ExpectedSource? ExpectedSource = null, FileOwnership? ExpectedOwner = null, PathTarget? Target = null);
 
@@ -168,6 +172,7 @@ internal sealed partial class FilesFeature(SessionStore sessions, FileOwner owne
 [JsonSerializable(typeof(FileScopeAttach))]
 [JsonSerializable(typeof(FileScopeClose))]
 [JsonSerializable(typeof(FilesFeature.ListArgs))]
+[JsonSerializable(typeof(FilesFeature.ListBatchArgs))]
 [JsonSerializable(typeof(SearchArgs))]
 [JsonSerializable(typeof(ReleaseSearch))]
 [JsonSerializable(typeof(FilesFeature.ReadArgs))]
@@ -195,6 +200,8 @@ internal sealed partial class FilesFeature(SessionStore sessions, FileOwner owne
 [JsonSerializable(typeof(UnobservedRoot))]
 [JsonSerializable(typeof(FileEntry))]
 [JsonSerializable(typeof(FileListing))]
+[JsonSerializable(typeof(FileBatchListing))]
+[JsonSerializable(typeof(IReadOnlyDictionary<string, FileListing>))]
 [JsonSerializable(typeof(NameMatch))]
 [JsonSerializable(typeof(ContentMatch))]
 [JsonSerializable(typeof(SearchResult))]

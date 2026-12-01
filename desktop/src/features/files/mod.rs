@@ -17,6 +17,7 @@ pub mod file_tree;
 #[path = "editor/file_view.rs"]
 pub mod file_view;
 pub mod files_pane;
+pub mod hybrid;
 pub mod search_pane;
 
 #[cfg(test)]

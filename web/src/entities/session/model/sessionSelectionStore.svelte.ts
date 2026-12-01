@@ -56,6 +56,7 @@ class SessionSelectionStore {
       this.lastOpenError = null;
       return;
     }
+    if (event.type !== 'sessionOpenFailed') return;
     this.selectedId = this.#committedId;
     this.#selectedOverride = this.#committedOverride;
     this.lastOpenError = event.message;

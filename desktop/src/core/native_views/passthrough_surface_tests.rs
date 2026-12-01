@@ -24,6 +24,7 @@ fn passes_through_only_inside_unoccluded_chat_hole() {
     };
     let geometry = HoleGeometry {
         hole: Some(hole),
+        files_hole: None,
         browser_hole: Some(browser_hole),
         occluders: vec![popup],
         drag_rects: vec![LogicalRect {
@@ -53,13 +54,52 @@ fn passes_through_only_inside_unoccluded_chat_hole() {
 }
 
 #[test]
+fn passes_through_multi_hole_chat_files_and_browser_respecting_occluders() {
+    let geometry = HoleGeometry {
+        hole: Some(LogicalRect {
+            x: 240.0,
+            y: 52.0,
+            width: 600.0,
+            height: 700.0,
+        }),
+        files_hole: Some(LogicalRect {
+            x: 1400.0,
+            y: 88.0,
+            width: 290.0,
+            height: 660.0,
+        }),
+        browser_hole: Some(LogicalRect {
+            x: 860.0,
+            y: 88.0,
+            width: 520.0,
+            height: 660.0,
+        }),
+        occluders: vec![LogicalRect {
+            x: 1450.0,
+            y: 160.0,
+            width: 190.0,
+            height: 200.0,
+        }],
+        drag_rects: Vec::new(),
+    };
+
+    assert!(geometry.passes_through(400.0, 300.0));
+    assert!(geometry.passes_through(1000.0, 300.0));
+    assert!(geometry.passes_through(1420.0, 120.0));
+    // Floating SvelteKit context menu over Files takes precedence over files_hole.
+    assert!(!geometry.passes_through(1500.0, 240.0));
+    // Right-panel tab header above files_hole stays in WKWebView.
+    assert!(!geometry.passes_through(1500.0, 60.0));
+}
+
+#[test]
 fn parses_slot_and_select_session_ipc_messages() {
     let slot: HybridIpcMessage = serde_json::from_str(
         r#"{"t":"slot","hole":{"x":240,"y":48,"width":600,"height":500},"occluders":[{"x":300,"y":50,"width":200,"height":150}],"drag_rects":[{"x":420,"y":0,"width":240,"height":44}]}"#,
     )
     .unwrap();
     assert!(
-        matches!(slot, HybridIpcMessage::Slot { hole: Some(_), occluders, drag_rects } if occluders.len() == 1 && drag_rects.len() == 1)
+        matches!(slot, HybridIpcMessage::Slot { hole: Some(_), files_hole: None, occluders, drag_rects } if occluders.len() == 1 && drag_rects.len() == 1)
     );
 
     let pick: HybridIpcMessage =
@@ -89,6 +129,57 @@ fn parses_slot_and_select_session_ipc_messages() {
         open_url,
         HybridIpcMessage::OpenExternalUrl {
             url: "https://github.com/login/oauth/authorize?state=abc".into(),
+        }
+    );
+}
+
+#[test]
+fn parses_files_slot_and_files_command_ipc_messages() {
+    let slot: HybridIpcMessage = serde_json::from_str(
+        r#"{"t":"slot","hole":{"x":240,"y":48,"width":600,"height":500},"files_hole":{"x":1400,"y":84,"width":300,"height":600},"occluders":[],"drag_rects":[]}"#,
+    )
+    .unwrap();
+    assert!(matches!(
+        slot,
+        HybridIpcMessage::Slot {
+            hole: Some(_),
+            files_hole: Some(_),
+            ..
+        }
+    ));
+
+    let set_files: HybridIpcMessage = serde_json::from_str(
+        r#"{"t":"set_files_target","session_id":"sess-42","machine":"workbox-test","checkout_root":"/repo","folder_view_id":null,"read_only_reason":"busy"}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        set_files,
+        HybridIpcMessage::SetFilesTarget {
+            session_id: Some("sess-42".into()),
+            machine: Some("workbox-test".into()),
+            checkout_root: Some("/repo".into()),
+            folder_view_id: None,
+            read_only_reason: Some("busy".into()),
+        }
+    );
+
+    assert_eq!(
+        serde_json::from_str::<HybridIpcMessage>(r#"{"t":"focus_files_filter"}"#).unwrap(),
+        HybridIpcMessage::FocusFilesFilter
+    );
+    assert_eq!(
+        serde_json::from_str::<HybridIpcMessage>(r#"{"t":"refresh_files"}"#).unwrap(),
+        HybridIpcMessage::RefreshFiles
+    );
+    assert_eq!(
+        serde_json::from_str::<HybridIpcMessage>(
+            r#"{"t":"files_command","action":"rename","path":"src/a.rs","destination":"src/b.rs"}"#
+        )
+        .unwrap(),
+        HybridIpcMessage::FilesCommand {
+            action: "rename".into(),
+            path: Some("src/a.rs".into()),
+            destination: Some("src/b.rs".into()),
         }
     );
 }

@@ -13,6 +13,7 @@
     X
   } from '@lucide/svelte';
   import { OtherProjectPicker } from '@/features/other-project-picker';
+  import { isCodeEditorPathDirty } from '@/pages/code-editor';
   import { FileExplorerPage } from '@/pages/file-explorer';
   import { NotionTasksPage } from '@/pages/notion-tasks';
   import { agentMailFilterStore } from '@/features/agent-mail';
@@ -29,6 +30,7 @@
   } from '@/pages/workflows';
   import { WorktreesPage } from '@/pages/worktrees';
   import { engineStreamStore } from '@/shared/api';
+  import { hasNativeHostIpc } from '@/shared/native-host';
   import {
     RIGHT_CORE_TABS,
     RIGHT_OVERFLOW_TABS,
@@ -66,6 +68,10 @@
 
   const isOverflowActive = $derived(
     (RIGHT_OVERFLOW_TABS as readonly string[]).includes(workbenchNavigationStore.activeRightTab)
+  );
+
+  const isNativeFilesHost = $derived(
+    workbenchNavigationStore.activeRightTab === 'file-explorer' && hasNativeHostIpc()
   );
 </script>
 
@@ -162,9 +168,12 @@
     </div>
   {/if}
 
-  <div class="right-body">
+  <div class="right-body" class:native-files-host={isNativeFilesHost}>
     {#if workbenchNavigationStore.activeRightTab === 'file-explorer'}
-      <FileExplorerPage visible={workbenchNavigationStore.rightPanelOpen} />
+      <FileExplorerPage
+        visible={workbenchNavigationStore.rightPanelOpen}
+        isPathDirty={isCodeEditorPathDirty}
+      />
     {:else if workbenchNavigationStore.activeRightTab === 'source-control'}
       <SourceControlPage visible={workbenchNavigationStore.rightPanelOpen} />
     {:else if workbenchNavigationStore.activeRightTab === 'notion-tasks'}
@@ -216,7 +225,7 @@
     flex-direction: column;
     width: 100%;
     height: 100%;
-    background: var(--color-surface);
+    background: transparent;
     border-radius: var(--radius-md);
     overflow: hidden;
     min-height: 0;
@@ -228,6 +237,7 @@
     justify-content: space-between;
     height: 38px;
     padding: 0 8px;
+    background: var(--color-surface);
     border-bottom: 1px solid var(--color-border);
     flex-shrink: 0;
   }
@@ -313,6 +323,7 @@
   .right-picker-bar {
     flex-shrink: 0;
     padding: 6px 8px 0;
+    background: var(--color-surface);
   }
 
   .right-body {
@@ -321,6 +332,14 @@
     display: flex;
     flex-direction: column;
     overflow: hidden;
+  }
+
+  .right-body:not(.native-files-host) {
+    background: var(--color-surface);
+  }
+
+  .right-body.native-files-host {
+    background: transparent;
   }
 
   .empty-hint {

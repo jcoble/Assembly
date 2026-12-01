@@ -333,13 +333,14 @@ internal sealed class FileRemoteRoutes(IAppDatabase db, FileOwner owners, Remote
     /// <summary>The remote end resolves a forwarded path as its own (plan ruling 10).</summary>
     private static PathTarget? OnRemote(PathTarget? target) => target is null ? null : target with { Machine = null };
 
-    private static T WithScope<T>(T args, string scope, ExpectedSource source)
+    internal static T WithScope<T>(T args, string scope, ExpectedSource source)
     {
         object scoped = args switch
         {
             ObserveRoot a => a with { RelayScope = scope, ExpectedSource = source, Target = OnRemote(a.Target) },
             UnobserveRoot a => a with { RelayScope = scope, ExpectedSource = source },
             FilesFeature.ListArgs a => a with { RelayScope = scope, ExpectedSource = source },
+            FilesFeature.ListBatchArgs a => a with { RelayScope = scope, ExpectedSource = source },
             SearchArgs a => a with { RelayScope = scope, ExpectedSource = source },
             ReleaseSearch a => a with { RelayScope = scope, ExpectedSource = source },
             FilesFeature.ReadArgs a => a with { RelayScope = scope, ExpectedSource = source, Target = OnRemote(a.Target) },

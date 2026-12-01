@@ -26,6 +26,46 @@ export function selectNativeSession(id: string, machine?: string | null): void {
   });
 }
 
+export interface NativeFilesTargetPayload {
+  sessionId?: string | null;
+  machine?: string | null;
+  checkoutRoot?: string | null;
+  folderViewId?: string | null;
+  readOnlyReason?: string | null;
+}
+
+export function setNativeFilesTarget(target: NativeFilesTargetPayload): void {
+  postHybridIpc({
+    t: 'set_files_target',
+    session_id: target.sessionId ?? null,
+    machine: target.machine ?? null,
+    checkout_root: target.checkoutRoot ?? null,
+    folder_view_id: target.folderViewId ?? null,
+    read_only_reason: target.readOnlyReason ?? null
+  });
+}
+
+export function focusNativeFilesFilter(): void {
+  postHybridIpc({ t: 'focus_files_filter' });
+}
+
+export function refreshNativeFiles(): void {
+  postHybridIpc({ t: 'refresh_files' });
+}
+
+export function sendNativeFilesCommand(
+  action: string,
+  path?: string | null,
+  destination?: string | null
+): void {
+  postHybridIpc({
+    t: 'files_command',
+    action,
+    path: path ?? null,
+    destination: destination ?? null
+  });
+}
+
 export function openNativeNewSession(): void {
   postHybridIpc({ t: 'new_session' });
 }
@@ -70,6 +110,43 @@ export type HybridHostEvent =
       id: string | null;
       code: string;
       message: string;
+    }
+  | {
+      type: 'openFile';
+      sessionId: string | null;
+      machine: string | null;
+      checkoutRoot: string | null;
+      folderViewId: string | null;
+      path: string;
+      pin: boolean;
+    }
+  | {
+      type: 'openGitHistory';
+      sessionId: string | null;
+      machine: string | null;
+      checkoutRoot: string | null;
+      path: string;
+    }
+  | {
+      type: 'filesContextMenu';
+      x: number;
+      y: number;
+      path: string;
+      isDirectory: boolean;
+      readOnly: boolean;
+      hasClipboard: boolean;
+      isLocal: boolean;
+      includeExcluded: boolean;
+    }
+  | {
+      type: 'filesSelectedPath';
+      path: string | null;
+      isDirectory: boolean;
+    }
+  | {
+      type: 'filesMutated';
+      action: string;
+      path: string;
     };
 
 export type NativeBrowserHostEvent =
@@ -160,6 +237,62 @@ function parseHybridHostEvent(raw: unknown): HybridHostEvent | null {
       id: typeof candidate.id === 'string' ? candidate.id : null,
       code: candidate.code,
       message: candidate.message
+    };
+  }
+  if (candidate.type === 'openFile' && typeof candidate.path === 'string') {
+    return {
+      type: 'openFile',
+      sessionId: typeof candidate.sessionId === 'string' ? candidate.sessionId : null,
+      machine: typeof candidate.machine === 'string' ? candidate.machine : null,
+      checkoutRoot: typeof candidate.checkoutRoot === 'string' ? candidate.checkoutRoot : null,
+      folderViewId: typeof candidate.folderViewId === 'string' ? candidate.folderViewId : null,
+      path: candidate.path,
+      pin: Boolean(candidate.pin)
+    };
+  }
+  if (candidate.type === 'openGitHistory' && typeof candidate.path === 'string') {
+    return {
+      type: 'openGitHistory',
+      sessionId: typeof candidate.sessionId === 'string' ? candidate.sessionId : null,
+      machine: typeof candidate.machine === 'string' ? candidate.machine : null,
+      checkoutRoot: typeof candidate.checkoutRoot === 'string' ? candidate.checkoutRoot : null,
+      path: candidate.path
+    };
+  }
+  if (
+    candidate.type === 'filesContextMenu' &&
+    typeof candidate.x === 'number' &&
+    typeof candidate.y === 'number' &&
+    typeof candidate.path === 'string'
+  ) {
+    return {
+      type: 'filesContextMenu',
+      x: candidate.x,
+      y: candidate.y,
+      path: candidate.path,
+      isDirectory: Boolean(candidate.isDirectory),
+      readOnly: Boolean(candidate.readOnly),
+      hasClipboard: Boolean(candidate.hasClipboard),
+      isLocal: Boolean(candidate.isLocal),
+      includeExcluded: candidate.includeExcluded !== false
+    };
+  }
+  if (candidate.type === 'filesSelectedPath') {
+    return {
+      type: 'filesSelectedPath',
+      path: typeof candidate.path === 'string' ? candidate.path : null,
+      isDirectory: Boolean(candidate.isDirectory)
+    };
+  }
+  if (
+    candidate.type === 'filesMutated' &&
+    typeof candidate.action === 'string' &&
+    typeof candidate.path === 'string'
+  ) {
+    return {
+      type: 'filesMutated',
+      action: candidate.action,
+      path: candidate.path
     };
   }
   return null;
