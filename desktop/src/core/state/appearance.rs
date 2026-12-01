@@ -18,6 +18,8 @@ pub const CODE_FONT: &str = "appearance.codeFont";
 pub const EDITOR_FONT: &str = "editor.fontFamily";
 pub const TERMINAL_FONT: &str = "terminal.fontFamily";
 pub const TERMINAL_CURSOR_BLINK: &str = "terminal.cursorBlink";
+/// The SvelteKit hybrid Settings payload persisted under one JSON preference key.
+pub const WORKBENCH_SETTINGS: &str = "workbench.settings";
 
 /// The ranges are the old app's sliders (SettingsDialog.svelte:932-1017).
 pub const UI_FONT_SIZE: NumberSetting = NumberSetting {
@@ -85,7 +87,51 @@ pub struct Appearance {
 impl Appearance {
     /// Takes one saved preference, from the backend's topic or a save just made.
     pub fn set(&mut self, key: String, value: Value) {
+        if key == WORKBENCH_SETTINGS {
+            self.apply_workbench_settings(&value);
+        }
         self.saved.insert(key, value);
+    }
+
+    /// Mirrors the SvelteKit hybrid shell's appearance values into GPUI's preference keys so Chat tracks
+    /// Settings changes live (theme, font families, and interface font size).
+    pub fn apply_web_appearance(
+        &mut self,
+        theme_id: Option<&str>,
+        app_font_size: Option<f64>,
+        ui_font_id: Option<&str>,
+        mono_font_id: Option<&str>,
+    ) {
+        if let Some(theme) = theme_id.map(map_web_theme_id) {
+            self.saved.insert(THEME.into(), Value::String(theme.into()));
+        }
+        if let Some(size) = app_font_size.and_then(serde_json::Number::from_f64) {
+            self.saved
+                .insert(UI_FONT_SIZE.key.into(), Value::Number(size));
+        }
+        if let Some(font) = ui_font_id {
+            let value = map_web_ui_font(font).map_or(Value::Null, Value::String);
+            self.saved.insert(UI_FONT.into(), value);
+        }
+        if let Some(font) = mono_font_id {
+            let value = map_web_mono_font(font).map_or(Value::Null, Value::String);
+            self.saved.insert(CODE_FONT.into(), value);
+        }
+    }
+
+    /// Unpacks the nested `workbench.settings` object written by SvelteKit Settings into the scalar keys GPUI reads.
+    pub fn apply_workbench_settings(&mut self, value: &Value) {
+        let Some(root) = value.as_object() else {
+            return;
+        };
+        if let Some(appearance) = root.get("appearance").and_then(Value::as_object) {
+            self.apply_web_appearance(
+                appearance.get("themeId").and_then(Value::as_str),
+                appearance.get("appFontSize").and_then(Value::as_f64),
+                appearance.get("uiFontId").and_then(Value::as_str),
+                appearance.get("monoFontId").and_then(Value::as_str),
+            );
+        }
     }
 
     /// The saved value for a setting with a type-specific reader.
@@ -145,6 +191,44 @@ impl Appearance {
         let size = self.number(&TERMINAL_FONT_SIZE);
         let line_height = size * self.number(&TERMINAL_LINE_HEIGHT);
         (self.terminal_font(), px(size), px(line_height))
+    }
+}
+
+/// Maps SvelteKit's theme id onto the matching GPUI shell theme id.
+/// ThemeMirror entries (`amy`, `ayu-light`, `cobalt`, `rose-pine-dawn`, `tomorrow`) keep the dark Assembly shell
+/// in `web/src/shared/theme/themeRegistry.ts`, so GPUI stays on `assembly` too instead of flipping to a light card.
+fn map_web_theme_id(id: &str) -> &'static str {
+    match id {
+        "houston" => "houston",
+        "dracula" => "dracula",
+        "tokyo-night" => "tokyo-night",
+        "graphite" => "graphite",
+        "assembly-light" => "assembly-light",
+        _ => "assembly",
+    }
+}
+
+/// Maps SvelteKit's UI font preset id (or raw installed family name) onto a GPUI font family (`None` = system font).
+fn map_web_ui_font(id: &str) -> Option<String> {
+    match id.trim() {
+        "" | "system" => None,
+        "inter" => Some("Inter".into()),
+        "figtree" => Some("Figtree".into()),
+        "manrope" => Some("Manrope".into()),
+        "dm-sans" => Some("DM Sans".into()),
+        "plus-jakarta" => Some("Plus Jakarta Sans".into()),
+        family => Some(family.into()),
+    }
+}
+
+/// Maps SvelteKit's mono font preset id (or raw installed family name) onto a GPUI code font (`None` = default Menlo).
+fn map_web_mono_font(id: &str) -> Option<String> {
+    match id.trim() {
+        "" | "system" | "menlo" => None,
+        "jetbrains-mono" => Some("JetBrains Mono".into()),
+        "fira-code" => Some("Fira Code".into()),
+        "geist-mono" => Some("Geist Mono".into()),
+        family => Some(family.into()),
     }
 }
 

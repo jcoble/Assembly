@@ -244,10 +244,19 @@ fn a_tool_row_path_is_a_file_link_for_its_session(cx: &mut gpui::TestAppContext)
         );
         assert!(opens(&read_row("src/a.rs", "src/a.rs", None), cx).is_none());
         assert!(opens(&read_row("src/a.rs", "src/a.rs", Some("S")), cx).is_some());
-        // A line that shows something other than the path isn't a link, nor one with no summary of its own.
+        // A line whose summary describes something other than the path isn't a link; a file call with no summary shows
+        // and links its path directly (e.g. Codex file edits).
         assert!(opens(&read_row("/work/src/a.rs", "reads the file", Some("S")), cx).is_none());
-        assert!(opens(&call_row("read", "/work/src/a.rs", None, Some("S")), cx).is_none());
-        assert!(opens(&read_row("/work/src/a.rs", "", Some("S")), cx).is_none());
+        assert!(
+            opens(&call_row("read", "/work/src/a.rs", None, Some("S")), cx)
+                .expect("file call with no custom summary links its path")
+                .partial_eq(&opening("S", "/work/src/a.rs"))
+        );
+        assert!(
+            opens(&read_row("/work/src/a.rs", "", Some("S")), cx)
+                .expect("file call with empty summary links its path")
+                .partial_eq(&opening("S", "/work/src/a.rs"))
+        );
         // `//host/...` is never a file path.
         assert!(opens(&read_row("//host/a.rs", "//host/a.rs", Some("S")), cx).is_none());
     });

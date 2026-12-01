@@ -76,54 +76,52 @@ impl NewSessionForm {
             .ghost()
             .compact()
             .h_auto()
-            .px(px(6.))
-            .py(px(1.))
-            .rounded(px(6.))
+            .px(px(10.))
+            .py(px(2.))
+            .rounded(px(8.))
             .bg(cx.theme().foreground.opacity(0.09))
             .disabled(self.attempt.is_some())
             .child(
                 h_flex()
-                    .gap(px(4.))
-                    .text_role(TextRole::Title, cx)
-                    .font_weight(FontWeight::BOLD)
+                    .items_center()
+                    .gap(px(5.))
+                    .text_role(TextRole::Hero, cx)
+                    .font_weight(FontWeight::EXTRA_BOLD)
                     .child(name)
-                    .child(Icon::new(IconName::ChevronDown).size(px(14.)).opacity(0.7)),
+                    .child(Icon::new(IconName::ChevronDown).size(px(16.)).opacity(0.7)),
             )
             .on_click(cx.listener(|form, _, window, cx| form.open_chooser(window, cx)))
     }
 
     fn centered_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let muted = cx.theme().muted_foreground;
         let heading = |words: &'static str, trigger, end: &'static str, cx: &App| {
             h_flex()
                 .flex_wrap()
+                .items_center()
                 .justify_center()
-                .gap(px(4.))
-                .text_role(TextRole::Title, cx)
-                .font_weight(FontWeight::BOLD)
+                .gap(px(8.))
+                .text_role(TextRole::Hero, cx)
+                .font_weight(FontWeight::EXTRA_BOLD)
                 .child(words)
                 .child(trigger)
-                .child(end)
+                .when(!end.is_empty(), |row| row.child(end))
         };
         let trigger = self.project_trigger(cx);
         let title = match self.selected_project {
-            Some(_) => heading("What should we build in", trigger, "?", cx),
-            None => heading("What should we build?", trigger, "", cx),
+            Some(_) => heading("Assemble in", trigger, "", cx),
+            None => heading("Assemble something new", trigger, "", cx),
         };
         let notices = self.notices(cx);
         v_flex()
             .size_full()
             .child(
                 h_flex()
-                    .justify_between()
+                    .justify_end()
                     .gap(px(8.))
                     .pt(px(6.))
                     .pr(px(10.))
-                    .pb(px(6.))
+                    .pb(px(2.))
                     .pl(px(14.))
-                    .text_role(TextRole::Meta, cx)
-                    .text_color(muted)
-                    .child("Your conversation starts when you send.")
                     .child(
                         Button::new("new:discard")
                             .named("Discard this draft")

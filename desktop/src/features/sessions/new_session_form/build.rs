@@ -138,6 +138,7 @@ impl NewSessionForm {
             inspection: None,
             location_read: None,
             location_generation: 0,
+            project_selection_revision: 0,
             attempt: None,
             selected_project: None,
             _project_created: None,

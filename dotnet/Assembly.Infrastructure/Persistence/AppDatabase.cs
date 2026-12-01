@@ -57,11 +57,39 @@ public sealed class AppDatabase : IAppDatabase, IDisposable
 
     public IReadSnapshot OpenSnapshot(CancellationToken cancellationToken) => new ReadSnapshot(_reads, cancellationToken);
 
+    internal static SqliteConnection OpenReadConnection(string connectionString)
+    {
+        var db = new SqliteConnection(connectionString);
+        try
+        {
+            db.Open();
+            Sql.Execute(db, "PRAGMA cache_size = -1024;", []);
+            return db;
+        }
+        catch
+        {
+            db.Dispose();
+            throw;
+        }
+    }
+
+    internal static void ReleaseReadConnection(SqliteConnection db)
+    {
+        try { Sql.Execute(db, "PRAGMA shrink_memory;", []); } catch { }
+        db.Dispose();
+    }
+
     public List<T> Query<T>(string sql, Func<IRow, T> map, CancellationToken cancel, params SqlArg[] args)
     {
-        using var db = new SqliteConnection(_reads);
-        db.Open();
-        return Sql.Query(db, sql, map, cancel, args);
+        var db = OpenReadConnection(_reads);
+        try
+        {
+            return Sql.Query(db, sql, map, cancel, args);
+        }
+        finally
+        {
+            ReleaseReadConnection(db);
+        }
     }
 
     public T? QueryFirst<T>(string sql, Func<IRow, T> map, CancellationToken cancel, params SqlArg[] args) =>

@@ -228,7 +228,8 @@ pub fn denied<'a>(items: impl IntoIterator<Item = &'a Item>) -> HashSet<&'a str>
 
 fn is_work(item: &Item) -> bool {
     match &item.kind {
-        ItemKind::Tool { .. } | ItemKind::Thinking { .. } | ItemKind::Message { .. } => true,
+        // Keep Thinking and mid-turn assistant prose outside tool folds so tool calls stay cleanly grouped together.
+        ItemKind::Tool { .. } => true,
         ItemKind::Task { task, .. } => task.state != "running",
         ItemKind::Subagent { subagent, .. } => subagent.state == "idle",
         ItemKind::Ask { ask, .. } => ask.state != "open",

@@ -47,6 +47,7 @@ export interface SecondaryTabPayload {
   line?: number;
   scope?: string;
   number?: number;
+  repo?: string;
   url?: string;
 }
 
@@ -62,4 +63,10 @@ export interface SessionJumpRequest {
   id: string;
   machine?: string | null;
   title?: string | null;
+}
+
+export interface NotionTaskOpenRequest {
+  seq: number;
+  taskId?: string | null;
+  url?: string | null;
 }

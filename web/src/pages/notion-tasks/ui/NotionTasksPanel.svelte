@@ -9,6 +9,7 @@
   import { onMount, untrack } from 'svelte';
 
   import { cn } from '@/shared/lib';
+  import type { NotionTaskOpenRequest } from '@/shared/routing';
   import { buttonVariants } from '@/shared/ui/button';
   import { Chip } from '@/shared/ui/chip';
   import * as DropdownMenu from '@/shared/ui/dropdown-menu';
@@ -36,8 +37,19 @@
   interface Props {
     /** The active session's folder; the list follows the Notion project it maps to. */
     root?: string;
+    /** Pending deep-link request from Chat (`TSK-XXXX` or Notion page URL). */
+    openRequest?: NotionTaskOpenRequest | null;
+    /** Fallback handler invoked when a Notion link is not a task or Notion is disconnected. */
+    onOpenFallbackUrl?: (url: string) => void;
+    /** Called after `openRequest` finishes handling so stale requests do not replay on remount. */
+    onRequestHandled?: (seq: number) => void;
   }
-  let { root = '' }: Props = $props();
+  let {
+    root = '',
+    openRequest = null,
+    onOpenFallbackUrl,
+    onRequestHandled
+  }: Props = $props();
 
   const store = new NotionTasksStore();
   let taskViewport = $state<HTMLElement | null>(null);
@@ -112,6 +124,17 @@
   }
 
   onMount(() => store.mount());
+
+  $effect(() => {
+    const req = openRequest;
+    if (!req) return;
+    untrack(() => {
+      store.openTaskRequest(req, {
+        onOpenFallbackUrl: (url) => onOpenFallbackUrl?.(url),
+        onHandled: (seq) => onRequestHandled?.(seq)
+      });
+    });
+  });
 
   $effect(() => {
     const next = sessionProjectId;

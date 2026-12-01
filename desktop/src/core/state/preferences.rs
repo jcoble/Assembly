@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use gpui_kit::*;
 use serde_json::{Value, json};
 
-use super::appearance::{Appearance, EDITOR_FONT_SIZE, EDITOR_LINE_HEIGHT};
+use super::appearance::{Appearance, EDITOR_FONT_SIZE, EDITOR_LINE_HEIGHT, WORKBENCH_SETTINGS};
 use crate::core::socket::client::SocketClient;
 use crate::core::socket::outcome::Outcome;
 use crate::core::socket::update::Update;
@@ -165,17 +165,49 @@ impl Preferences {
         cx.notify();
     }
 
+    /// Applies live appearance updates pushed over hybrid IPC from SvelteKit Settings so theme, font, and size
+    /// repaint GPUI Chat on the same frame as the web shell.
+    pub fn apply_hybrid_appearance(
+        theme_id: &str,
+        app_font_size: f32,
+        ui_font_id: &str,
+        mono_font_id: &str,
+        cx: &mut App,
+    ) {
+        let Some(preferences) = Self::try_global(cx) else {
+            return;
+        };
+        preferences.update(cx, |preferences, cx| {
+            preferences.appearance.apply_web_appearance(
+                Some(theme_id),
+                Some(f64::from(app_font_size)),
+                Some(ui_font_id),
+                Some(mono_font_id),
+            );
+            cx.notify();
+        });
+    }
+
     fn apply(&mut self, update: Update, cx: &mut Context<Self>) {
         let items = match update {
             Update::State(items) => items,
             Update::Change { key, item } => vec![(key, item)],
         };
+        let mut workbench_settings = None;
         for (key, mut item) in items {
             let value = item.get_mut("value").map(Value::take).unwrap_or_default();
             self.confirmed.insert(key.clone(), value.clone());
             if !self.pending.contains_key(&key) {
-                self.appearance.set(key, value);
+                if key == WORKBENCH_SETTINGS {
+                    workbench_settings = Some(value);
+                } else {
+                    self.appearance.set(key, value);
+                }
             }
+        }
+        // Apply SvelteKit's `workbench.settings` after individual legacy keys so hybrid Settings stays authoritative.
+        if let Some(value) = workbench_settings {
+            self.appearance.set(WORKBENCH_SETTINGS.into(), value);
         }
         cx.notify();
     }

@@ -66,8 +66,11 @@ export function sendNativeFilesCommand(
   });
 }
 
-export function openNativeNewSession(): void {
-  postHybridIpc({ t: 'new_session' });
+export function openNativeNewSession(projectId?: string | null): void {
+  postHybridIpc({
+    t: 'new_session',
+    project_id: projectId ?? null
+  });
 }
 
 export function focusNativeWebView(): void {
@@ -76,6 +79,23 @@ export function focusNativeWebView(): void {
 
 export function notifyProviderSignedIn(): void {
   postHybridIpc({ t: 'provider_signed_in' });
+export interface NativeAppearanceSync {
+  themeId: string;
+  appFontSize: number;
+  uiFontId: string;
+  monoFontId: string;
+  canvasColor?: string | null;
+}
+
+export function syncNativeAppearance(appearance: NativeAppearanceSync): void {
+  postHybridIpc({
+    t: 'sync_appearance',
+    theme_id: appearance.themeId,
+    app_font_size: appearance.appFontSize,
+    ui_font_id: appearance.uiFontId,
+    mono_font_id: appearance.monoFontId,
+    canvas_color: appearance.canvasColor ?? null
+  });
 }
 
 /**
@@ -123,6 +143,8 @@ export type HybridHostEvent =
       folderViewId: string | null;
       path: string;
       pin: boolean;
+      line: number | null;
+      column: number | null;
     }
   | {
       type: 'openGitHistory';
@@ -161,6 +183,25 @@ export type HybridHostEvent =
       providerName: string;
       providerTargetId: string;
       accountContext: string;
+      type: 'openDiff';
+      sessionId: string | null;
+      path: string;
+      machine: string | null;
+    }
+  | {
+      type: 'openNotionTask';
+      taskId: string | null;
+      url: string | null;
+    }
+  | {
+      type: 'openBrowser';
+      url: string;
+    }
+  | {
+      type: 'openPullRequest';
+      repo: string;
+      number: number;
+      url: string;
     };
 
 export type NativeBrowserHostEvent =
@@ -256,12 +297,17 @@ function parseHybridHostEvent(raw: unknown): HybridHostEvent | null {
   if (candidate.type === 'openFile' && typeof candidate.path === 'string') {
     return {
       type: 'openFile',
-      sessionId: typeof candidate.sessionId === 'string' ? candidate.sessionId : null,
+      sessionId:
+        typeof candidate.sessionId === 'string' && candidate.sessionId.length > 0
+          ? candidate.sessionId
+          : null,
       machine: typeof candidate.machine === 'string' ? candidate.machine : null,
       checkoutRoot: typeof candidate.checkoutRoot === 'string' ? candidate.checkoutRoot : null,
       folderViewId: typeof candidate.folderViewId === 'string' ? candidate.folderViewId : null,
       path: candidate.path,
-      pin: Boolean(candidate.pin)
+      pin: Boolean(candidate.pin),
+      line: typeof candidate.line === 'number' ? candidate.line : null,
+      column: typeof candidate.column === 'number' ? candidate.column : null
     };
   }
   if (candidate.type === 'openGitHistory' && typeof candidate.path === 'string') {
@@ -324,6 +370,38 @@ function parseHybridHostEvent(raw: unknown): HybridHostEvent | null {
       providerName: typeof candidate.providerName === 'string' ? candidate.providerName : candidate.provider,
       providerTargetId: candidate.providerTargetId,
       accountContext: typeof candidate.accountContext === 'string' ? candidate.accountContext : ''
+  if (candidate.type === 'openDiff' && typeof candidate.path === 'string') {
+    return {
+      type: 'openDiff',
+      sessionId:
+        typeof candidate.sessionId === 'string' && candidate.sessionId.length > 0
+          ? candidate.sessionId
+          : null,
+      path: candidate.path,
+      machine: typeof candidate.machine === 'string' ? candidate.machine : null
+    };
+  }
+  if (candidate.type === 'openNotionTask') {
+    const taskId = typeof candidate.taskId === 'string' ? candidate.taskId : null;
+    const url = typeof candidate.url === 'string' ? candidate.url : null;
+    if (taskId || url) {
+      return { type: 'openNotionTask', taskId, url };
+    }
+  }
+  if (candidate.type === 'openBrowser' && typeof candidate.url === 'string') {
+    return { type: 'openBrowser', url: candidate.url };
+  }
+  if (
+    candidate.type === 'openPullRequest' &&
+    typeof candidate.repo === 'string' &&
+    typeof candidate.number === 'number' &&
+    typeof candidate.url === 'string'
+  ) {
+    return {
+      type: 'openPullRequest',
+      repo: candidate.repo,
+      number: candidate.number,
+      url: candidate.url
     };
   }
   return null;

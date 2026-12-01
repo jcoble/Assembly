@@ -7,6 +7,7 @@
 import {
   clearNotionSettings,
   fetchNotionSettings,
+  fetchNotionTaskDetailPage,
   fetchNotionTasksList,
   fetchNotionTasksView,
   isSocketAbort,
@@ -20,6 +21,7 @@ import {
   type NotionProjectOptionDto
 } from '@/shared/api';
 import { createAbortScope } from '@/shared/lib';
+import type { NotionTaskOpenRequest } from '@/shared/routing';
 import {
   abortNotionOAuth,
   finishNotionOAuth,
@@ -27,6 +29,7 @@ import {
   subscribeNotionOAuthCallback,
   type ActiveNotionOAuthAttempt
 } from './notionOAuthModel';
+import { resolveNotionOpenRequest } from './notionOpenRequest';
 import {
   isNotionTokenFailure,
   mapNotionSettings,
@@ -42,6 +45,12 @@ import {
 } from './notionTasksView';
 
 export const NOTION_TASKS_PAGE_SIZE = 25;
+
+interface PendingNotionOpen {
+  request: NotionTaskOpenRequest;
+  onOpenFallbackUrl: (url: string) => void;
+  onHandled: (seq: number) => void;
+}
 
 export class NotionTasksStore {
   settings = $state<NotionTaskSettings | null>(null);
@@ -68,14 +77,18 @@ export class NotionTasksStore {
   selectedTask = $state<NotionTaskRow | null>(null);
 
   #viewRestored = false;
+  #initialized = false;
   #disposed = false;
   #generation = 0;
   #readGeneration = 0;
   #lastRevision = -1;
   #sessionProjectId = '';
+  #handledOpenSeq = 0;
+  #pendingOpen: PendingNotionOpen | null = null;
   #readsScope = createAbortScope();
   #refreshScope = createAbortScope();
   #settingsScope = createAbortScope();
+  #openRequestScope = createAbortScope();
   #unsubs: Array<() => void> = [];
 
   get viewRestored(): boolean {
@@ -100,9 +113,11 @@ export class NotionTasksStore {
 
   mount(): () => void {
     this.#disposed = false;
+    this.#initialized = false;
     this.#readsScope = createAbortScope();
     this.#refreshScope = createAbortScope();
     this.#settingsScope = createAbortScope();
+    this.#openRequestScope = createAbortScope();
     const owner = ++this.#generation;
     void this.initialize(owner);
 
@@ -288,7 +303,10 @@ export class NotionTasksStore {
       this.dataSourceId = this.settings.dataSourceId;
       this.showSetup = !this.settings.dataSourceId || !this.settings.hasToken;
       await this.loadCached(owner);
-      if (!this.#disposed && !signal.aborted && owner === this.#generation && !this.showSetup) {
+      if (this.#disposed || signal.aborted || owner !== this.#generation) return;
+      this.#initialized = true;
+      this.#flushPendingOpen();
+      if (!this.showSetup) {
         await this.refresh(owner);
       }
     } catch (cause) {
@@ -296,7 +314,94 @@ export class NotionTasksStore {
         this.error = notionErrorText(cause);
       }
     } finally {
-      if (!this.#disposed && owner === this.#generation) this.loading = false;
+      if (!this.#disposed && owner === this.#generation) {
+        this.loading = false;
+        if (!this.#initialized) {
+          this.#initialized = true;
+          this.#flushPendingOpen();
+        }
+      }
+    }
+  }
+
+  openTaskRequest(
+    request: NotionTaskOpenRequest,
+    callbacks: { onOpenFallbackUrl: (url: string) => void; onHandled: (seq: number) => void }
+  ): void {
+    if (this.#disposed || request.seq <= this.#handledOpenSeq) return;
+    this.#pendingOpen = { request, ...callbacks };
+    if (this.#initialized) {
+      this.#flushPendingOpen();
+    }
+  }
+
+  #flushPendingOpen(): void {
+    const pending = this.#pendingOpen;
+    if (!pending || this.#disposed) return;
+    this.#pendingOpen = null;
+    void this.#handleOpenRequest(pending);
+  }
+
+  async #handleOpenRequest(pending: PendingNotionOpen): Promise<void> {
+    const { request, onOpenFallbackUrl, onHandled } = pending;
+    if (this.#disposed || request.seq <= this.#handledOpenSeq) return;
+    this.#handledOpenSeq = request.seq;
+    const owner = this.#generation;
+    const signal = this.#openRequestScope.next();
+    try {
+      const resolution = await resolveNotionOpenRequest(
+        request,
+        { tasks: this.tasks, settings: this.settings },
+        {
+          searchTasks: async (query, searchSignal) => {
+            const pageDto = await fetchNotionTasksList(
+              toWireNotionQuery(
+                {
+                  search: query,
+                  filters: { status: [], priority: [] },
+                  projectFilter: '',
+                  sortBy: 'taskNumber',
+                  sortDirection: 'desc'
+                },
+                { offset: 0, limit: NOTION_TASKS_PAGE_SIZE }
+              ),
+              { signal: searchSignal, key: 'notion:open-search' }
+            );
+            return mapNotionTaskPage(pageDto).tasks;
+          },
+          fetchDetailPage: (source, detailSignal) =>
+            fetchNotionTaskDetailPage(
+              { source },
+              { signal: detailSignal, key: `notion:open-detail:${source.pageId}` }
+            )
+        },
+        signal
+      );
+      if (this.#disposed || signal.aborted || owner !== this.#generation) return;
+      if (resolution.kind === 'open-task') {
+        this.error = '';
+        this.showSetup = false;
+        this.selectedTask = resolution.task;
+      } else if (resolution.kind === 'open-browser') {
+        onOpenFallbackUrl(resolution.url);
+      } else if (resolution.kind === 'filter-search') {
+        this.selectedTask = null;
+        this.projectFilter = '';
+        this.filters = { status: [], priority: [] };
+        this.searchDraft = this.search = resolution.query;
+        void this.reloadCached();
+      } else if (resolution.kind === 'show-setup') {
+        this.selectedTask = null;
+        this.showSetup = true;
+      } else if (resolution.kind === 'error') {
+        this.error = notionErrorText(resolution.cause);
+      }
+      onHandled(request.seq);
+    } catch (cause) {
+      if (!this.#disposed && !signal.aborted && owner === this.#generation && !isSocketAbort(cause)) {
+        this.error = notionErrorText(cause);
+        onHandled(request.seq);
+      }
     }
   }
 
@@ -428,6 +533,9 @@ export class NotionTasksStore {
     this.#readsScope.dispose();
     this.#refreshScope.dispose();
     this.#settingsScope.dispose();
+    this.#openRequestScope.dispose();
+    this.#pendingOpen = null;
+    this.#initialized = false;
     this.#generation += 1;
     this.#readGeneration += 1;
     this.tasks = [];

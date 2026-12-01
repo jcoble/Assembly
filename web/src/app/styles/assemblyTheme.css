@@ -155,9 +155,9 @@
   --color-surface-raised: var(--color-elevated);
 
   /* Shared scrollbar tokens */
-  --scrollbar-size: 8px;
+  --scrollbar-size: 6px;
   --scrollbar-thumb: color-mix(in srgb, var(--color-text) 18%, transparent);
-  --scrollbar-thumb-hover: color-mix(in srgb, var(--color-text) 30%, transparent);
+  --scrollbar-thumb-hover: color-mix(in srgb, var(--color-text) 32%, transparent);
 
   /* shadcn-svelte semantic slots */
   --background: var(--color-surface-solid);
@@ -277,4 +277,32 @@ pre,
   box-shadow:
     0 14px 36px rgba(0, 0, 0, 0.48),
     inset 0 1px 0 var(--color-glass-highlight);
+}
+
+/* Slim cross-platform scrollbars (keeps WKWebView from painting wide macOS default tracks) */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+
+::-webkit-scrollbar {
+  width: var(--scrollbar-size, 6px);
+  height: var(--scrollbar-size, 6px);
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-thumb-hover);
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
 }

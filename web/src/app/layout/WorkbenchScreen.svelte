@@ -285,7 +285,10 @@
                 tabId={secondary.id}
               />
             {:else if secondary.kind === 'git-changes'}
-              <GitChangesPage target={secondary.payload?.target ?? null} />
+              <GitChangesPage
+                target={secondary.payload?.target ?? null}
+                focusPath={secondary.payload?.path ?? ''}
+              />
             {:else if secondary.kind === 'git-history'}
               <GitHistoryPage
                 target={secondary.payload?.target ?? null}
@@ -295,6 +298,8 @@
               <PullRequestsPage
                 target={secondary.payload?.target ?? null}
                 prNumber={secondary.payload?.number ?? null}
+                prRepo={secondary.payload?.repo ?? null}
+                prUrl={secondary.payload?.url ?? null}
               />
             {:else if secondary.kind === 'web-browser'}
               <WebBrowserPage tabId={secondary.id} initialUrl={secondary.payload?.url ?? ''} />

@@ -18,6 +18,8 @@ mod components {
     pub mod picker_pill;
     #[path = "quiet_button.rs"]
     pub mod quiet_button;
+    #[path = "scroll_box.rs"]
+    pub mod scroll_box;
 }
 #[path = "components/hinted_item/mod.rs"]
 mod hinted_item;
@@ -90,6 +92,7 @@ fn main() {
         features::changes::changes_pane::ChangesPane::register(cx);
         features::board::board_panel::BoardPanel::register(cx);
         cx.set_app_identity("dev.jcoble.assembly", "Assembly");
+        core::native_views::app_icon::apply_app_icon();
         let engine = core::engine::EngineFeed::global(cx);
         features::board::owner_notify::OwnerNotify::start(engine, cx);
         features::terminal::terminal_pane::TerminalPane::register(cx);

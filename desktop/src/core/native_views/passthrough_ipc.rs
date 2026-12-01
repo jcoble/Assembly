@@ -110,8 +110,12 @@ pub enum HybridIpcMessage {
         #[serde(default)]
         destination: Option<String>,
     },
-    /// Opens the native GPUIKit `NewSessionForm` draft composer inside `#native-chat-slot`.
-    NewSession,
+    /// Opens the native GPUIKit `NewSessionForm` draft composer inside `#native-chat-slot`,
+    /// optionally pre-selecting a registered project by ID.
+    NewSession {
+        #[serde(default)]
+        project_id: Option<String>,
+    },
     /// Sent by SvelteKit on mount/HMR reload when `window.__BACKEND__` needs to be pushed again.
     Ready,
     /// Moves native keyboard focus (`NSWindow.firstResponder`) into `WKWebView` when the user clicks
@@ -121,6 +125,17 @@ pub enum HybridIpcMessage {
     OpenExternalUrl { url: String },
     /// Sent by SvelteKit when an in-app provider sign-in finishes so an open GPUI draft refreshes its models.
     ProviderSignedIn,
+    /// Mirrors SvelteKit Settings theme, font, and font-size changes directly into GPUI Chat with zero lag.
+    SyncAppearance {
+        theme_id: String,
+        app_font_size: f32,
+        ui_font_id: String,
+        mono_font_id: String,
+        #[serde(default)]
+        canvas_color: Option<String>,
+    },
+    /// Opens an `http://` or `https://` URL in the user's system browser through GPUI's `OpenInBrowser` handler.
+    OpenExternalUrl { url: String },
     /// Drives the native embedded browser host (`BrowserHost`) and receives a matching `browserResponse` reply.
     BrowserCommand {
         request_id: u64,

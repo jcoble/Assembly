@@ -20,7 +20,8 @@ public sealed class RowConverter
     public const long CoalesceMs = 100;
 
     private readonly OrderedDictionary<string, OpenTool> _tools = new();
-    // Completed calls still accept explicit late patches under their original run.
+    // Completed calls retain lightweight attribution (V2 snapshots drop heavy detail via ReleaseCompletedSnapshot)
+    // so late updates in a later turn stay under their original run without inflating the new turn's tool count.
     private readonly Dictionary<string, OpenTool> _finishedTools = [];
     private readonly HashSet<string> _retainedTools = [];
     // Tools a turn's end marked failed while they were still running, by id.
@@ -52,7 +53,7 @@ public sealed class RowConverter
     /// <summary>The session's total cost as the agent last reported it, or null before any report.</summary>
     public decimal? SessionCost => _sessionCost;
 
-    /// <summary>Whether this session made the tool call, still running or finished this turn.</summary>
+    /// <summary>Whether this session made the tool call, still running or already completed.</summary>
     public bool KnowsTool(string toolCallId) => _tools.ContainsKey(toolCallId) || _finishedTools.ContainsKey(toolCallId);
 
     /// <summary>Whether a tool call is still running.</summary>
@@ -314,6 +315,11 @@ public sealed class RowConverter
                 batch.Rows.Add(new NewRow(item.Run, item.Item, RowKind.Thinking,
                     JsonSerializer.SerializeToElement(new ThinkingPayload(text, Done: true), RowJsonContext.Rows.ThinkingPayload), at));
         }
+        // Completed turns are persisted in SQLite; release turn-scoped replacement buffers immediately.
+        _replacedText.Clear();
+        _replacedThought.Clear();
+        _messageItems.Clear();
+        _thoughtItems.Clear();
 
         if (error is not null)
             Add(batch, null, RowKind.Error, error, RowJsonContext.Rows.ErrorPayload, at);
