@@ -178,15 +178,21 @@ impl SharedWebView {
         super::linux_passthrough::pump_events();
     }
 
-    /// Moves keyboard focus into the hosted `WKWebView` when SvelteKit receives a click while GPUI Chat held
-    /// first responder (no-op if the WebView or one of its `<input>` descendants already holds focus).
+    /// Moves keyboard focus into the hosted `WKWebView` / WebKitGTK shell when SvelteKit receives a click while
+    /// GPUI Chat or Files held focus (no-op if the WebView or one of its `<input>` descendants already holds focus).
     pub fn focus_webview(cx: &App) {
-        if let Some(webview) = cx
-            .try_global::<Self>()
-            .and_then(|state| state.webview.as_ref())
-        {
-            super::passthrough_surface::focus_webview(webview);
+        let Some(state) = cx.try_global::<Self>() else {
+            return;
+        };
+        let Some(webview) = state.webview.as_ref() else {
+            return;
+        };
+        #[cfg(target_os = "linux")]
+        if let Some(shape) = state.linux_shape.as_ref() {
+            shape.focus_webview(webview);
+            return;
         }
+        super::passthrough_surface::focus_webview(webview);
     }
 
     /// Returns keyboard focus from the `WKWebView` / WebKitGTK shell back to the parent GPUI window (for example
@@ -200,8 +206,10 @@ impl SharedWebView {
         };
         #[cfg(target_os = "linux")]
         {
-            if let Some(parent_xid) = state.linux_shape.as_ref().and_then(|s| s.parent_xid()) {
-                super::linux_passthrough::focus_parent_window(webview, parent_xid);
+            if let Some(shape) = state.linux_shape.as_ref()
+                && shape.parent_xid().is_some()
+            {
+                shape.focus_parent(webview);
             } else {
                 let _ = webview.focus_parent();
                 super::linux_passthrough::pump_events();

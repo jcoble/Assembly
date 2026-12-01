@@ -187,3 +187,68 @@ fn linux_shape_state_stores_parent_x11_window_id_from_xcb_and_xlib_handles() {
     state.set_parent_xid(None);
     assert_eq!(state.parent_xid(), None);
 }
+
+/// Kind 2 regression test: stripping and restoring WebKitGTK's X11 + GDK key-event masks removes only
+/// `KeyPressMask | KeyReleaseMask`, leaves pointer/button masks intact so clicking back into WebKitGTK
+/// triggers `FocusWeb`, and preserves original saved bits across idempotent repeated disables.
+#[test]
+fn shell_key_mask_strip_and_restore_preserves_pointer_masks_and_handles_repeated_disable() {
+    use std::ffi::c_long;
+
+    use crate::core::native_views::linux_focus::{
+        GDK_KEY_EVENT_MASK, ShellKeyMaskState, X11_KEY_EVENT_MASK, restore_gdk_key_mask,
+        restore_x11_key_mask, strip_gdk_key_mask, strip_x11_key_mask,
+    };
+
+    const BUTTON_PRESS_MASK: c_long = 1 << 2;
+    const POINTER_MOTION_MASK: c_long = 1 << 6;
+    const STRUCTURE_NOTIFY_MASK: c_long = 1 << 17;
+    const ORIGINAL_X11: c_long =
+        X11_KEY_EVENT_MASK | BUTTON_PRESS_MASK | POINTER_MOTION_MASK | STRUCTURE_NOTIFY_MASK;
+
+    let (stripped, cleared) = strip_x11_key_mask(ORIGINAL_X11);
+    assert_eq!(cleared, X11_KEY_EVENT_MASK);
+    assert_eq!(stripped & X11_KEY_EVENT_MASK, 0);
+    assert_eq!(
+        stripped,
+        BUTTON_PRESS_MASK | POINTER_MOTION_MASK | STRUCTURE_NOTIFY_MASK
+    );
+
+    // Second strip while already disabled reports zero newly cleared bits; tracker OR-merges so
+    // saved bits are never overwritten by 0.
+    let mut tracker = ShellKeyMaskState::default();
+    tracker.record_x11(0xa00002, cleared);
+    let (stripped_again, cleared_again) = strip_x11_key_mask(stripped);
+    assert_eq!(cleared_again, 0);
+    assert_eq!(stripped_again, stripped);
+    tracker.record_x11(0xa00002, cleared_again);
+
+    // Track a child window discovered on a second disable pass plus a do_not_propagate bit.
+    tracker.record_x11(0xa00009, 1 << 0);
+    tracker.record_dont_propagate(0xa00002, X11_KEY_EVENT_MASK);
+
+    let drained_x11 = tracker.drain_x11();
+    assert_eq!(drained_x11.len(), 2);
+    let saved_root = drained_x11
+        .iter()
+        .find(|(xid, _)| *xid == 0xa00002)
+        .map(|(_, bits)| *bits);
+    assert_eq!(saved_root, Some(X11_KEY_EVENT_MASK));
+    assert_eq!(restore_x11_key_mask(stripped, saved_root.unwrap()), ORIGINAL_X11);
+    assert!(tracker.drain_x11().is_empty());
+    assert_eq!(
+        tracker.drain_dont_propagate(),
+        vec![(0xa00002, X11_KEY_EVENT_MASK)]
+    );
+
+    // GDK EventMask strip & restore preserves pointer/button bits while clearing & restoring key bits.
+    let gdk_original = GDK_KEY_EVENT_MASK
+        .union(gdk::EventMask::BUTTON_PRESS_MASK)
+        .union(gdk::EventMask::POINTER_MOTION_MASK);
+    let (gdk_stripped, gdk_cleared) = strip_gdk_key_mask(gdk_original);
+    assert_eq!(gdk_cleared, GDK_KEY_EVENT_MASK);
+    assert!(!gdk_stripped.intersects(GDK_KEY_EVENT_MASK));
+    assert!(gdk_stripped.contains(gdk::EventMask::BUTTON_PRESS_MASK));
+    assert!(gdk_stripped.contains(gdk::EventMask::POINTER_MOTION_MASK));
+    assert_eq!(restore_gdk_key_mask(gdk_stripped, gdk_cleared), gdk_original);
+}

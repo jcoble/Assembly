@@ -332,7 +332,7 @@ pub(super) fn focus_webview(webview: &wry::WebView) {
     #[cfg(target_os = "macos")]
     macos_hit_test::focus_webview(webview);
     #[cfg(target_os = "linux")]
-    super::linux_passthrough::focus_webview_window(webview);
+    super::linux_passthrough::focus_webview_window_untracked(webview);
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = webview.focus();

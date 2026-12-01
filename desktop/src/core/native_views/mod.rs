@@ -6,6 +6,8 @@
 
 pub mod browser;
 #[cfg(target_os = "linux")]
+mod linux_focus;
+#[cfg(target_os = "linux")]
 mod linux_passthrough;
 mod native_surface;
 pub mod native_view_id;

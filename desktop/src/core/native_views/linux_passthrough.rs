@@ -18,14 +18,13 @@ use raw_window_handle::{
 };
 use wry::{WebViewBuilder, WebViewExtUnix as _};
 
+use super::linux_focus::{ShellKeyMaskState, focus_parent_window, focus_webview_window};
 use super::passthrough_surface::{HoleGeometry, LogicalRect};
 
 const SHAPE_BOUNDING: c_int = 0;
 const SHAPE_INPUT: c_int = 2;
 const SHAPE_SET: c_int = 0;
 const UNSORTED: c_int = 0;
-const REVERT_TO_PARENT: c_int = 2;
-const CURRENT_TIME: c_ulong = 0;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,12 +53,6 @@ unsafe extern "C" {
 #[link(name = "X11")]
 unsafe extern "C" {
     fn XRaiseWindow(display: *mut c_void, window: c_ulong) -> c_int;
-    fn XSetInputFocus(
-        display: *mut c_void,
-        focus: c_ulong,
-        revert_to: c_int,
-        time: c_ulong,
-    ) -> c_int;
     fn XFlush(display: *mut c_void) -> c_int;
 }
 
@@ -110,7 +103,7 @@ pub(super) fn build_webview(
     Ok(webview)
 }
 
-fn x11_shell_handles(
+pub(super) fn x11_shell_handles(
     webview: &wry::WebView,
 ) -> Option<(gdkx11::X11Display, *mut c_void, c_ulong, bool)> {
     let widget = webview.webview();
@@ -128,22 +121,6 @@ fn x11_shell_handles(
     Some((x11_display, xdisplay, xid, viewable))
 }
 
-fn set_x11_input_focus(
-    x11_display: &gdkx11::X11Display,
-    xdisplay: *mut c_void,
-    target_xid: c_ulong,
-) {
-    if xdisplay.is_null() || target_xid == 0 {
-        return;
-    }
-    x11_display.error_trap_push();
-    unsafe {
-        XSetInputFocus(xdisplay, target_xid, REVERT_TO_PARENT, CURRENT_TIME);
-        XFlush(xdisplay);
-    }
-    x11_display.error_trap_pop_ignored();
-}
-
 /// Raises the shell `SharedWebView` X11 container window above sibling child windows (such as embedded browser tabs)
 /// so SvelteKit menus, popovers, and drag shields always paint and capture input above browser content.
 pub(super) fn raise_shell_window(webview: &wry::WebView) {
@@ -156,36 +133,9 @@ pub(super) fn raise_shell_window(webview: &wry::WebView) {
     }
 }
 
-/// Moves X11 keyboard input focus out of WebKitGTK's child X11 container back to GPUI's parent X11 window.
-/// `lb-wry::WebView::focus_parent` only focuses `webview.parent_window()` (the WebView's own child container),
-/// leaving keystrokes trapped in WebKitGTK/CodeMirror even after GPUI paints focus on a native input.
-pub(super) fn focus_parent_window(webview: &wry::WebView, parent_xid: c_ulong) {
-    if parent_xid == 0 {
-        return;
-    }
-    if let Some((x11_display, xdisplay, _, _)) = x11_shell_handles(webview) {
-        set_x11_input_focus(&x11_display, xdisplay, parent_xid);
-    } else if let Some(display) = gdk::Display::default()
-        && let Ok(x11_display) = display.downcast::<gdkx11::X11Display>()
-    {
-        let xdisplay = unsafe {
-            gdkx11::ffi::gdk_x11_display_get_xdisplay(x11_display.as_ptr()) as *mut c_void
-        };
-        set_x11_input_focus(&x11_display, xdisplay, parent_xid);
-    }
-    pump_events();
-}
-
-/// Moves X11 keyboard input focus from GPUI's parent X11 window back into WebKitGTK's shell X11 window when
-/// the user clicks SvelteKit chrome or CodeMirror after using native GPUI Chat or Files.
-pub(super) fn focus_webview_window(webview: &wry::WebView) {
-    let _ = webview.focus();
-    if let Some((x11_display, xdisplay, toplevel_xid, viewable)) = x11_shell_handles(webview)
-        && viewable
-    {
-        set_x11_input_focus(&x11_display, xdisplay, toplevel_xid);
-    }
-    pump_events();
+/// Fallback WebView focus helper when no `LinuxShapeState` is attached.
+pub(super) fn focus_webview_window_untracked(webview: &wry::WebView) {
+    focus_webview_window(webview, None);
 }
 
 /// Drains pending GTK/WebKitGTK events on the UI thread without blocking.
@@ -304,6 +254,8 @@ pub(super) struct LinuxShapeState {
     size: Arc<Mutex<Option<(i32, i32)>>>,
     /// Parent GPUI X11 window ID (`0` when unset), stored lock-free so focus handoffs never risk mutex re-entrancy.
     parent_xid: Arc<AtomicU64>,
+    /// Saved WebKitGTK GDK/X11 key-event mask bits stripped while GPUI holds keyboard focus.
+    key_masks: Arc<Mutex<ShellKeyMaskState>>,
 }
 
 impl LinuxShapeState {
@@ -312,6 +264,7 @@ impl LinuxShapeState {
             geometry,
             size: Arc::new(Mutex::new(None)),
             parent_xid: Arc::new(AtomicU64::new(0)),
+            key_masks: Arc::new(Mutex::new(ShellKeyMaskState::default())),
         }
     }
 
@@ -323,6 +276,18 @@ impl LinuxShapeState {
     pub(super) fn parent_xid(&self) -> Option<c_ulong> {
         let raw = self.parent_xid.load(Ordering::Acquire);
         (raw != 0).then_some(raw as c_ulong)
+    }
+
+    /// Suppresses WebKitGTK's key-event masks and moves X11 input focus to GPUI's parent window.
+    pub(super) fn focus_parent(&self, webview: &wry::WebView) {
+        if let Some(parent_xid) = self.parent_xid() {
+            focus_parent_window(webview, parent_xid, &self.key_masks);
+        }
+    }
+
+    /// Restores WebKitGTK's key-event masks and moves X11 input focus back to the shell WebView.
+    pub(super) fn focus_webview(&self, webview: &wry::WebView) {
+        focus_webview_window(webview, Some(&self.key_masks));
     }
 
     pub(super) fn set_size(&self, size: Option<(i32, i32)>) {
