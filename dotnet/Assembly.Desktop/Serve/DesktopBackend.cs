@@ -150,6 +150,7 @@ public sealed partial class DesktopBackend : IAsyncDisposable
     private MachineUpdates? _updates;
     private SessionBranches? _branches;
     private IAppInstall? _appInstall;
+    private IDisposable? _handoffGit;
 
     /// <summary>The first update check, off the startup path. Tests that don't ask stay off the network.</summary>
     public void BeginUpdateChecks() => _updates?.Begin();
@@ -221,6 +222,7 @@ public sealed partial class DesktopBackend : IAsyncDisposable
         Assembly.Infrastructure.Notion.NotionCalls? notion = null;
         DesktopSettingsFeatures? settingsFeatures = null;
         DesktopGitHub? github = null;
+        IDisposable? handoffGit = null;
         PhoneHost? phone = null;
         var activity = new TurnActivity();
         var tokens = new McpTokens();
@@ -303,6 +305,9 @@ public sealed partial class DesktopBackend : IAsyncDisposable
             var cutover = new SessionCutover(db, sessionStore, launcher, checkouts, TimeProvider.System, helperCards: helperCards,
                 projectRoots: projectRoots, projectUse: projectRoots, owningHome: owningHome);
             var checkoutWrites = new CheckoutWrites();
+            github = new DesktopGitHub(home, db, cliHttp);
+            var git = new GitCli(tokenProvider: github.GitTokenProvider);
+            handoffGit = Assembly.Infrastructure.Engine.Handoff.HandoffGit.Bind(git);
             engine = EngineRuntime.Start(db, topics, TimeProvider.System, sessionLimits,
                 cutover: cutover,
                 effectsFactory: runtime =>
@@ -324,11 +329,11 @@ public sealed partial class DesktopBackend : IAsyncDisposable
                     var signIn = new SignInEffects(db, runner, launcher, sessions, challenges, runtime, TimeProvider.System);
                     var proofRoot = Path.Combine(home, "workflow-proof");
                     var workspace = new WorkspaceEffects(db, runtime.Commands, runtime.Machine, proofRoot,
-                        new WorkflowWorkspace(proofRoot), TimeProvider.System);
+                        new WorkflowWorkspace(proofRoot, git), TimeProvider.System, git);
                     var commands = new CommandStepEffects(db, runtime.Commands, runtime.Machine, proofRoot, TimeProvider.System,
-                        async (folder, ct) => (await new ReceiptCheckout().Capture(folder, ct)).Fingerprint);
+                        async (folder, ct) => (await new ReceiptCheckout(git).Capture(folder, ct)).Fingerprint);
                     return new EffectRouter(new AdapterEffects(db, sessions, sessionStore, store))
-                        .Add("checkout", new Assembly.Infrastructure.Engine.Checkouts.CheckoutEffects(db, new GitCli(), checkoutWrites, sessions,
+                        .Add("checkout", new Assembly.Infrastructure.Engine.Checkouts.CheckoutEffects(db, git, checkoutWrites, sessions,
                             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "dev", "work", "worktrees")))
                         .Add("probe_provider", new ProviderEffects(db, catalogue, launcher, runtime, TimeProvider.System))
                         .Add("begin_sign_in", signIn)
@@ -434,8 +439,6 @@ public sealed partial class DesktopBackend : IAsyncDisposable
                 agentsFile is null ? null : () => agentsFile.Reload(), work, log, updateProgress);
             var cliUpdates = new UpdateCalls(launcher, engine.Machine, cliHttp, TimeProvider.System, hostStop.Token,
                 (machine, ct) => connections.CliLocator(db, machine, ct), new RemoteCliClient(cliHttp, TimeProvider.System));
-            github = new DesktopGitHub(home, db, cliHttp);
-            var git = new GitCli(tokenProvider: github.GitTokenProvider);
             branches = new SessionBranches(cutover, git, log);
             hub.Committed += branches.RowsCommitted;
             gitOperations = new GitOperations(work, topics, TimeProvider.System, engine.Machine);
@@ -503,6 +506,7 @@ public sealed partial class DesktopBackend : IAsyncDisposable
             backend._branches = branches;
             backend._windowGone = windowGone;
             backend._appInstall = appInstall;
+            backend._handoffGit = handoffGit;
             endpoint.Listening(backend.Address);
             relay.Start();
             return backend;
@@ -517,6 +521,7 @@ public sealed partial class DesktopBackend : IAsyncDisposable
                 await app.DisposeAsync();
             }
             if (notion is not null) await notion.DisposeAsync();
+            handoffGit?.Dispose();
             if (github is not null) await github.DisposeAsync();
             if (settingsFeatures is not null) await settingsFeatures.DisposeAsync();
             if (remoteReleases is not null) await remoteReleases.DisposeAsync();

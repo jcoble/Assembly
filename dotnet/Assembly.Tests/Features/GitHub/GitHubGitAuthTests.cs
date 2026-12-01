@@ -7,6 +7,7 @@ using Assembly.Application.Common.GitHub;
 using Assembly.Application.Common.Security;
 using Assembly.Application.Features.Chat.SourceControl;
 using Assembly.Application.Features.GitHub;
+using Assembly.Infrastructure.Engine.Handoff;
 using Assembly.Infrastructure.Git;
 using Assembly.Infrastructure.GitHub;
 using Microsoft.AspNetCore.Builder;
@@ -337,6 +338,77 @@ public sealed class GitHubGitAuthTests
             var unauthGit = new GitCli(time: null, tokenProvider: new CountingTokenProvider(null), testGitHubOrigin: origin);
             var unauthSync = new GitSync(unauthGit);
             await Assert.ThrowsAsync<CallFailed>(() => unauthSync.FetchAsync(clonedRepo, default));
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task HandoffCheckout_authenticates_private_github_https_ls_remote_and_clone_without_persisting_credentials()
+    {
+        const string freshToken = "gho_handoff_oauth_token_77";
+        var b64 = Convert.ToBase64String(Encoding.UTF8.GetBytes("x-access-token:" + freshToken));
+        var expectedHeader = "basic " + b64;
+
+        var root = Path.Combine(Path.GetTempPath(), "assembly-handoff-oauth-" + Guid.NewGuid().ToString("N"));
+        var bareRepo = Path.Combine(root, "bare.git");
+        var seedRepo = Path.Combine(root, "seed");
+        var checkouts = Path.Combine(root, "checkouts");
+        Directory.CreateDirectory(bareRepo);
+        Directory.CreateDirectory(seedRepo);
+
+        var seenAuthHeaders = new ConcurrentQueue<string[]>();
+        await using var server = await StartSmartHttpServerAsync(bareRepo, expectedHeader, seenAuthHeaders);
+        try
+        {
+            var plainGit = new GitCli();
+            await RunCheckedAsync(plainGit, bareRepo, ["init", "--bare", "-b", "published"]);
+            await RunCheckedAsync(plainGit, seedRepo, ["init", "-b", "published"]);
+            await File.WriteAllTextAsync(Path.Combine(seedRepo, "README.md"), "handoff-private\n");
+            await RunCheckedAsync(plainGit, seedRepo, ["add", "README.md"]);
+            await RunCheckedAsync(plainGit, seedRepo, ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-m", "seed"]);
+            await RunCheckedAsync(plainGit, seedRepo, ["remote", "add", "origin", bareRepo]);
+            await RunCheckedAsync(plainGit, seedRepo, ["push", "-u", "origin", "published"]);
+            var head = (await RunCheckedAsync(plainGit, seedRepo, ["rev-parse", "HEAD"])).Trim();
+
+            var remoteUrl = $"{server.Address.GetLeftPart(UriPartial.Authority)}/owner/repo.git";
+            var source = new WorkspaceCheck(remoteUrl, "published", head);
+            var authGit = new GitCli(time: null, tokenProvider: new CountingTokenProvider(freshToken), testGitHubOrigin: server.Address);
+
+            // 1. Desktop HandoffGit.Bind routes default HandoffWorkspace.PrepareTargetAsync ls-remote + clone through Desktop's OAuth token.
+            string desktopTarget;
+            using (HandoffGit.Bind(authGit))
+            {
+                desktopTarget = await HandoffWorkspace.PrepareTargetAsync(checkouts, "b1234567-1111-4111-8111-111111111111", source, default);
+            }
+            Assert.Equal("handoff-private\n", await File.ReadAllTextAsync(Path.Combine(desktopTarget, "README.md")));
+            var desktopConfig = await File.ReadAllTextAsync(Path.Combine(desktopTarget, ".git", "config"));
+            Assert.DoesNotContain(freshToken, desktopConfig, StringComparison.Ordinal);
+            Assert.DoesNotContain(b64, desktopConfig, StringComparison.Ordinal);
+
+            // 2. Forwarded GitHubGitAuthScope authenticates a tokenProvider-less GitCli (Remote host pattern).
+            var scopedGit = new GitCli(time: null, tokenProvider: null, testGitHubOrigin: server.Address);
+            string scopedTarget;
+            using (GitHubGitAuthScope.Use(freshToken))
+            {
+                scopedTarget = await HandoffWorkspace.PrepareTargetAsync(checkouts, "c1234567-1111-4111-8111-111111111111", source, default, scopedGit);
+            }
+            Assert.Equal("handoff-private\n", await File.ReadAllTextAsync(Path.Combine(scopedTarget, "README.md")));
+            var scopedConfig = await File.ReadAllTextAsync(Path.Combine(scopedTarget, ".git", "config"));
+            Assert.DoesNotContain(freshToken, scopedConfig, StringComparison.Ordinal);
+            Assert.DoesNotContain(b64, scopedConfig, StringComparison.Ordinal);
+
+            Assert.True(seenAuthHeaders.Count >= 4);
+            foreach (var headers in seenAuthHeaders)
+                Assert.Equal(expectedHeader, Assert.Single(headers), StringComparer.OrdinalIgnoreCase);
+
+            // 3. Without token provider or scope, private handoff ls-remote fails cleanly and leaks nothing.
+            var failed = await Assert.ThrowsAsync<CallFailed>(() =>
+                HandoffWorkspace.PrepareTargetAsync(checkouts, "d1234567-1111-4111-8111-111111111111", source, default, scopedGit));
+            Assert.DoesNotContain(freshToken, failed.Message, StringComparison.Ordinal);
+            Assert.DoesNotContain(b64, failed.Message, StringComparison.Ordinal);
         }
         finally
         {
