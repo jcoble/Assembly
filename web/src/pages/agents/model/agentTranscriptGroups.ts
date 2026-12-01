@@ -301,6 +301,37 @@ export function mergeTranscriptEntries(
 }
 
 /**
+ * Returns true when a transcript entry represents immutable completed history that can
+ * safely be retained ahead of an advancing live window (excludes in-flight tools and
+ * open streaming deltas).
+ */
+export function isImmutableTranscriptEntry(entry: ChildTranscriptEntryDto): boolean {
+  const state = (entry.toolState ?? '').trim().toLowerCase();
+  return !RUNNING_STATES.has(state) && state !== 'streaming';
+}
+
+/**
+ * When the user has explicitly loaded earlier history (`loadedOlder.length > 0`) and the
+ * rolling latest-page window shifts forward (for example `201..400` -> `202..401`), promotes
+ * any already-visible immutable entries from `previousEntries` with `seq < nextLive[0].seq`
+ * into `loadedOlder` so they are never dropped between the older pages and the live tail.
+ * When no earlier history has been loaded, returns `loadedOlder` unchanged so superseded
+ * live streaming/tool entries are never retained as stale duplicates.
+ */
+export function retainShiftedOlderEntries(
+  loadedOlder: readonly ChildTranscriptEntryDto[],
+  previousEntries: readonly ChildTranscriptEntryDto[],
+  nextLive: readonly ChildTranscriptEntryDto[]
+): ChildTranscriptEntryDto[] {
+  if (loadedOlder.length === 0 || nextLive.length === 0) return [...loadedOlder];
+  const liveStartSeq = nextLive[0].seq;
+  const promoted = previousEntries.filter(
+    (entry) => entry.seq < liveStartSeq && isImmutableTranscriptEntry(entry)
+  );
+  return promoted.length > 0 ? mergeTranscriptEntries(loadedOlder, promoted) : [...loadedOlder];
+}
+
+/**
  * Combines explicitly loaded older pages with a refreshed live tail.
  * When no older history has been loaded via "Load earlier", returns `nextLive` directly so
  * streaming deltas or tool rows whose `seq` advances are never kept as stale duplicates.

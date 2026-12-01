@@ -344,6 +344,81 @@ public sealed class AgentsTranscriptLiveProviderRegressionsTests : IAsyncLifetim
         await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(5));
     }
 
+    [Fact]
+    public async Task Remote_topic_bridge_reattaches_after_disconnect_when_remote_reconnects_while_subscriber_remains()
+    {
+        var attempt = 0;
+        var secondAttemptFrames = Channel.CreateUnbounded<JsonElement>();
+        var firstAttached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reattached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondCancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gotAfterReconnect = new TaskCompletionSource<ChildTranscriptUpdate>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        async IAsyncEnumerable<JsonElement> FlakyRemoteTopic(
+            string machine, string topic, string key, [EnumeratorCancellation] CancellationToken ct)
+        {
+            var current = Interlocked.Increment(ref attempt);
+            if (current == 1)
+            {
+                yield return JsonDocument.Parse("""{"t":"state","sub":1,"items":[]}""").RootElement.Clone();
+                firstAttached.TrySetResult();
+                throw new MachineUnreachable(machine, "transient socket loss");
+            }
+
+            reattached.TrySetResult();
+            try
+            {
+                await foreach (var frame in secondAttemptFrames.Reader.ReadAllAsync(ct))
+                    yield return frame;
+            }
+            finally
+            {
+                if (ct.IsCancellationRequested) secondCancelled.TrySetResult();
+            }
+        }
+
+        using var bridgedFeature = new AgentsTranscriptFeature(
+            _database, _engine, _sessionStore, _launcher, connections: null, topics: _topics, hub: _hub, openRemoteTopic: FlakyRemoteTopic);
+
+        const string localKey = "workbox-test::remote-helper-reconnect";
+        var ownerCall = new CallContext(CancellationToken.None, "conn-1", Peer: new OwnerPeer());
+        var sub = _topics.Subscribe(
+            AgentsTranscriptFeature.ChildTranscriptTopic,
+            localKey,
+            _ => bridgedFeature.OnTopicSubscribed(AgentsTranscriptFeature.ChildTranscriptTopic, localKey, ownerCall),
+            (_, json) =>
+            {
+                if (JsonSerializer.Deserialize(json, AgentsTranscriptJson.Default.ChildTranscriptUpdate) is { LatestSeq: 77 } update)
+                    gotAfterReconnect.TrySetResult(update);
+            });
+
+        try
+        {
+            await firstAttached.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            // Simulate remote mirror catching up after reconnect while the local subscriber is still active.
+            _topics.Publish("__engine_mirrored", "remote-engine-uuid", """{"through":2,"reset":true}""");
+
+            await reattached.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            secondAttemptFrames.Writer.TryWrite(JsonDocument.Parse("""{"t":"state","sub":2,"items":[]}""").RootElement.Clone());
+            secondAttemptFrames.Writer.TryWrite(JsonDocument.Parse("""{"t":"change","sub":2,"key":"remote-helper-reconnect","item":{"childId":"remote-helper-reconnect","latestSeq":77,"updatedAtMs":12345}}""").RootElement.Clone());
+
+            var delivered = await gotAfterReconnect.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal("remote-helper-reconnect", delivered.ChildId);
+            Assert.Equal(77, delivered.LatestSeq);
+        }
+        finally
+        {
+            sub.Dispose();
+        }
+
+        await secondCancelled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Once the last local subscriber leaves, subsequent mirror notifications must NOT reattach.
+        _topics.Publish("__engine_mirrored", "remote-engine-uuid", """{"through":3,"reset":false}""");
+        Assert.Equal(2, Volatile.Read(ref attempt));
+    }
+
     private void SeedParent(string parentId, string agent, string acpSessionId)
     {
         _database.Writer.Write("test.seed_parent", scope =>

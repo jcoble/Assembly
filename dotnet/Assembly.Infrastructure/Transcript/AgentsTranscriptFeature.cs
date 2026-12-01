@@ -305,6 +305,11 @@ internal sealed partial class AgentsTranscriptFeature : IFeature, IDisposable
 
     private void OnTopicUnsubscribed(string topic, string? key)
     {
+        if (key is not null && _topics?.HasSubscribers(topic, key) == true)
+            return;
+        if (key is null && _topics is Topics.Topics concreteTopics && concreteTopics.HasSubscribers(topic))
+            return;
+
         if (topic == ChildTranscriptTopic)
         {
             _remoteBridge?.Stop(topic, key);
@@ -392,6 +397,7 @@ internal sealed partial class AgentsTranscriptFeature : IFeature, IDisposable
                     new ReadChildTranscriptArgs(parentId, childId, null, limit, beforeSeq),
                     AgentsTranscriptJson.Default.ReadChildTranscriptArgs);
                 var raw = await remote.CallAsync("agents", "readChildTranscript", remoteArgs, false, ct).ConfigureAwait(false);
+                _remoteBridge?.ReattachDisconnected(isSocketOpen: true, routeFilter: remote.Name);
                 return raw.Deserialize(AgentsTranscriptJson.Default.ChildTranscriptSnapshot)
                     ?? throw new CallFailed("Remote machine returned an invalid child transcript snapshot.");
             }

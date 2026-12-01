@@ -61,6 +61,7 @@ internal sealed partial class AgentsTranscriptFeature
                     new ListSubagentsArgs(parentId, null, limit),
                     AgentsTranscriptJson.Default.ListSubagentsArgs);
                 var raw = await remote.CallAsync("agents", "listSubagents", remoteArgs, false, ct).ConfigureAwait(false);
+                _remoteBridge?.ReattachDisconnected(isSocketOpen: true, routeFilter: remote.Name);
                 return raw.Deserialize(AgentsTranscriptJson.Default.SessionSubagentsSnapshot)
                     ?? throw new CallFailed("Remote machine returned an invalid sub-agents snapshot.");
             }

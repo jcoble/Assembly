@@ -5,9 +5,9 @@ import type { ChildTranscriptEntryDto } from '../api/agentsSocket.ts';
 import {
   applyLiveTranscriptTail,
   classifyToolCategory,
-  formatTranscriptDuration,
   groupAgentTranscriptEntries,
-  mergeTranscriptEntries
+  mergeTranscriptEntries,
+  retainShiftedOlderEntries
 } from './agentTranscriptGroups.ts';
 
 test('groupAgentTranscriptEntries collapses consecutive tools with duration and category summary', () => {
@@ -76,10 +76,12 @@ test('groupAgentTranscriptEntries collapses consecutive tools with duration and 
 
   if (grouped[1].kind !== 'tool-group') throw new Error('expected tool-group');
   assert.equal(grouped[1].items.length, 4);
-  assert.equal(grouped[1].durationLabel, '5m 18s');
-  assert.equal(
-    grouped[1].summaryLabel,
-    'Worked for 5m 18s · Ran 2 commands · Edited 1 file · Read 1 file'
+  assert.equal(grouped[1].firstSeq, 2);
+  assert.equal(grouped[1].lastSeq, 5);
+  assert.equal(grouped[1].endedAtMs - grouped[1].startedAtMs, 318_000);
+  assert.deepEqual(
+    grouped[1].items.map((item) => item.category),
+    ['command', 'read', 'edit', 'command']
   );
   assert.equal(grouped[1].running, false);
   assert.equal(grouped[1].failedCount, 0);
@@ -90,9 +92,6 @@ test('running and failed tool groups surface live working state and fallback too
   assert.equal(classifyToolCategory(null, 'run_command'), 'command');
   assert.equal(classifyToolCategory(null, 'Grep'), 'search');
   assert.equal(classifyToolCategory(null, 'Write'), 'edit');
-  assert.equal(formatTranscriptDuration(500), null);
-  assert.equal(formatTranscriptDuration(65_000), '1m 5s');
-  assert.equal(formatTranscriptDuration(3_720_000), '1h 2m');
 
   const grouped = groupAgentTranscriptEntries([
     {
@@ -119,7 +118,10 @@ test('running and failed tool groups surface live working state and fallback too
   if (group.kind !== 'tool-group') return;
   assert.equal(group.running, true);
   assert.equal(group.failedCount, 1);
-  assert.equal(group.summaryLabel, 'Working for 4s · Ran 1 command · 1 search');
+  assert.deepEqual(
+    group.items.map((item) => item.category),
+    ['search', 'command']
+  );
 });
 
 test('mergeTranscriptEntries prepends older pages deduplicated in ascending seq order', () => {
@@ -167,5 +169,57 @@ test('applyLiveTranscriptTail drops superseded streaming/tool seq advances unles
       { seq: 2, text: 'older reply refreshed' },
       { seq: 3, text: 'newest reply' }
     ]
+  );
+});
+
+test('retainShiftedOlderEntries preserves immutable shifted messages when older history is loaded without duplicating unpromoted live deltas', () => {
+  // Invariant 1: When earlier history (1..200) was loaded and the rolling 200-entry live tail
+  // (201..400) advances to (202..401), immutable entry 201 is promoted and preserved (while any
+  // mutable running tool or open streaming delta below 202 is NOT promoted).
+  const loadedOlder: ChildTranscriptEntryDto[] = [
+    { seq: 1, role: 'user', text: 'first prompt', createdAtMs: 10 },
+    { seq: 200, role: 'assistant', text: 'reply 200', createdAtMs: 200 }
+  ];
+  const previousEntries: ChildTranscriptEntryDto[] = [
+    ...loadedOlder,
+    { seq: 201, role: 'assistant', text: 'immutable message 201', createdAtMs: 201 },
+    {
+      seq: 201.5,
+      role: 'tool',
+      text: 'in-flight tool superseded later',
+      toolName: 'Bash',
+      toolState: 'running',
+      createdAtMs: 201
+    },
+    { seq: 202, role: 'assistant', text: 'reply 202', createdAtMs: 202 },
+    { seq: 400, role: 'assistant', text: 'reply 400', createdAtMs: 400 }
+  ];
+  const nextLive: ChildTranscriptEntryDto[] = [
+    { seq: 202, role: 'assistant', text: 'reply 202', createdAtMs: 202 },
+    { seq: 400, role: 'assistant', text: 'reply 400', createdAtMs: 400 },
+    { seq: 401, role: 'assistant', text: 'new live reply 401', createdAtMs: 401 }
+  ];
+
+  const updatedOlder = retainShiftedOlderEntries(loadedOlder, previousEntries, nextLive);
+  const combined = applyLiveTranscriptTail(updatedOlder, nextLive);
+  assert.deepEqual(
+    combined.map((e) => e.seq),
+    [1, 200, 201, 202, 400, 401]
+  );
+  assert.equal(combined.find((e) => e.seq === 201)?.text, 'immutable message 201');
+
+  // Invariant 2: When NO earlier history was loaded, a superseded streaming/running entry at
+  // seq 5 is NOT promoted or duplicated when the live tail advances to seq 6.
+  const previousLiveOnly: ChildTranscriptEntryDto[] = [
+    { seq: 5, role: 'assistant', text: 'partial stream', toolState: 'streaming', createdAtMs: 50 }
+  ];
+  const nextLiveAfterAdvance: ChildTranscriptEntryDto[] = [
+    { seq: 6, role: 'assistant', text: 'final committed message', createdAtMs: 60 }
+  ];
+  const unchangedOlder = retainShiftedOlderEntries([], previousLiveOnly, nextLiveAfterAdvance);
+  assert.deepEqual(unchangedOlder, []);
+  assert.deepEqual(
+    applyLiveTranscriptTail(unchangedOlder, nextLiveAfterAdvance).map((e) => e.seq),
+    [6]
   );
 });

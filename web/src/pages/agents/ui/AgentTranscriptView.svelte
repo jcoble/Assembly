@@ -29,7 +29,8 @@
   import {
     applyLiveTranscriptTail,
     groupAgentTranscriptEntries,
-    mergeTranscriptEntries
+    mergeTranscriptEntries,
+    retainShiftedOlderEntries
   } from '../model/agentTranscriptGroups';
   import AgentTranscriptToolGroup from './AgentTranscriptToolGroup.svelte';
 
@@ -128,7 +129,9 @@
             { signal, key: `agents:childTranscript:${parentId}:${childId}` }
           );
           if (signal.aborted || activeKey !== key) return;
-          // Preserve only explicitly loaded older pages ahead of the refreshed live tail.
+          // When earlier history is already loaded, retain immutable entries that shifted off
+          // the start of the latest live window so no gap opens between older pages and the tail.
+          loadedOlderEntries = retainShiftedOlderEntries(loadedOlderEntries, entries, next.entries);
           entries = applyLiveTranscriptTail(loadedOlderEntries, next.entries);
           snapshot = loadedAllOlder ? { ...next, truncated: false } : next;
         } catch (cause) {

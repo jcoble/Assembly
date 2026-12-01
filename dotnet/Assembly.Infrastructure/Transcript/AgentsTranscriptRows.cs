@@ -259,7 +259,7 @@ internal static class AgentsTranscriptRows
         {
             var text = ProviderTranscriptRegistry.Clip(acc.Text.ToString(), AgentsTranscriptFeature.MaxEntryChars);
             if (!string.IsNullOrWhiteSpace(text))
-                result.Add(new ChildTranscriptEntry(acc.MaxSeq, "assistant", text, null, null, acc.CreatedAt));
+                result.Add(new ChildTranscriptEntry(acc.MaxSeq, "assistant", text, null, "streaming", acc.CreatedAt));
         }
         return result;
     }
