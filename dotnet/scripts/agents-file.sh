@@ -31,14 +31,21 @@ if not os.path.isdir(os.path.dirname(path)):
 print(path)
 PY
 )
-# A launch that found an adapter missing asks only for a repair. When the two entries this installer writes can both
+antigravity_cli=$(command -v agy || true)
+if [[ -z "$antigravity_cli" && -n "${HOME:-}" && -x "$HOME/.local/bin/agy" ]]; then
+  antigravity_cli="$HOME/.local/bin/agy"
+fi
+# A launch that found an adapter missing asks only for a repair. When the entries this installer writes can all
 # still start, the missing one is not this installer's to put right, so nothing is fetched and the file is left alone.
-if [[ "${ASSEMBLY_REPAIR_ONLY:-}" == 1 ]] && python3 -I - "$out" <<'PY' 2>/dev/null
+if [[ "${ASSEMBLY_REPAIR_ONLY:-}" == 1 ]] && ASSEMBLY_ANTIGRAVITY=$antigravity_cli python3 -I - "$out" <<'PY' 2>/dev/null
 import json, os, sys
 agents = {agent["id"]: agent for agent in json.load(open(sys.argv[1], encoding="utf-8"))}
 for name in ("claude", "codex"):
     command, entry = agents[name]["command"], agents[name]["args"][0]
     if not os.path.isfile(entry) or (os.path.isabs(command) and not os.path.exists(command)): sys.exit(1)
+if os.environ.get("ASSEMBLY_ANTIGRAVITY"):
+    agy = agents.get("antigravity")
+    if not agy or not os.path.exists(agy.get("command", "")): sys.exit(1)
 PY
 then
   exit 0
@@ -241,6 +248,7 @@ fi
 # Downloads and bundle validation above do not hold the descriptor writer lock.
 # The permanent physical-file sidecar is shared with the runtime settings writer.
 ASSEMBLY_NODE=$(command -v node) ASSEMBLY_CLAUDE=$(command -v claude || true) ASSEMBLY_CODEX=$(command -v codex || true) \
+  ASSEMBLY_ANTIGRAVITY=$antigravity_cli \
   ASSEMBLY_ADAPTERS=$bundle ASSEMBLY_USER_MCP=${ASSEMBLY_USER_MCP:-off} \
   ASSEMBLY_CLAUDEAI_MCP=${ASSEMBLY_CLAUDEAI_MCP:-off} python3 -I - "$out" "$bundle_root" "$bundle" "${stage:-}" "${final_bundle:-}" <<'PY'
 import fcntl, hashlib, json, os, shutil, sys, tempfile, tomllib
@@ -280,18 +288,28 @@ try:
     claude_env = {"CLAUDE_CODE_ENABLE_TODO_TOOLS": "1", "CLAUDE_CODE_ENTRYPOINT": "assembly"}
     if os.environ["ASSEMBLY_CLAUDEAI_MCP"] == "off": claude_env["ENABLE_CLAUDEAI_MCP_SERVERS"] = "false"
     node, adapters = os.environ["ASSEMBLY_NODE"], os.environ["ASSEMBLY_ADAPTERS"]
-    generated = [
+    generated = []
+    if antigravity := os.environ.get("ASSEMBLY_ANTIGRAVITY"):
+        generated.append(
+            {"id": "antigravity", "vendorFamily": "antigravity", "name": "Antigravity", "command": antigravity,
+             "args": ["acp"], "env": {}, "cli": antigravity}
+        )
+    generated.extend([
         {"id": "claude", "vendorFamily": "claude", "name": "Claude Code", "command": node,
          "args": [os.path.join(adapters, "node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js")], "env": claude_env},
         {"id": "codex", "vendorFamily": "codex", "name": "Codex", "command": node,
          "args": [os.path.join(adapters, "node_modules/@agentclientprotocol/codex-acp/dist/index.js")], "env": {"CODEX_CONFIG": json.dumps(codex)}},
-    ]
+    ])
     installer_fields = {"id", "vendorFamily", "name", "command", "args", "env"}
-    installer_env = {"codex": {"CODEX_CONFIG"}, "claude": {"CLAUDE_CODE_ENABLE_TODO_TOOLS", "CLAUDE_CODE_ENTRYPOINT", "ENABLE_CLAUDEAI_MCP_SERVERS"}}
+    installer_env = {
+        "antigravity": set(),
+        "codex": {"CODEX_CONFIG"},
+        "claude": {"CLAUDE_CODE_ENABLE_TODO_TOOLS", "CLAUDE_CODE_ENTRYPOINT", "ENABLE_CLAUDEAI_MCP_SERVERS"},
+    }
     for agent in generated:
         old = prior.get(agent["id"])
         if old is None:
-            if cli := os.environ[f"ASSEMBLY_{agent['id'].upper()}"]: agent["cli"] = cli
+            if cli := os.environ.get(f"ASSEMBLY_{agent['id'].upper()}"): agent["cli"] = cli
             continue
         old_env = old.get("env")
         if old_env is None: old_env = {}
@@ -302,7 +320,7 @@ try:
         agent.update({key: value for key, value in old.items() if key not in installer_fields | retired})
     if os.environ.get("ASSEMBLY_MANAGED_CLIS") == "1":
         for agent in generated:
-            cli = os.environ[f"ASSEMBLY_{agent['id'].upper()}"]
+            cli = os.environ.get(f"ASSEMBLY_{agent['id'].upper()}")
             if not cli: raise ValueError("managed provider CLI is unavailable")
             agent["cli"] = cli
     generated_by_id = {a["id"]: a for a in generated}

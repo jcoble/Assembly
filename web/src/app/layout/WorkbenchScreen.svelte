@@ -3,6 +3,7 @@
   import { sessionInspectedTargetStore, sessionSelectionStore } from '@/entities/session';
   import { workflowRunStore } from '@/entities/workflow-run';
   import { createSessionOverrideInvalidator } from '@/features/other-project-picker';
+  import { ProviderSignInModal } from '@/features/provider-auth';
   import { ProviderCliUpdateControl, ProviderUpdateControl } from '@/features/provider-updates';
   import { RemoteConnections } from '@/features/remote-connections';
   import { SessionRail } from '@/features/session-rail';
@@ -387,6 +388,8 @@
   {#if usageOverlayOpen}
     <UsagePage onClose={() => (usageOverlayOpen = false)} />
   {/if}
+
+  <ProviderSignInModal />
 </div>
 
 <style>

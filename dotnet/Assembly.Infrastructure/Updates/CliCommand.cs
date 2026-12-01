@@ -21,6 +21,7 @@ internal sealed class CliCommand(TimeProvider time)
     private static readonly UTF8Encoding Utf8 = new(false, true);
     private static readonly IReadOnlyDictionary<string, KnownCli> Known = new Dictionary<string, KnownCli>(StringComparer.Ordinal)
     {
+        ["antigravity"] = new("agy", "", "", "", UpdatesItself: true),
         ["codex"] = new("codex", "@openai/codex", "codex-cli ", "", UpdatesItself: false),
         ["claude"] = new("claude", "@anthropic-ai/claude-code", "", " (Claude Code)", UpdatesItself: true)
     };
@@ -53,6 +54,7 @@ internal sealed class CliCommand(TimeProvider time)
             var output = (await ReadAsync(executable, ["--version"], environment, stop.Token)).TrimEnd('\r', '\n');
             var version = ReadVersion(descriptor.VendorFamily, output) ?? throw Failure("unrecognized_version");
             var files = new List<CliFile> { executableFile };
+            if (string.IsNullOrEmpty(cli.Package)) return new(version, "unknown", "unknown", files);
             var npm = Resolve("npm", "npm", environment);
             if (npm is null) return new(version, "unknown", "unknown", files);
             var npmFile = await CaptureFile(npm, stop.Token);

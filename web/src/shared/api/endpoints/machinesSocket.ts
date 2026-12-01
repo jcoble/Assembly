@@ -51,6 +51,7 @@ export interface MachineAgentDto {
   targetId?: string | null;
   accountContext?: string | null;
   providerTargetId?: string | null;
+  icon?: string | null;
 }
 
 /** Subscribes to the .NET `machines` topic. */

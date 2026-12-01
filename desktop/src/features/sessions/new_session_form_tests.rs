@@ -456,5 +456,49 @@ fn an_unselected_observed_model_requires_a_pick_and_is_retained_in_the_first_sen
         assert!(form.attempt.is_none());
     });
 }
+#[gpui::test]
+fn disabled_providers_preference_hides_agents_from_new_session_picker(cx: &mut TestAppContext) {
+    cx.update(crate::core::state::preferences::Preferences::init);
+    let (form, client, cx) = opened(cx);
+    client.fake.queue_answer(Ok(json!({
+        "agents": [
+            {"id": "codex", "name": "Codex"},
+            {"id": "claude", "name": "Claude Code"}
+        ]
+    })));
+    form.update(cx, |form, cx| form.load_agents(cx));
+    cx.run_until_parked();
+    form.read_with(cx, |form, _| {
+        assert_eq!(form.agents.len(), 2);
+        assert_eq!(form.agent.as_deref(), Some("codex"));
+    });
+
+    cx.update(|_, cx| {
+        crate::core::state::preferences::Preferences::apply_change_for_test(
+            "providers.disabled",
+            json!(["codex"]),
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    form.read_with(cx, |form, _| {
+        assert_eq!(form.agents.len(), 1);
+        assert_eq!(form.agents[0].id, "claude");
+        assert_eq!(form.agent.as_deref(), Some("claude"));
+    });
+
+    cx.update(|_, cx| {
+        crate::core::state::preferences::Preferences::apply_change_for_test(
+            "providers.disabled",
+            json!([]),
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    form.read_with(cx, |form, _| {
+        assert_eq!(form.agents.len(), 2);
+        assert_eq!(form.agent.as_deref(), Some("claude"));
+    });
+}
 #[path = "new_session_form/project_tests.rs"]
 mod project_tests;

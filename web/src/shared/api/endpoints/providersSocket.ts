@@ -22,7 +22,7 @@ export interface ProviderRuntimeSettingsDto {
 export interface ProviderRuntimeDto {
   machine: string;
   provider: string;
-  revision: number;
+  revision: string;
   configurationTargetId?: string | null;
   accountContext?: string | null;
   settings: ProviderRuntimeSettingsDto;
@@ -31,7 +31,7 @@ export interface ProviderRuntimeDto {
 /** Subscribes to the .NET `provider_runtime` topic for a machine. */
 export function subscribeProviderRuntime(
   machine: string,
-  listener: (event: TopicEvent<{ machine: string; revision: number }>) => void
+  listener: (event: TopicEvent<{ machine: string; revision: string }>) => void
 ): () => void {
   return socketClient.subscribe('provider_runtime', listener, { key: machine });
 }
@@ -39,8 +39,8 @@ export function subscribeProviderRuntime(
 export async function fetchProviderChallenge(
   args: { operationId: string; machine?: string },
   options: { signal?: AbortSignal } = {}
-): Promise<ProviderChallengeDto> {
-  return await socketClient.call<ProviderChallengeDto>('providers', 'challenge', args, options);
+): Promise<ProviderChallengeDto | null> {
+  return await socketClient.call<ProviderChallengeDto | null>('providers', 'challenge', args, options);
 }
 
 export async function submitProviderCode(
@@ -65,7 +65,7 @@ export async function readProviderRuntime(
 }
 
 export async function saveProviderRuntime(
-  args: { machine: string; provider: string; expectedRevision: number; settings: ProviderRuntimeSettingsDto },
+  args: { machine: string; provider: string; expectedRevision: string; settings: ProviderRuntimeSettingsDto },
   options: { signal?: AbortSignal } = {}
 ): Promise<ProviderRuntimeDto> {
   return await socketClient.call<ProviderRuntimeDto>('providers', 'runtimeSave', args, options);

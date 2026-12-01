@@ -96,6 +96,10 @@ export function syncNativeAppearance(appearance: NativeAppearanceSync): void {
   });
 }
 
+export function notifyProviderSignedIn(): void {
+  postHybridIpc({ t: 'provider_signed_in' });
+}
+
 /**
  * Opens an external `http://` or `https://` URL in the OS browser via the native GPUI host,
  * falling back to `window.open` only when running standalone outside the native host.
@@ -193,6 +197,15 @@ export type HybridHostEvent =
       repo: string;
       number: number;
       url: string;
+    }
+  | {
+      type: 'openProviderSignIn';
+      machine: string;
+      machineLabel: string;
+      provider: string;
+      providerName: string;
+      providerTargetId: string;
+      accountContext: string;
     };
 
 export type NativeBrowserHostEvent =
@@ -379,6 +392,22 @@ function parseHybridHostEvent(raw: unknown): HybridHostEvent | null {
       repo: candidate.repo,
       number: candidate.number,
       url: candidate.url
+    };
+  }
+  if (
+    candidate.type === 'openProviderSignIn' &&
+    typeof candidate.machine === 'string' &&
+    typeof candidate.provider === 'string' &&
+    typeof candidate.providerTargetId === 'string'
+  ) {
+    return {
+      type: 'openProviderSignIn',
+      machine: candidate.machine,
+      machineLabel: typeof candidate.machineLabel === 'string' ? candidate.machineLabel : 'This Mac',
+      provider: candidate.provider,
+      providerName: typeof candidate.providerName === 'string' ? candidate.providerName : candidate.provider,
+      providerTargetId: candidate.providerTargetId,
+      accountContext: typeof candidate.accountContext === 'string' ? candidate.accountContext : ''
     };
   }
   return null;

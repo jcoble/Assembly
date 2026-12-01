@@ -20,6 +20,7 @@ internal sealed class CliReleaseSource(HttpClient http, TimeProvider time)
     };
 
     internal static IEnumerable<string> Families => Packages.Keys;
+    internal static bool Supports(string? family) => family is not null && Packages.ContainsKey(family);
     internal static string PackageOf(string family) => Packages[family].Name;
 
     public async Task<CliCandidate> LatestAsync(string provider, CancellationToken ct)

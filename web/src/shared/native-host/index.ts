@@ -11,6 +11,7 @@ export {
   focusNativeWebView,
   hasNativeHostIpc,
   invokeBrowserHostCommand,
+  notifyProviderSignedIn,
   openExternalUrl,
   openNativeNewSession,
   postHybridIpc,

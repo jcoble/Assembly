@@ -52,6 +52,7 @@ impl NewSessionForm {
                 let route = form.machine_route(cx);
                 if form.route != route {
                     form.route = route;
+                    form.all_agents.clear();
                     form.agents.clear();
                     form.auth_machine = None;
                     form._auth_machine = None;
@@ -107,7 +108,11 @@ impl NewSessionForm {
         let preferences =
             crate::core::state::preferences::Preferences::try_global(cx).map(|preferences| {
                 cx.observe(&preferences, |form: &mut Self, _, cx| {
-                    if form.attempt.is_some() || form.starting || form.picks != 0 {
+                    if form.attempt.is_some() || form.starting {
+                        return;
+                    }
+                    form.apply_disabled_providers(cx);
+                    if form.picks != 0 {
                         return;
                     }
                     let remembered = form
@@ -139,6 +144,7 @@ impl NewSessionForm {
             _project_created: None,
             machine: None,
             agent: None,
+            all_agents: Vec::new(),
             agents: Vec::new(),
             auth_machine: None,
             auth_error: Default::default(),
