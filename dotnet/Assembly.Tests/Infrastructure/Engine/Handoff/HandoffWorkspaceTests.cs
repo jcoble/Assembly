@@ -207,7 +207,11 @@ public sealed class HandoffWorkspaceTests : IDisposable
             Assert.True(Directory.Exists(Path.Combine(Checkouts, "safe-a1234567.partial")));
             cts.Cancel();
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending.WaitAsync(TimeSpan.FromSeconds(10)));
-            Assert.Equal(0, await stream.ReadAsync(request).AsTask().WaitAsync(TimeSpan.FromSeconds(5)));
+            // Drain any remaining buffered git-upload-pack TCP segments until EOF proves git disconnected.
+            using var eofDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            int remaining;
+            do { remaining = await stream.ReadAsync(request, eofDeadline.Token); } while (remaining > 0);
+            Assert.Equal(0, remaining);
             Assert.Empty(Directory.GetFileSystemEntries(Checkouts));
         }
         finally { cts.Cancel(); listener.Stop(); }
