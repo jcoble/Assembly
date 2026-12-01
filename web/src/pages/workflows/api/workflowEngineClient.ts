@@ -1,9 +1,7 @@
 /**
  * Live .NET WebSocket client for Workflows (`workflow/*`, `engine/command`, `engine/usage`).
- * Uses `backendGap()` only for secondary operations not yet exposed on the .NET socket.
  */
 import {
-  backendGap,
   engineStreamStore,
   fetchEngineUsage,
   fetchWorkflowDefinitions,
@@ -14,6 +12,7 @@ import {
   socketClient,
   socketConnectionStore
 } from '@/shared/api';
+import { parseRemoteWorkspacePath } from '@/shared/lib';
 import type { WorkflowReviewReport } from '../model/workflowCloseupProjection';
 import {
   buildWorkflowStepDecisionCommand,
@@ -21,7 +20,8 @@ import {
   extractOwnerInboxSteps,
   mapEngineHistoryItems,
   mapEngineReceiptToReviewReport,
-  mapEngineRunAndSteps
+  mapEngineRunAndSteps,
+  type WorkflowRunPageResponse
 } from '../model/workflowEngineMapper';
 import type {
   AnswerWorkflowPauseDto,
@@ -285,10 +285,37 @@ export async function startWorkflowRun(
 }
 
 export async function createWorkflowRun(
-  _input: CreateWorkflowRunDto,
-  _machine: string | null = null
+  input: CreateWorkflowRunDto,
+  machine: string | null = null,
+  signal?: AbortSignal
 ): Promise<WorkflowRunRecord | null> {
-  backendGap('workflow', 'createRun', 'mac-command-bar:workflows/workflowService.ts:createWorkflowRun');
+  const target = resolveTargetMachine(machine);
+  const payload: Record<string, unknown> = {
+    workflowPath: input.workflowPath,
+    repoRoot: input.repoRoot,
+    requestKey: input.idempotencyKey,
+    task: input.task,
+    inputs: input.input ?? {}
+  };
+  if (input.projectId) payload.projectId = input.projectId;
+  if (input.ownerSessionId) payload.ownerSessionId = input.ownerSessionId;
+  if (target) payload.machine = target;
+
+  const page = await socketClient.call<WorkflowRunPageResponse>(
+    'workflow',
+    'createRun',
+    payload,
+    { signal }
+  );
+  if (signal?.aborted) return null;
+  const runObj = page.run && typeof page.run === 'object' ? (page.run as Record<string, unknown>) : null;
+  if (!runObj) return null;
+  const runId = typeof runObj.id === 'string' ? runObj.id : '';
+  if (typeof page.next === 'string' && page.next.length > 0 && runId) {
+    return await fetchSingleWorkflowRun(runId, machine, signal);
+  }
+  const steps = Array.isArray(page.steps) ? (page.steps as Record<string, unknown>[]) : [];
+  return mapEngineRunAndSteps(runObj, steps);
 }
 
 export async function readWorkflowUsage(
@@ -366,15 +393,33 @@ export async function readWorkflowReviews(
   return reports;
 }
 
+function decodeBase64Bytes(encoded: string): Uint8Array {
+  const binary = atob(encoded);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
 export async function readWorkflowProofImage(
-  _path: string,
-  _signal: AbortSignal
+  rawPath: string,
+  signal: AbortSignal,
+  machine: string | null = null
 ): Promise<Uint8Array> {
-  backendGap(
-    'workflow',
-    'readProofImage',
-    'mac-command-bar:workflows/components/WorkflowTimeline.svelte:readSourceImageFromTauri'
-  );
+  const parsed = parseRemoteWorkspacePath(rawPath);
+  const target = resolveTargetMachine(parsed?.machine ?? machine);
+  const payload: Record<string, unknown> = {
+    path: parsed?.path ?? rawPath
+  };
+  if (target) payload.machine = target;
+
+  const result = await socketClient.call<{
+    mimeType: string;
+    dataBase64: string;
+    byteLength: number;
+  }>('workflow', 'readProofImage', payload, { channel: 'bulk', signal });
+  return decodeBase64Bytes(result.dataBase64);
 }
 
 export function listWorkflowOwnerInboxSteps(): WorkflowOwnerInboxStep[] {

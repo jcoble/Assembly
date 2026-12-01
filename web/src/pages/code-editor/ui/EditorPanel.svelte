@@ -20,7 +20,7 @@
     applyEditorWorkspaceEdits, describeLanguageIntelligenceTitle, languageServerEnabledForLanguage,
     lookupEditorCodeActions, previewOrPlaceholderForFile, recordForEditorPath, saveAllDirtyEditorFiles
   } from '../model/codeEditorPanelStatus';
-  import { createEditorSessionIo } from '../model/codeEditorSessionOps';
+  import { createEditorSessionIo, type EditorImagePreview } from '../model/codeEditorSessionOps';
   import { codeEditorSourceIntelligence } from '../model/codeEditorSourceIntelligence';
   import {
     activateCodeEditor, activeCodeEditorFile, clearCodeEditorCloseTabRequest,
@@ -39,22 +39,10 @@
   import type SourceMarkdownPreview from './SourceMarkdownPreview.svelte';
 
   interface Props {
-    target?: WorkbenchTarget | null;
-    sessionRoot?: string;
-    showing?: boolean;
-    rootAvailable?: boolean;
-    onCloseTab?: (tabId: string) => void;
-    onCloseAllEditorTabs?: () => void;
+    target?: WorkbenchTarget | null; sessionRoot?: string; showing?: boolean; rootAvailable?: boolean;
+    onCloseTab?: (tabId: string) => void; onCloseAllEditorTabs?: () => void;
   }
-
-  let {
-    target = null,
-    sessionRoot = '',
-    showing = true,
-    rootAvailable = true,
-    onCloseTab,
-    onCloseAllEditorTabs
-  }: Props = $props();
+  let { target = null, sessionRoot = '', showing = true, rootAvailable = true, onCloseTab, onCloseAllEditorTabs }: Props = $props();
 
   const languageServerGate = createLanguageServerGate();
   const NO_DIAGNOSTICS: SourceDiagnostic[] = [];
@@ -80,15 +68,26 @@
 
   let markdownViewByKey = $state<Record<string, MarkdownView>>({});
   const markdownScrollByKey = new Map<string, number>();
+  let imagePreviewsByKey = $state<Record<string, EditorImagePreview>>({});
   let binaryImageNote = $state<string | null>(null);
   let diagnosticsByKey = $state<Record<string, SourceDiagnostic[]>>({});
   let languageServerStatus = $state<unknown>(null);
   let restoredViewStates = $state<Record<string, StoredEditorViewState>>({});
   let lastHandledCloseSeq = 0;
 
+  function setImagePreview(fileKey: string, next: EditorImagePreview | null): void {
+    const prev = imagePreviewsByKey[fileKey];
+    if (prev && prev.url !== next?.url) URL.revokeObjectURL(prev.url);
+    if (next) imagePreviewsByKey = { ...imagePreviewsByKey, [fileKey]: next };
+    else if (prev) { const { [fileKey]: _removed, ...rest } = imagePreviewsByKey; imagePreviewsByKey = rest; }
+  }
+  function releaseImagePreview(fileKey: string | null = null): void {
+    if (fileKey) { setImagePreview(fileKey, null); return; }
+    for (const item of Object.values(imagePreviewsByKey)) URL.revokeObjectURL(item.url);
+    imagePreviewsByKey = {};
+  }
   function targetCheckoutRoot(value: WorkbenchTarget | null | undefined): string {
-    if (!value) return '';
-    return value.kind === 'folder-view' ? value.folder : (value.checkoutRoot ?? '');
+    return !value ? '' : value.kind === 'folder-view' ? value.folder : (value.checkoutRoot ?? '');
   }
 
   const activeFile = $derived(activeCodeEditorFile());
@@ -97,6 +96,7 @@
     targetCheckoutRoot(activeTarget) || codeEditorState.projectRoot || sessionRoot
   );
   const activeImageMimeType = $derived(rasterImageMimeType(activeFile?.fileName));
+  const activeImagePreview = $derived(activeFile ? (imagePreviewsByKey[activeFile.key] ?? null) : null);
   const activeFileReadOnly = $derived(Boolean(activeFile?.readOnlyReason));
   const activeFileIsMarkdown = $derived(isMarkdownFile(activeFile?.fileName));
   const activeFileIsHtml = $derived(isHtmlFile(activeFile?.fileName));
@@ -113,15 +113,10 @@
     Boolean(activeFile?.error && /(?:os error 2|No such file|not found)/i.test(activeFile.error))
   );
   const activeServerEnabled = $derived(
-    languageServerEnabledForLanguage(
-      activeFile?.language,
-      appSettingsStore.settings.intelligence.languageServerEnabled
-    )
+    languageServerEnabledForLanguage(activeFile?.language, appSettingsStore.settings.intelligence.languageServerEnabled)
   );
   const fullMode = $derived(
-    !activeFileReadOnly &&
-      appSettingsStore.settings.intelligence.languageServers &&
-      activeServerEnabled === true
+    !activeFileReadOnly && appSettingsStore.settings.intelligence.languageServers && activeServerEnabled === true
   );
   const activeLanguageServerRoot = $derived(
     showing && rootAvailable && activeProjectRoot && fullMode && !isRemoteWorkspacePath(activeProjectRoot)
@@ -130,11 +125,8 @@
   );
   const languageIntelligenceTitle = $derived(
     describeLanguageIntelligenceTitle({
-      projectRoot: activeProjectRoot,
-      language: activeFile?.language,
-      languageServersEnabled: appSettingsStore.settings.intelligence.languageServers,
-      activeServerEnabled,
-      fullMode
+      projectRoot: activeProjectRoot, language: activeFile?.language,
+      languageServersEnabled: appSettingsStore.settings.intelligence.languageServers, activeServerEnabled, fullMode
     })
   );
 
@@ -146,9 +138,20 @@
     getDefaultTarget: () => target,
     getActiveProjectRoot: () => activeProjectRoot,
     isFullMode: () => fullMode,
+    setImagePreview,
     setBinaryImageNote: (note) => { binaryImageNote = note; },
-    onSyncIntelligence: syncIntelligenceWithActiveFile
+    onSyncIntelligence: syncIntelligenceWithActiveFile,
+    onRefreshDiagnostics: () => { void loadDiagnosticsForActiveFile(); },
+    onLspStatus: (status) => { languageServerStatus = status; languageServerGate.setState(readLanguageServerState(status)); }
   });
+
+  async function loadDiagnosticsForActiveFile(): Promise<void> {
+    const file = activeCodeEditorFile();
+    if (!file || file.readOnlyReason || !fullMode) return;
+    const key = file.key;
+    const items = await codeEditorSourceIntelligence.loadActiveFileDiagnostics();
+    if (!destroyed && codeEditorState.activeKey === key) diagnosticsByKey = { ...diagnosticsByKey, [key]: items };
+  }
 
   function setMarkdownView(view: MarkdownView): void {
     const key = activeFile?.key;
@@ -240,7 +243,8 @@
     }
     if (typeof args.line === 'number' && args.line > 0) revealCodeEditorLine(entry.key, args.line);
     syncIntelligenceWithActiveFile();
-    if (needsRead(entry) && effective) void sessionIo.readFile(entry.key, record, effective);
+    const missingImage = Boolean(rasterImageMimeType(entry.fileName)) && !imagePreviewsByKey[entry.key];
+    if ((needsRead(entry) || missingImage) && effective) void sessionIo.readFile(entry.key, record, effective);
     return true;
   }
 
@@ -269,19 +273,30 @@
   function cleanupClosedFile(file: OpenEditorFile): void {
     sessionIo.fileIo.cancelRead(file.key);
     sessionIo.fileIo.cancelSave(file.key);
+    releaseImagePreview(file.key);
     markdownScrollByKey.delete(file.key);
     releaseMarkdownView(file.key);
     const { [file.key]: _closed, ...rest } = diagnosticsByKey;
     diagnosticsByKey = rest;
     if (!codeEditorState.openFiles.some((item) => item.path === file.path)) {
       codeEditor?.disposeTabModel(file.path);
-      codeEditorSourceIntelligence.releasePreview(file.path);
+      const fileTarget = file.target ?? target;
+      codeEditorSourceIntelligence.releasePreview(file.path, {
+        root: targetCheckoutRoot(fileTarget) || activeProjectRoot, target: fileTarget, language: file.language, closeLspDocument: !file.readOnlyReason
+      });
     }
     syncIntelligenceWithActiveFile();
   }
 
   function closeAllOpenEditorsNow(): void {
-    for (const file of codeEditorState.openFiles) codeEditorSourceIntelligence.releasePreview(file.path);
+    for (const file of codeEditorState.openFiles) {
+      const fileTarget = file.target ?? target;
+      codeEditorSourceIntelligence.releasePreview(file.path, {
+        root: targetCheckoutRoot(fileTarget) || activeProjectRoot, target: fileTarget, language: file.language, closeLspDocument: !file.readOnlyReason
+      });
+    }
+    sessionIo.cancelBinaryRead();
+    releaseImagePreview();
     sessionIo.fileIo.cancelAll();
     codeEditor?.disposeAllTabModels();
     resetCodeEditorState();
@@ -394,14 +409,18 @@
     const unsubscribeStatus = codeEditorSourceIntelligence.subscribeToLanguageServerStatus((status) => {
       if (activeFileReadOnly || !activeProjectRoot || !activeFile?.language) return;
       if (!statusMessageIsAboutThisFile(status, activeProjectRoot, activeFile.language)) return;
+      const nextState = readLanguageServerState(status);
       languageServerStatus = status;
-      languageServerGate.setState(readLanguageServerState(status));
+      languageServerGate.setState(nextState);
+      if (nextState === 'ready') void loadDiagnosticsForActiveFile();
     });
     const unsubscribeRefs = codeEditorSourceIntelligence.subscribeToReferenceCountUpdates((path) => {
       if (!destroyed && codeEditorState.activePath === path) codeEditor?.refreshReferenceCounts();
     });
     return () => {
       destroyed = true;
+      sessionIo.cancelBinaryRead();
+      releaseImagePreview();
       sessionIo.fileIo.dispose();
       clearPendingCodeEditorOperations();
       languageServerGate.releaseAll();
@@ -467,7 +486,11 @@
       {:else if !rootAvailable}
         <p class="canvas-message">Checkout/Worktree deleted.</p>
       {:else if activeImageMimeType}
-        <p class="canvas-message">{binaryImageNote ?? `Reading ${activeFile.fileName}…`}</p>
+        {#if activeImagePreview}
+          <div class="image-preview"><img src={activeImagePreview.url} alt={activeFile.fileName} /></div>
+        {:else}
+          <p class="canvas-message">{binaryImageNote ?? `Reading ${activeFile.fileName}…`}</p>
+        {/if}
       {:else if showing && activeFile.preview && activeFileIsHtml && markdownView === 'rendered'}
         <iframe class="html-preview" title={`Preview of ${activeFile.fileName}`} sandbox="allow-scripts" srcdoc={activeFile.draftContent ?? activeFile.preview.content}></iframe>
       {:else if activePreview}
@@ -567,6 +590,8 @@
   .canvas-message { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; height: 100%; margin: 0; color: var(--color-text-2); font-size: 13px; text-align: center; padding: 0 16px; }
   .canvas-message p { margin: 0; }
   .canvas-message.error { color: var(--color-bad); }
+  .image-preview { display: grid; width: 100%; height: 100%; min-width: 0; min-height: 0; overflow: auto; place-items: center; padding: 24px; background: repeating-conic-gradient(rgb(255 255 255 / 4%) 0% 25%, transparent 0% 50%) 0 0 / 16px 16px; }
+  .image-preview img { display: block; max-width: 100%; max-height: 100%; object-fit: contain; }
   .html-preview { display: block; width: 100%; height: 100%; border: 0; background: #ffffff; }
   .retry { background: var(--color-elevated); border: 0; border-radius: 5px; color: var(--color-text-2); cursor: pointer; font-family: var(--font-mono); font-size: 12px; padding: 2px 7px; }
   .retry:hover { color: var(--color-text); background: var(--color-hover); }

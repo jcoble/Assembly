@@ -19,6 +19,7 @@
     requestCloseCodeEditorTab
   } from '@/pages/code-editor';
   import { requestFileExplorerFilterFocus } from '@/pages/file-explorer';
+  import { closeBrowserPageTab } from '@/pages/web-browser';
   import { workbenchNavigationStore, type SecondaryTab, type SecondaryTabKind } from '@/shared/routing';
   import { workbenchLayoutStore } from './workbenchLayoutStore.svelte';
   import WorkbenchCapsule from './WorkbenchCapsule.svelte';
@@ -70,6 +71,9 @@
         return;
       }
       disposeCodeEditorTab(tab.payload.path, tab.payload.target, tab.id);
+    }
+    if (tab.kind === 'web-browser') {
+      closeBrowserPageTab(tab.id);
     }
     workbenchNavigationStore.closeSecondaryTab(tab.id);
   }

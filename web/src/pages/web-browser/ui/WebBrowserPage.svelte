@@ -6,11 +6,12 @@
   import BrowserPanel from './BrowserPanel.svelte';
 
   interface Props {
+    tabId?: string;
     initialUrl?: string;
     visible?: boolean;
   }
 
-  let { initialUrl = '', visible = true }: Props = $props();
+  let { tabId = '', initialUrl = '', visible = true }: Props = $props();
 
   const ownedId = $derived(sessionSelectionStore.selectedId);
   const root = $derived(
@@ -20,4 +21,4 @@
   );
 </script>
 
-<BrowserPanel {visible} panelOpen={true} {root} {ownedId} {initialUrl} />
+<BrowserPanel {visible} panelOpen={true} {root} {ownedId} {tabId} {initialUrl} />

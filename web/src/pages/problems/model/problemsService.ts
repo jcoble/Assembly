@@ -1,12 +1,16 @@
 /**
- * Imperative Problems loader (`pages/problems/`).
- * Ported 1:1 from `mac-command-bar/tauri-svelte-preview/src/lib/shell/problems/problemsService.ts`.
- * Never loads on mount or polls; only runs when explicitly activated or refreshed.
+ * Imperative Problems loader & live push diagnostics subscriber (`pages/problems/`).
+ * Never loads on app startup or polls; loads when activated/refreshed and receives
+ * live push updates from `sourceIntelligence-diagnostics`.
  */
 
-import { BackendGapError } from '@/shared/api';
+import { isSocketAbort, type SourceDiagnosticsUpdateDto } from '@/shared/api';
 import { createAbortScope } from '@/shared/lib';
-import { listProblemsForWorkspaceRoot, readProblemsForOpenFile } from '../api/problemsSocket';
+import {
+  listProblemsForWorkspaceRoot,
+  readProblemsForOpenFile,
+  subscribeWorkspaceProblems
+} from '../api/problemsSocket';
 import { nativeCsharpDiagnosticsForRoot } from './csharpDiagnosticsAdapter';
 import {
   applyProblems,
@@ -22,10 +26,24 @@ import {
 } from './problemsStore.svelte';
 
 let loadedRoot: string | null = null;
+let loadedMachine: string | null = null;
+let unsubscribePush: (() => void) | null = null;
 const loadScope = createAbortScope();
 
 function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function normalizeRoot(root: string | null | undefined): string | null {
+  const trimmed = (root ?? '').trim();
+  if (!trimmed) return null;
+  return trimmed.length > 1 ? trimmed.replace(/\/+$/, '') : trimmed;
+}
+
+function normalizeMachine(machine: string | null | undefined): string | null {
+  const trimmed = (machine ?? '').trim();
+  if (!trimmed || trimmed.toLowerCase() === 'local') return null;
+  return trimmed;
 }
 
 function rowsFrom(diagnostics: readonly RawProblemDiagnostic[], root: string): ProblemRow[] {
@@ -37,28 +55,89 @@ function rowsFrom(diagnostics: readonly RawProblemDiagnostic[], root: string): P
   return rows;
 }
 
-export function activateProblems(root: string | null): void {
-  const next = (root ?? '').trim() || null;
+function applyPushedUpdate(update: SourceDiagnosticsUpdateDto): void {
+  const currentRoot = normalizeRoot(problemsState.root);
+  if (!currentRoot || !problemsState.activated) return;
+  if (normalizeRoot(update.root) !== currentRoot) return;
+  const pushedMachine = normalizeMachine(update.machine);
+  if (pushedMachine !== loadedMachine) return;
+  const raw: RawProblemDiagnostic[] = (update.diagnostics ?? []).map((item) => ({
+    path: item.path ?? null,
+    severity: item.severity,
+    message: item.message,
+    line: item.line,
+    column: item.column,
+    source: item.source ?? undefined
+  }));
+  const ticket = problemsState.requestId;
+  applyProblems(
+    ticket,
+    rowsFrom([...raw, ...nativeCsharpDiagnosticsForRoot(currentRoot)], currentRoot),
+    'workspace',
+    0
+  );
+}
+
+function ensurePushSubscription(): void {
+  if (unsubscribePush) return;
+  unsubscribePush = subscribeWorkspaceProblems((event) => {
+    if (event.type === 'state') {
+      for (const entry of event.items) {
+        if (entry.item) applyPushedUpdate(entry.item);
+      }
+    } else if (event.type === 'change' && event.item) {
+      applyPushedUpdate(event.item);
+    }
+  });
+}
+
+export function activateProblems(root: string | null, machine?: string | null): void {
+  const nextRoot = normalizeRoot(root);
+  const nextMachine = normalizeMachine(machine);
   const firstTime = !problemsState.activated;
-  setProblemsRoot(next);
+  setProblemsRoot(nextRoot);
   markProblemsActivated();
-  if (!firstTime && next === loadedRoot) return;
-  loadedRoot = next;
+  ensurePushSubscription();
+  if (!firstTime && nextRoot === loadedRoot && nextMachine === loadedMachine) return;
+  loadedRoot = nextRoot;
+  loadedMachine = nextMachine;
   void loadProblems();
 }
 
-export async function refreshProblems(root?: string | null): Promise<void> {
+export async function refreshProblems(
+  root?: string | null,
+  machine?: string | null
+): Promise<void> {
   if (root !== undefined) {
-    setProblemsRoot((root ?? '').trim() || null);
+    setProblemsRoot(normalizeRoot(root));
+  }
+  if (machine !== undefined) {
+    loadedMachine = normalizeMachine(machine);
   }
   markProblemsActivated();
-  loadedRoot = problemsState.root;
+  ensurePushSubscription();
+  loadedRoot = normalizeRoot(problemsState.root);
   await loadProblems();
 }
 
 export function resetProblemsActivation(): void {
   loadedRoot = null;
+  loadedMachine = null;
+  unsubscribePush?.();
+  unsubscribePush = null;
   loadScope.dispose();
+}
+
+export async function loadProblemsForFile(
+  path: string,
+  root: string,
+  machine?: string | null
+): Promise<ProblemRow[]> {
+  const normalizedMachine = normalizeMachine(machine);
+  const diagnostics = await readProblemsForOpenFile(path, root, {
+    ...(normalizedMachine ? { machine: normalizedMachine } : {})
+  });
+  return rowsFrom(diagnostics, root);
 }
 
 async function loadProblems(): Promise<void> {
@@ -71,10 +150,13 @@ async function loadProblems(): Promise<void> {
   }
 
   try {
-    const answer = await listProblemsForWorkspaceRoot(root);
+    const answer = await listProblemsForWorkspaceRoot(root, {
+      ...(loadedMachine ? { machine: loadedMachine } : {}),
+      signal
+    });
     if (signal.aborted) return;
     if (answer.unavailable) {
-      await readProblemsForOpenFile(root, root);
+      markProblemsUnavailable(ticket, 'Language-server diagnostics are unavailable for this workspace.');
       return;
     }
     applyProblems(
@@ -84,19 +166,7 @@ async function loadProblems(): Promise<void> {
       0
     );
   } catch (error) {
-    if (signal.aborted) return;
-    if (error instanceof BackendGapError) {
-      const localCsharp = nativeCsharpDiagnosticsForRoot(root);
-      if (localCsharp.length > 0) {
-        applyProblems(ticket, rowsFrom(localCsharp, root), 'workspace', 0);
-        return;
-      }
-      markProblemsUnavailable(
-        ticket,
-        'Workspace language-server diagnostics are not yet wired on the .NET backend.'
-      );
-      return;
-    }
+    if (signal.aborted || isSocketAbort(error)) return;
     failProblemsLoad(ticket, `Could not read problems: ${describeError(error)}`);
   }
 }

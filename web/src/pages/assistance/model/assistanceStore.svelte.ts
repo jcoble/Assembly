@@ -1,5 +1,5 @@
 import { createAbortScope } from '@/shared/lib';
-import { requestStructuredAssistance } from '../api/assistanceSocket.ts';
+import { fetchAssistanceFeed, requestStructuredAssistance } from '../api/assistanceSocket.ts';
 import {
   createAssistanceService,
   type AssistanceRequestInput,
@@ -102,5 +102,23 @@ export async function requestBackendAssistance(
     if (signal.aborted) return null;
     setAssistanceError(error);
     return null;
+  }
+}
+
+export async function loadAssistanceFeed(
+  ownedId: string | null = null
+): Promise<AssistanceProposal[]> {
+  const signal = requestScope.next();
+  try {
+    const proposals = await fetchAssistanceFeed(ownedId, signal);
+    if (signal.aborted) return [];
+    if (proposals.length > 0 && !assistanceState.proposal) {
+      showAssistanceProposal(proposals[0]);
+    }
+    return proposals;
+  } catch (error) {
+    if (signal.aborted) return [];
+    setAssistanceError(error);
+    return [];
   }
 }

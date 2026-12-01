@@ -75,6 +75,68 @@ internal sealed partial class RemoteMachine
         return item;
     }
 
+    private sealed record TopicForwardSubscription(OwnerConnectionBinding Owner, ClientWebSocket Socket, Channel<JsonElement> Frames)
+    {
+        internal readonly TaskCompletionSource Closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+    private readonly Dictionary<long, TopicForwardSubscription> _topicForwardSubscriptions = [];
+
+    /// <summary>Subscribes to a keyless topic (e.g. sourceIntelligence-diagnostics / lspStatus) on this remote host.</summary>
+    internal async IAsyncEnumerable<JsonElement> TopicFramesAsync(string topic, OwnerConnectionBinding binding,
+        [EnumeratorCancellation] CancellationToken ct)
+    {
+        var id = Interlocked.Increment(ref _nextSub);
+        var frames = Channel.CreateBounded<JsonElement>(64);
+        TopicForwardSubscription subscription;
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _socketStop.Token, binding.Invalidated);
+        await _socketSend.WaitAsync(linked.Token);
+        try
+        {
+            var socket = RequireOwnerBinding(binding);
+            subscription = new TopicForwardSubscription(binding, socket, frames);
+            _topicForwardSubscriptions.Add(id, subscription);
+            var topicJson = JsonSerializer.Serialize(topic, Assembly.Application.Features.Chat.Sessions.SessionsJson.Default.String);
+            await SendFrameAsync(socket, $"{{\"t\":\"sub\",\"id\":{id},\"topic\":{topicJson}}}", linked.Token);
+        }
+        catch { _topicForwardSubscriptions.Remove(id); throw; }
+        finally { _socketSend.Release(); }
+        try
+        {
+            await foreach (var frame in frames.Reader.ReadAllAsync(linked.Token)) yield return frame;
+        }
+        finally
+        {
+            await _socketSend.WaitAsync(CancellationToken.None);
+            try
+            {
+                _topicForwardSubscriptions.Remove(id);
+                frames.Writer.TryComplete();
+                if (!binding.IsInvalidated && !_socketStop.IsCancellationRequested)
+                    try { await SendFrameAsync(RequireOwnerBinding(binding), $"{{\"t\":\"unsub\",\"id\":{id}}}", _socketStop.Token); }
+                    catch (Exception error) when (error is MachineUnreachable or WebSocketException or OperationCanceledException) { }
+            }
+            finally { _socketSend.Release(); subscription.Closed.TrySetResult(); }
+        }
+    }
+
+    private bool ReceiveTopicForward(JsonElement frame, ClientWebSocket socket)
+    {
+        if (!(frame.TryGetProperty("sub", out var id) || frame.TryGetProperty("id", out id)) ||
+            !_topicForwardSubscriptions.TryGetValue(id.GetInt64(), out var subscription)) return false;
+        if (subscription.Owner.IsInvalidated || !ReferenceEquals(subscription.Socket, socket))
+            subscription.Frames.Writer.TryComplete(new MachineUnreachable(_name, "The remote topic connection changed."));
+        else if (!subscription.Frames.Writer.TryWrite(frame))
+            subscription.Frames.Writer.TryComplete(new IOException("Remote topic queue is full."));
+        return true;
+    }
+
+    private void CloseTopicForwardSubscriptions(ClientWebSocket? socket)
+    {
+        foreach (var subscription in _topicForwardSubscriptions.Values)
+            if (socket is null || ReferenceEquals(subscription.Socket, socket))
+                subscription.Frames.Writer.TryComplete(new MachineUnreachable(_name, $"{_name}: remote topic connection closed"));
+    }
+
     // The existing socket receive gate owns this dictionary. A stream never moves to a replacement connection.
     private bool ReceiveProviderRuntime(JsonElement frame, ClientWebSocket socket)
     {

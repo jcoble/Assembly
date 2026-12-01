@@ -16,6 +16,7 @@ use gpui_kit::*;
 use crate::core::intents::open_file::{OpenFile, OpenFileDiff};
 use crate::core::intents::open_url::{OpenInBrowser, OpenUrl, is_mail_link, is_web_page};
 use crate::core::intents::session_open::SessionOpenResult;
+use crate::core::native_views::browser::BrowserHost;
 use crate::core::native_views::native_view_id::NativeViewId;
 use crate::core::native_views::passthrough_surface::{HybridIpcMessage, is_allowed_external_url};
 use crate::core::native_views::shared_webview::SharedWebView;
@@ -63,6 +64,8 @@ pub fn is_mounted(cx: &App) -> bool {
 pub struct HybridFrame {
     /// The real native GPUIKit Chat pane rendered in Layer 1 behind SvelteKit's transparent Chat hole.
     chat: Entity<SessionPane>,
+    /// Owns all native embedded browser tabs, element-picker tasks, and viewport capture tasks.
+    browser: Entity<BrowserHost>,
     /// Active new-session draft shown inside `chat` when triggered by SvelteKit's `+` button.
     creating: Option<(Entity<NewSessionForm>, [Subscription; 2])>,
     /// Owned lookup resolving a project ID passed from SvelteKit before pre-selecting it in `creating`.
@@ -90,6 +93,7 @@ pub struct HybridFrame {
 impl HybridFrame {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let chat = cx.new(|cx| SessionPane::chat(Rc::new(SocketSessionClient), window, cx));
+        let browser = cx.new(|cx| BrowserHost::new(window, cx));
         cx.set_global(HybridChatPane(Some(chat.downgrade())));
         let (tx, mut rx) = unbounded::<HybridIpcMessage>();
         let webview_id = SharedWebView::open_hybrid(tx, window, cx);
@@ -117,7 +121,8 @@ impl HybridFrame {
         let _selected = cx.observe(&selected_entity, |_, selected, cx| {
             push_selected_session(selected.read(cx), cx);
         });
-        let _release = cx.on_release(|_, cx| {
+        let _release = cx.on_release(|frame, cx| {
+            frame.browser.update(cx, |host, cx| host.shutdown(cx));
             if cx.has_global::<HybridChatPane>() {
                 cx.global_mut::<HybridChatPane>().0 = None;
             }
@@ -180,6 +185,14 @@ impl HybridFrame {
                             form.update(cx, |form, cx| form.refresh_after_sign_in(cx));
                         }
                     }
+                    HybridIpcMessage::BrowserCommand {
+                        request_id,
+                        command,
+                    } => {
+                        frame.browser.update(cx, |host, cx| {
+                            host.handle_command(request_id, command, window, cx);
+                        });
+                    }
                 });
                 if updated.is_err() {
                     return;
@@ -204,6 +217,7 @@ impl HybridFrame {
 
         Self {
             chat,
+            browser,
             creating: None,
             _pending_project: None,
             webview_id,

@@ -38,7 +38,7 @@ public sealed partial class DesktopBackend
         await _app.DisposeAsync();
         await _notion.DisposeAsync();
         await _github.DisposeAsync();
-        _settingsFeatures.Dispose();
+        await _settingsFeatures.DisposeAsync();
         await _remoteReleases.DisposeAsync();
         _releaseHttp.Dispose();
         await _answers.DisposeAsync();

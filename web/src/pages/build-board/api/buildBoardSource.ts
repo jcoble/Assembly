@@ -4,7 +4,6 @@
 
 import {
   answerBoardQuestion,
-  backendGap,
   engineStreamStore,
   sendEngineCommand,
   socketClient,
@@ -17,7 +16,9 @@ import {
   buildBuildBoardStepCommand,
   resolveBuildBoardQuestionEpoch,
   type BuildBoardCardAction,
+  type BuildBoardCardEditPatch,
   type BuildBoardMachineSnapshot,
+  type BuildBoardOwnerStateDto,
   type BuildBoardQuestion,
   type BuildBoardStep,
   type BuildBoardStepDecision
@@ -43,12 +44,28 @@ export async function fetchBuildBoardPage(
   );
 }
 
+async function readBuildBoardOwnerState(signal: AbortSignal): Promise<BuildBoardOwnerStateDto | null> {
+  try {
+    return await socketClient.call<BuildBoardOwnerStateDto>(
+      'board',
+      'ownerState',
+      {},
+      { signal, key: 'build-board:ownerState' }
+    );
+  } catch {
+    return null;
+  }
+}
+
 export async function readBuildBoard(
   todayMidnightMs: number,
   signal: AbortSignal
 ): Promise<BuildBoardMachineSnapshot[]> {
   const localMachine = socketConnectionStore.localEngineMachine ?? 'local';
-  const boardPage = await fetchBuildBoardPage(signal, 'build-board:page');
+  const [boardPage, ownerState] = await Promise.all([
+    fetchBuildBoardPage(signal, 'build-board:page'),
+    readBuildBoardOwnerState(signal)
+  ]);
   if (signal.aborted) return [];
 
   const rawItems = Array.isArray(boardPage.items) ? (boardPage.items as Record<string, unknown>[]) : [];
@@ -103,7 +120,8 @@ export async function readBuildBoard(
     sessionItems: engineStreamStore.topicItems('sessions'),
     sessions: sessionDirectoryStore.list,
     localMachine,
-    todayMidnightMs
+    todayMidnightMs,
+    ownerState
   });
 }
 
@@ -205,22 +223,56 @@ export async function checkBuildBoardNotionConnected(signal: AbortSignal): Promi
   }
 }
 
+function resolveBoardMachineId(machine: string): string {
+  const localMachine = socketConnectionStore.localEngineMachine ?? 'local';
+  if (!machine || machine === 'local' || machine === localMachine) return 'local';
+  return machine;
+}
+
 export async function changeBuildBoardCard(
-  _machine: string,
-  _key: string,
-  _action: BuildBoardCardAction,
-  _at: number,
-  _signal: AbortSignal
+  machine: string,
+  key: string,
+  action: BuildBoardCardAction,
+  at: number,
+  signal: AbortSignal,
+  patch?: BuildBoardCardEditPatch
 ): Promise<boolean> {
-  backendGap('board', 'changeCard', 'mac-command-bar:board/boardSource.ts:changeBoardCard');
+  const payload: Record<string, unknown> = {
+    machineId: resolveBoardMachineId(machine),
+    key,
+    action,
+    at
+  };
+  if (patch?.title !== undefined) payload.title = patch.title;
+  if (patch?.summary !== undefined) payload.summary = patch.summary;
+  if (patch?.state !== undefined) payload.state = patch.state;
+
+  const result = await socketClient.call<{ changed: boolean }>(
+    'board',
+    'changeCard',
+    payload,
+    { signal }
+  );
+  return Boolean(result?.changed);
 }
 
 export async function addBuildBoardNote(
-  _machine: string,
-  _target: string,
-  _body: string,
-  _nowMs: number,
-  _signal: AbortSignal
+  machine: string,
+  target: string,
+  body: string,
+  nowMs: number,
+  signal: AbortSignal
 ): Promise<boolean> {
-  backendGap('board', 'addNote', 'mac-command-bar:board/boardSource.ts:addBoardNote');
+  const result = await socketClient.call<{ added: boolean }>(
+    'board',
+    'addNote',
+    {
+      machineId: resolveBoardMachineId(machine),
+      target,
+      body,
+      nowMs
+    },
+    { signal }
+  );
+  return Boolean(result?.added);
 }

@@ -32,10 +32,11 @@
     loading: boolean;
     error: string;
     local: boolean;
+    machine?: string | null;
     onOpenStep: (nodeId: string) => void;
   }
 
-  let { items, loading, error, local, onOpenStep }: Props = $props();
+  let { items, loading, error, local, machine = null, onOpenStep }: Props = $props();
 
   const COLLAPSED = 8;
   let expanded = $state(false);
@@ -98,15 +99,18 @@
 
   let thumbnails = $state<Record<string, string>>({});
   const proofImages = $derived(
-    local ? shown.flatMap((item) => item.files).filter((file) => IMAGE.test(file)).join('\n') : ''
+    local || Boolean(machine)
+      ? shown.flatMap((item) => item.files).filter((file) => IMAGE.test(file)).join('\n')
+      : ''
   );
 
   $effect(() => {
     const files = proofImages ? proofImages.split('\n') : [];
+    const targetMachine = machine;
     if (!files.length) return;
     const scope = createAbortScope();
     const urls: string[] = [];
-    void loadThumbnails(files, urls, scope.signal);
+    void loadThumbnails(files, urls, targetMachine, scope.signal);
     return () => {
       scope.dispose();
       urls.forEach((url) => URL.revokeObjectURL(url));
@@ -114,10 +118,15 @@
     };
   });
 
-  async function loadThumbnails(files: string[], urls: string[], signal: AbortSignal): Promise<void> {
+  async function loadThumbnails(
+    files: string[],
+    urls: string[],
+    targetMachine: string | null,
+    signal: AbortSignal
+  ): Promise<void> {
     for (const file of files) {
       try {
-        const bytes = await readWorkflowProofImage(file, signal);
+        const bytes = await readWorkflowProofImage(file, signal, targetMachine);
         if (signal.aborted) return;
         const url = URL.createObjectURL(new Blob([bytes as BlobPart]));
         urls.push(url);

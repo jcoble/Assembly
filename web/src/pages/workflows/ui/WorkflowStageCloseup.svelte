@@ -90,7 +90,7 @@
   async function loadPictures(files: string[], urls: string[], signal: AbortSignal): Promise<void> {
     for (const file of files) {
       try {
-        const bytes = await readWorkflowProofImage(workflowProofImagePaths([file], machine)[0], signal);
+        const bytes = await readWorkflowProofImage(workflowProofImagePaths([file], machine)[0], signal, machine);
         if (signal.aborted) return;
         const url = URL.createObjectURL(new Blob([bytes as BlobPart]));
         urls.push(url);

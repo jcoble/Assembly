@@ -482,13 +482,14 @@ internal sealed partial class RemoteMachine : IMachine, IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         var relayLeases = StopRelayLeases();
-        Task[] gitLifetimes, runtimeLifetimes;
+        Task[] gitLifetimes, runtimeLifetimes, topicLifetimes;
         await _socketSend.WaitAsync();
         try
         {
             _ownerStopping = true; InvalidateEngine();
             gitLifetimes = _gitSubscriptions.Values.Select(subscription => subscription.Closed.Task).Concat(_gitCallDrains).ToArray();
             runtimeLifetimes = _runtimeSubscriptions.Values.Select(subscription => subscription.Closed.Task).ToArray();
+            topicLifetimes = _topicForwardSubscriptions.Values.Select(subscription => subscription.Closed.Task).ToArray();
         }
         finally { _socketSend.Release(); }
         await Terminals.DisposeAsync();
@@ -499,6 +500,7 @@ internal sealed partial class RemoteMachine : IMachine, IAsyncDisposable
         await Task.WhenAll(relayLeases);
         await Task.WhenAll(gitLifetimes);
         await Task.WhenAll(runtimeLifetimes);
+        await Task.WhenAll(topicLifetimes);
         _bulkSocket?.Dispose();
         await Task.WhenAll(_ownerCancellations);
         _socketStop.Dispose();

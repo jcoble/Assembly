@@ -320,6 +320,7 @@ dependencies = [
  "alacritty_terminal",
  "async-process",
  "base64 0.22.1",
+ "block2 0.6.2",
  "cairo-rs",
  "chrono",
  "futures-channel",
@@ -346,6 +347,7 @@ dependencies = [
  "ureq",
  "url",
  "uuid",
+ "webkit2gtk",
 ]
 
 [[package]]

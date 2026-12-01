@@ -98,6 +98,9 @@ internal sealed partial class RemoteConnections : IAsyncDisposable
 
     internal RemoteMachine? ByName(string name) => _active.TryGetValue(name, out var active) ? active.Machine : null;
 
+    internal IReadOnlyList<(string Name, RemoteMachine Machine)> ActiveMachines() =>
+        [.. _active.Select(entry => (entry.Key, entry.Value.Machine))];
+
     internal RemoteHistorySync? HistorySync => _historySync;
 
     internal RemoteMachine? ByEngineMachine(IAppDatabase db, string machine)

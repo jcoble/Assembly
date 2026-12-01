@@ -270,7 +270,7 @@
 
         {#if workbenchNavigationStore.hasSecondaryPane && workbenchNavigationStore.activeSecondaryTab}
           {@const secondary = workbenchNavigationStore.activeSecondaryTab}
-          <section class="secondary-card">
+          <section class="secondary-card" class:browser-host={secondary.kind === 'web-browser'}>
             {#if secondary.kind === 'code-editor'}
               <CodeEditorPage
                 target={secondary.payload?.target ?? null}
@@ -294,7 +294,7 @@
                 prNumber={secondary.payload?.number ?? null}
               />
             {:else if secondary.kind === 'web-browser'}
-              <WebBrowserPage initialUrl={secondary.payload?.url ?? ''} />
+              <WebBrowserPage tabId={secondary.id} initialUrl={secondary.payload?.url ?? ''} />
             {:else}
               <div class="secondary-placeholder">
                 <h3>{secondary.title}</h3>
@@ -409,6 +409,7 @@
   .native-chat-slot { min-width: 280px; min-height: 0; background: transparent; border-radius: var(--radius-md); pointer-events: none; }
   .full-frame-card { flex: 1; min-width: 0; min-height: 0; position: relative; display: flex; flex-direction: column; border-radius: var(--radius-md); overflow: hidden; background: var(--color-bg); }
   .secondary-card { flex: 1; min-width: 0; min-height: 0; background: var(--color-surface-solid); border-radius: var(--radius-md); overflow: hidden; display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; }
+  .secondary-card.browser-host { background: transparent; }
   .overlay-card { flex: 1; min-width: 0; min-height: 0; background: var(--color-surface-solid); border-radius: var(--radius-md); overflow: hidden; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 20px; text-align: center; }
   .secondary-placeholder { max-width: 420px; margin: auto; padding: 20px; text-align: center; display: flex; flex-direction: column; gap: 6px; }
   .right-column { flex-shrink: 0; min-height: 0; height: 100%; }

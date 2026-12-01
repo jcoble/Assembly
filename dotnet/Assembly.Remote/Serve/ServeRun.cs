@@ -52,6 +52,10 @@ using Assembly.Application.Common.GitHub;
 using Assembly.Application.Features.Chat.SourceControl.PullRequests;
 using Assembly.Infrastructure.Updates;
 using Assembly.Infrastructure.Phone;
+using Assembly.Infrastructure.Assistance;
+using Assembly.Infrastructure.Resources;
+using Assembly.Infrastructure.SourceIntelligence;
+using Assembly.Infrastructure.Usage;
 using Assembly.Remote.Cli;
 
 namespace Assembly.Remote.Serve;
@@ -87,6 +91,7 @@ public static class ServeRun
         var topics = new Topics();
         using var db = AppDatabase.Open(options.Database, TimeProvider.System, topics);
         WorkflowSchema.Open(db);
+        var boardOwnerStore = BoardOwnerStore.Open(db, TimeProvider.System);
         var boardQueries = new WorkflowQueries(db);
         var boardTransitions = new WorkflowTransitions(db, TimeProvider.System);
         boardTransitions.Recover();
@@ -119,6 +124,7 @@ public static class ServeRun
         MachineCalls? ownerMachineCalls = null;
         SessionBranches? branches = null;
         PhoneHost? phone = null;
+        SourceIntelligenceFeature? sourceIntelligence = null;
         WebApplication? app = null;
         var stopGate = new object();
         Task? stopped = null;
@@ -208,7 +214,7 @@ public static class ServeRun
             var localMachine = new LocalMachine(hub, sessionStore, registry, attachments);
             var machines = new MachineSet(localMachine);
             board = new BoardTools(sessionStore, registry, boardTransitions, boardQueries, hostStop.Token);
-            var workflowCalls = new Assembly.Infrastructure.Workflows.WorkflowCalls(boardQueries, board.AnswerAsync);
+            var workflowCalls = new Assembly.Infrastructure.Workflows.WorkflowCalls(boardQueries, board.AnswerAsync, mirror: null, ownerStore: boardOwnerStore, connections: null, engine: engine, time: TimeProvider.System);
             machinesFeature = new MachinesFeature(machines, new MachineStatus(topics, []), () => { }, TimeProvider.System);
             ownerMachineCalls = new MachineCalls(engine, TimeProvider.System, launcher, options.Checkouts, answers,
                 new Assembly.Infrastructure.Engine.Handoff.NativeHandoffProducer(launcher, sessionStore));
@@ -258,12 +264,17 @@ public static class ServeRun
                 }
             }
             var workflowRecovery = new WorkflowCommandRecovery(db, Path.Combine(options.Home, "workflow-proof"));
+            sourceIntelligence = new SourceIntelligenceFeature(db, topics: topics, sessions: sessionStore, log: Console.Out);
+            using var usageHttp = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false });
+            using var resourcesFeature = new ResourcesFeature(db, terminals, registry, work, TimeProvider.System, options.Home);
+            using var usageFeature = new UsageFeature(db, usageHttp, () => agents is not null ? agents : launcher.Agents, TimeProvider.System);
+            var assistanceFeature = new AssistanceFeature(db, utility, TimeProvider.System, hostStop.Token);
             phone = await PhoneHost.StartAsync(PhoneConfig.Load(), db, engine, door, answers, hub, store, sessionStore, summaries,
                 attachments, localMachine, terminals, git, checkoutWrites, prReader, topics, TimeProvider.System, Console.Out,
                 branches, workflowRecovery, ct: cancellationToken);
             app = ApiServer.Build(new ApiServices(hub, sessionStore, machines, attachments, token, mcp, db.Writer, topics,
-                [new Assembly.Infrastructure.Engine.Messages.MessagesCalls(engine, db), new EngineCalls(engine, TimeProvider.System, answers, door, workflowRecovery), new Assembly.Infrastructure.Engine.Workflows.WorkflowCalls(engine, resolveProject: project => Assembly.Infrastructure.Engine.Workflows.WorkflowCalls.DefinitionRoot(new ProjectRoots(projectStore), project), projects: projectStore), new SessionTitleCalls(engine, sessionStore), new Assembly.Infrastructure.Engine.Sessions.SessionOpenCalls(db, engine, sessionStore, machines), ownerMachineCalls,
-                    phone.AdminCalls, new ProvidersFeature(challenges, localEngineMachine: engine.Machine), new ProviderRuntimeCalls(engine.Machine, agents), new InstalledCalls(launcher, TimeProvider.System), new RemoteCliLocatorCalls(() => cliLocator!), new TerminalFeature(terminals), new ProcessesFeature(db, engine, sessionStore, projectStore, terminals, TimeProvider.System, trustedRemoteHost: true), workflowCalls,
+                [new Assembly.Infrastructure.Engine.Messages.MessagesCalls(engine, db), new EngineCalls(engine, TimeProvider.System, answers, door, workflowRecovery), new Assembly.Infrastructure.Engine.Workflows.WorkflowCalls(engine, resolveProject: project => Assembly.Infrastructure.Engine.Workflows.WorkflowCalls.DefinitionRoot(new ProjectRoots(projectStore), project), projects: projectStore, db: db, time: TimeProvider.System, proofRoot: Path.Combine(options.Home, "workflow-proof")), new SessionTitleCalls(engine, sessionStore), new Assembly.Infrastructure.Engine.Sessions.SessionOpenCalls(db, engine, sessionStore, machines), new Assembly.Infrastructure.Transcript.AgentsTranscriptFeature(db, engine, sessionStore, launcher), new Assembly.Infrastructure.Transcript.ProviderImportFeature(db, engine, sessionStore, launcher, TimeProvider.System), new Assembly.Infrastructure.SessionContext.SessionContextFeature(db, engine, store, sessionStore, attachments, new DiskPathProbe(), owningHome, options.Attachments), ownerMachineCalls,
+                    sourceIntelligence, phone.AdminCalls, resourcesFeature, usageFeature, assistanceFeature, new ProvidersFeature(challenges, localEngineMachine: engine.Machine), new ProviderRuntimeCalls(engine.Machine, agents), new InstalledCalls(launcher, TimeProvider.System), new RemoteCliLocatorCalls(() => cliLocator!), new TerminalFeature(terminals), new ProcessesFeature(db, engine, sessionStore, projectStore, terminals, TimeProvider.System, trustedRemoteHost: true), workflowCalls,
                     new RowsFeature(hub, store, sessionStore, machines, new DiskPathProbe(), owningHome, sessionSources), new SessionsFeature(sessionStore, machines, sessionSources, projectRoots, engine.Machine, owningHome, remoteFolders: localFolders, mutations: railMutations),
                     new SendFeature(sessionStore, machines, hub, door), new Assembly.Application.Features.Chat.Sessions.Drafts.DraftsFeature(door), new ConfigFeature(sessionStore, machines, door), machinesFeature,
                     new AttachmentsFeature(sessionStore, machines, Path.Combine(options.Home, "staging", "attachments"), sessionSources),
@@ -290,6 +301,7 @@ public static class ServeRun
         {
             var stopping = BeginStop();
             if (phone is not null) await phone.DisposeAsync();
+            if (sourceIntelligence is not null) await sourceIntelligence.DisposeAsync();
             if (app is not null)
             {
                 await app.StopAsync(CancellationToken.None);

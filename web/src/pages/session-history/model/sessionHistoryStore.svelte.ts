@@ -5,7 +5,7 @@
 
 import { machineDirectoryStore } from '@/entities/machine';
 import { projectDirectoryStore } from '@/entities/project';
-import { BackendGapError, isSocketAbort, socketConnectionStore } from '@/shared/api';
+import { isSocketAbort, socketConnectionStore } from '@/shared/api';
 import { createAbortScope } from '@/shared/lib';
 import { workbenchNavigationStore, type WorkbenchTarget } from '@/shared/routing';
 import {
@@ -151,7 +151,6 @@ export class SessionHistoryPanelStore {
   }
 
   #describeError(error: unknown): string {
-    if (error instanceof BackendGapError) return error.message;
     if (error instanceof Error) return error.message;
     return String(error);
   }
@@ -321,7 +320,23 @@ export class SessionHistoryPanelStore {
             return;
           }
           const req = sessionTranscriptImport(record);
-          if (req) await importProviderConversation(req);
+          if (req) {
+            const imported = await importProviderConversation(req);
+            if (!this.#disposed && imported?.sessionId) {
+              const targetMachine =
+                imported.machine && imported.machine !== 'local'
+                  ? imported.machine
+                  : record.machine === 'local'
+                    ? null
+                    : record.machine;
+              workbenchNavigationStore.jumpToSession({
+                id: imported.sessionId,
+                machine: targetMachine,
+                title: imported.title ?? record.title
+              });
+              void this.triggerRescan();
+            }
+          }
           return;
         }
         case 'view-log':
@@ -330,13 +345,23 @@ export class SessionHistoryPanelStore {
           }
           return;
         case 'open-log':
-          if (record.logPath) await openPathInHost(record.logPath);
+          if (record.logPath) {
+            await openPathInHost(record.logPath, {
+              machine: record.machine === 'local' ? null : record.machine
+            });
+          }
           return;
         case 'reveal-log':
-          if (record.logPath) await revealPathInHost(record.logPath);
+          if (record.logPath) {
+            await revealPathInHost(record.logPath, {
+              machine: record.machine === 'local' ? null : record.machine
+            });
+          }
           return;
         case 'open-working-directory':
-          await openPathInHost(record.canonicalCwd);
+          await openPathInHost(record.canonicalCwd, {
+            machine: record.machine === 'local' ? null : record.machine
+          });
           return;
         case 'copy-resume-command':
           await this.copyText(sessionResumeCommand(record));
@@ -362,6 +387,7 @@ export class SessionHistoryPanelStore {
     if (!record) return;
     try {
       await this.#host.service.delete(record);
+      if (!this.#disposed) void this.triggerRescan();
     } catch (error) {
       if (!this.#disposed) this.actionNotice = this.#describeError(error);
     }

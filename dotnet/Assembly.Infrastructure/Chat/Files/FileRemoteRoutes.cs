@@ -343,6 +343,7 @@ internal sealed class FileRemoteRoutes(IAppDatabase db, FileOwner owners, Remote
             SearchArgs a => a with { RelayScope = scope, ExpectedSource = source },
             ReleaseSearch a => a with { RelayScope = scope, ExpectedSource = source },
             FilesFeature.ReadArgs a => a with { RelayScope = scope, ExpectedSource = source, Target = OnRemote(a.Target) },
+            FilesFeature.ReadBinaryArgs a => a with { RelayScope = scope, ExpectedSource = source, Target = OnRemote(a.Target) },
             FilesFeature.ReleaseArgs a => a with { RelayScope = scope, ExpectedSource = source, Target = OnRemote(a.Target) },
             BeginSave a => a with { RelayScope = scope, ExpectedSource = source, Target = OnRemote(a.Target) },
             SaveChunk a => a with { RelayScope = scope, ExpectedSource = source },

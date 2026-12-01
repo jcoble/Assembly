@@ -44,7 +44,8 @@ export function describeLanguageIntelligenceTitle(args: {
 
 import { lookupSourceLspCodeActions } from '../api/codeEditorLspSocket';
 import { sourceRecordFromPath, upgradeUnknownLanguage } from './codeEditorLanguage';
-import { codeEditorFileFor, codeEditorState, setCodeEditorFileDraft } from './codeEditorStore.svelte';
+import { activeCodeEditorFile, codeEditorFileFor, codeEditorState, setCodeEditorFileDraft } from './codeEditorStore.svelte';
+import { workbenchTargetSessionField } from '@/shared/routing';
 import type { OpenEditorFile } from './codeEditorStoreOps';
 import {
   applySourceTextEdits,
@@ -87,12 +88,29 @@ export async function saveAllDirtyEditorFiles(
 export async function lookupEditorCodeActions(
   fullMode: boolean,
   readOnly: boolean,
-  _request: SourceCodeActionLookupRequest
+  request: SourceCodeActionLookupRequest
 ): Promise<SourceCodeAction[]> {
   if (!fullMode || readOnly) return [];
+  const file = activeCodeEditorFile();
+  const root = codeEditorState.projectRoot;
+  if (!file?.preview || !root) return [];
+  const machine =
+    file.target?.machine && file.target.machine !== 'local' ? file.target.machine : undefined;
+  const session = file.target ? workbenchTargetSessionField(file.target) : undefined;
   try {
-    await lookupSourceLspCodeActions();
-    return [];
+    return await lookupSourceLspCodeActions(
+      {
+        root,
+        preview: { ...file.preview, content: file.draftContent ?? file.preview.content },
+        startLine: request.startLine,
+        startColumn: request.startColumn,
+        endLine: request.endLine,
+        endColumn: request.endColumn,
+        diagnostics: request.diagnostics,
+        limit: 50
+      },
+      { ...(machine ? { machine } : {}), ...(session ? { session } : {}) }
+    );
   } catch {
     return [];
   }

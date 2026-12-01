@@ -16,8 +16,15 @@ fn passes_through_only_inside_unoccluded_chat_hole() {
         width: 240.0,
         height: 220.0,
     };
+    let browser_hole = LogicalRect {
+        x: 1100.0,
+        y: 88.0,
+        width: 500.0,
+        height: 660.0,
+    };
     let geometry = HoleGeometry {
         hole: Some(hole),
+        browser_hole: Some(browser_hole),
         occluders: vec![popup],
         drag_rects: vec![LogicalRect {
             x: 420.0,
@@ -35,6 +42,8 @@ fn passes_through_only_inside_unoccluded_chat_hole() {
     assert!(geometry.passes_through(500.0, 20.0));
     // Inside unoccluded Chat hole -> passes straight through to GPUI SessionPane!
     assert!(geometry.passes_through(700.0, 400.0));
+    // Inside unoccluded embedded browser viewport hole -> passes through to child browser WebView!
+    assert!(geometry.passes_through(1300.0, 400.0));
     // Inside SvelteKit dropdown floating OVER Chat -> stays in WKWebView!
     assert!(!geometry.passes_through(350.0, 120.0));
 
