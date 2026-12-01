@@ -135,9 +135,15 @@ up() {
   versions=$(node scripts/package-adapters.ts resolve)
   # One bundle per set of versions, built once: the packager refuses to overwrite a bundle.
   adapters=$DATA/local-adapters/$(printf '%s' "$versions" | sha256sum | cut -c1-16)
-  if [ ! -f "$adapters/assembly-adapters-linux-x64.tar.gz" ]; then
-    rm -rf "$adapters"
-    node scripts/package-adapters.ts build linux-x64 "$versions" "$adapters" > "$bench/adapters.log" 2>&1
+  if [ ! -f "$adapters/assembly-adapters-linux-x64.json" ] || [ ! -f "$adapters/assembly-adapters-linux-x64.tar.gz" ]; then
+    local adapters_stage="$adapters.tmp.$$"
+    rm -rf -- "$adapters_stage" "$adapters"
+    mkdir -p "$(dirname "$adapters")"
+    if ! node scripts/package-adapters.ts build linux-x64 "$versions" "$adapters_stage" > "$bench/adapters.log" 2>&1; then
+      rm -rf -- "$adapters_stage"
+      false
+    fi
+    mv -- "$adapters_stage" "$adapters"
   fi
   export ASSEMBLY_LOCAL_ADAPTERS=$adapters
 

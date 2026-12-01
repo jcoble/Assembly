@@ -23,7 +23,7 @@ collect_cgroup_pids() {
   esac
   local dir="${cgroup_root}${rel}"
   [ -d "$dir" ] || return 0
-  find "$dir" -name cgroup.procs -type f -exec cat {} + 2>/dev/null \
+  { find "$dir" -name cgroup.procs -type f -exec cat {} + 2>/dev/null || true; } \
     | awk '/^[0-9]+$/ { print $1 }' \
     | sort -nu
 }
@@ -80,7 +80,7 @@ for ((tick = 0; tick <= wait_ticks; tick++)); do
       fi
     } | sort -nu
   )
-  if [ "$post_active" = inactive ] && [ "${#remaining[@]}" -eq 0 ]; then
+  if { [ "$post_active" = inactive ] || [ "$post_active" = failed ]; } && [ "${#remaining[@]}" -eq 0 ]; then
     echo "$unit stopped"
     exit 0
   fi

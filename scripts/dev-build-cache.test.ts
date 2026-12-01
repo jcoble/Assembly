@@ -115,3 +115,26 @@ test('ensureDesktopBinary caches atomically, restores across lanes without hardl
   assert.equal(builds, 2);
   assert.equal(readFileSync(rebuilt.cachePath, 'utf8'), 'release-binary-v2');
 }));
+
+test('ensureDesktopBinary writes its receipt under its own target dir without clobbering app:dev receipt', () => withRepo(async root => {
+  const appDevReceipt = join(root, 'desktop/target/dev-desktop-build.json');
+  mkdirSync(join(root, 'desktop/target'), { recursive: true });
+  writeFileSync(appDevReceipt, '{"key":"app-dev-sentinel","outputs":[]}');
+
+  const cacheDir = join(root, 'shared-cache');
+  const laneBin = join(root, 'lane-data/target/debug/assembly-desktop');
+  const res = await ensureDesktopBinary({
+    root,
+    output: laneBin,
+    profile: 'debug',
+    cacheDir,
+    build: async () => {
+      mkdirSync(join(root, 'lane-data/target/debug'), { recursive: true });
+      writeFileSync(laneBin, 'lane-debug-bin', { mode: 0o755 });
+    },
+  });
+  assert.equal(res.status, 'built');
+  assert.equal(readFileSync(appDevReceipt, 'utf8'), '{"key":"app-dev-sentinel","outputs":[]}');
+  const laneReceipt = JSON.parse(readFileSync(join(root, 'lane-data/target/dev-desktop-build.json'), 'utf8'));
+  assert.equal(laneReceipt.key, res.key);
+}));

@@ -133,7 +133,7 @@ export async function ensureDesktopBinary(options: {
   const profile: DesktopBuildProfile = options.profile ?? 'debug';
   const key = await buildInputIdentity(options.root, 'desktop', { profile, embeddedWebDir: options.embeddedWebDir });
   const receiptName = profile === 'debug' ? 'dev-desktop-build.json' : `dev-desktop-${profile}-build.json`;
-  const receiptFile = join(options.root, 'desktop/target', receiptName);
+  const receiptFile = join(dirname(dirname(options.output)), receiptName);
   const cacheRoot = options.cacheDir ?? defaultRustBinaryCacheDir();
   const cachePath = join(cacheRoot, key, basename(options.output));
 

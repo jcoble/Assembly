@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   blockedFromHostStatus,
+  buildHostProbeScript,
   collectHostStatus,
   formatBenchBanner,
   parseHostProbeOutput,
@@ -88,4 +89,9 @@ test('formatBenchBanner and blockedFromHostStatus surface exact target, mode, CL
   assert.match(banner, /Remote CLIs:\s+claude 2\.1\.330 \(SIGNED IN\) \| codex 0\.172\.0 \(SIGNED IN\) \| agy MISSING/);
   assert.match(banner, /Local agents\.json:\s+claude, codex/);
   assert.match(banner, /Remote agents\.json:\s+claude, codex/);
+});
+
+test('buildHostProbeScript preserves existing PATH entries alongside standard CLI dirs', () => {
+  const script = buildHostProbeScript("'/tmp/agents.json'");
+  assert.match(script, /export PATH="[^"]*\$\{PATH:\+:\$PATH\}"/);
 });

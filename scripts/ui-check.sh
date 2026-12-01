@@ -117,9 +117,15 @@ case "${1:-}" in
       echo "ui-check: no compatible published adapter release; building local bundle" >&2
       versions=$(node scripts/package-adapters.ts resolve)
       local_adapters=$DATA/local-adapters/$(printf '%s' "$versions" | sha256sum | cut -c1-16)
-      if [ ! -f "$local_adapters/assembly-adapters-linux-x64.tar.gz" ]; then
-        rm -rf -- "$local_adapters"
-        node scripts/package-adapters.ts build linux-x64 "$versions" "$local_adapters" > "$home/adapters.log" 2>&1
+      if [ ! -f "$local_adapters/assembly-adapters-linux-x64.json" ] || [ ! -f "$local_adapters/assembly-adapters-linux-x64.tar.gz" ]; then
+        adapters_stage="$local_adapters.tmp.$$"
+        rm -rf -- "$adapters_stage" "$local_adapters"
+        mkdir -p "$(dirname "$local_adapters")"
+        if ! node scripts/package-adapters.ts build linux-x64 "$versions" "$adapters_stage" > "$home/adapters.log" 2>&1; then
+          rm -rf -- "$adapters_stage"
+          exit 1
+        fi
+        mv -- "$adapters_stage" "$local_adapters"
       fi
       dotnet/scripts/agents-file.sh "$DATA/adapters" "$profile/agents.json" "$local_adapters"
     fi

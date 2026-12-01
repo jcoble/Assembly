@@ -170,3 +170,15 @@ test('unloaded unit reports not loaded with exit code 5', () => {
   assert.equal(res.status, 5);
   assert.match(res.stderr, /not loaded/);
 });
+
+test('previously crashed unit in failed state with 0 cgroup PIDs stops cleanly and exits 0', () => {
+  const res = runCgroupStop('assembly-dotnet-crashed', {
+    preActive: 'failed',
+    postActive: 'failed',
+    mainPid: 0,
+    prePids: [],
+    postPids: [],
+  });
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stdout, /assembly-dotnet-crashed stopped/);
+});
