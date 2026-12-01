@@ -52,7 +52,7 @@ const shellQuote = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
 // Builds one read-only bash probe that inspects CLIs and agents.json without launching any adapter.
 export function buildHostProbeScript(agentsFileExpr: string): string {
   const lines = [
-    'export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$HOME/.dotnet:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin${PATH:+:$PATH}"',
+    'export PATH="${PATH:+$PATH:}$HOME/.local/bin:$HOME/.cargo/bin:$HOME/.dotnet:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"',
     'probe_cli() {',
     '  local bin=$1 kind=$2 arg1=$3 arg2=$4',
     '  local path',

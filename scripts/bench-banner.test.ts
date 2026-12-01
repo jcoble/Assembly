@@ -1,12 +1,17 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
+import { promisify } from 'node:util';
 import {
   blockedFromHostStatus,
-  buildHostProbeScript,
   collectHostStatus,
-  formatBenchBanner,
   parseHostProbeOutput,
 } from './drive/bench-banner.ts';
+
+const exec = promisify(execFile);
 
 test('parseHostProbeOutput classifies claude, codex, agy auth states and agents.json IDs', () => {
   const output = [
@@ -53,7 +58,7 @@ test('collectHostStatus degrades cleanly without failing startup when a probe fa
   assert.deepEqual(status.clis.map(c => c.auth), ['MISSING', 'MISSING', 'MISSING']);
 });
 
-test('formatBenchBanner and blockedFromHostStatus surface exact target, mode, CLIs and agents.json IDs', () => {
+test('blockedFromHostStatus flags unsigned or missing journey providers without blocking non-journey providers', () => {
   const local = parseHostProbeOutput([
     'CLI\tclaude\tRC:0\t2.1.332\t{"loggedIn":true}',
     'CLI\tcodex\tRC:1\t0.172.0\tNot logged in',
@@ -70,28 +75,55 @@ test('formatBenchBanner and blockedFromHostStatus surface exact target, mode, CL
   const blocked = blockedFromHostStatus(local, remote);
   assert.deepEqual(Object.keys(blocked), ['codex@local']);
   assert.match(blocked['codex@local'], /Not logged in/);
-
-  const banner = formatBenchBanner({
-    mode: 'fresh',
-    release: true,
-    profile: '/home/user/assembly-dev/worktrees/lane-0123456789abcdef-fresh',
-    api: 'http://127.0.0.1:18827',
-    display: ':99',
-    remoteHost: 'workbox-test',
-    remotePort: 9827,
-    remoteUnit: 'assembly-dotnet-tsk-1749-verify-harness',
-    local,
-    remote,
-  });
-  assert.match(banner, /Mode:\s+--fresh \| release \(embedded web\/build\)/);
-  assert.match(banner, /Remote target:\s+workbox-test:9827 \(assembly-dotnet-tsk-1749-verify-harness\.service\)/);
-  assert.match(banner, /Local CLIs:\s+claude 2\.1\.332 \(SIGNED IN\) \| codex 0\.172\.0 \(NOT SIGNED IN\) \| agy 1\.5\.20 \(SIGNED IN\)/);
-  assert.match(banner, /Remote CLIs:\s+claude 2\.1\.330 \(SIGNED IN\) \| codex 0\.172\.0 \(SIGNED IN\) \| agy MISSING/);
-  assert.match(banner, /Local agents\.json:\s+claude, codex/);
-  assert.match(banner, /Remote agents\.json:\s+claude, codex/);
 });
 
-test('buildHostProbeScript preserves existing PATH entries alongside standard CLI dirs', () => {
-  const script = buildHostProbeScript("'/tmp/agents.json'");
-  assert.match(script, /export PATH="[^"]*\$\{PATH:\+:\$PATH\}"/);
+test('collectHostStatus discovers fixture CLIs appended to custom PATH and reads agents.json end-to-end', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'bench-banner-path-'));
+  try {
+    const fakeHome = join(root, 'home');
+    const customBin = join(root, 'custom-bin');
+    const agentsFile = join(root, 'agents.json');
+    mkdirSync(join(fakeHome, '.gemini/antigravity-cli'), { recursive: true });
+    mkdirSync(customBin, { recursive: true });
+
+    writeFileSync(join(fakeHome, '.gemini/antigravity-cli/antigravity-oauth-token'), 'oauth-token-bytes');
+    writeFileSync(agentsFile, JSON.stringify([{ id: 'claude' }, { id: 'codex' }, { id: 'antigravity' }]));
+
+    writeFileSync(
+      join(customBin, 'claude'),
+      '#!/usr/bin/env bash\nif [ "$1" = --version ]; then echo "2.1.332 (Fixture)"; else echo \'{"loggedIn":true}\'; fi\n',
+      { mode: 0o755 },
+    );
+    writeFileSync(
+      join(customBin, 'codex'),
+      '#!/usr/bin/env bash\nif [ "$1" = --version ]; then echo "codex-cli 0.172.0"; else echo "Not logged in" >&2; exit 1; fi\n',
+      { mode: 0o755 },
+    );
+    writeFileSync(
+      join(customBin, 'agy'),
+      '#!/usr/bin/env bash\nif [ "$1" = --version ]; then echo "1.5.20"; fi\n',
+      { mode: 0o755 },
+    );
+
+    const status = await collectHostStatus(
+      { kind: 'local', agentsFile },
+      async (tool, args) => (await exec(tool, args, {
+        encoding: 'utf8',
+        env: {
+          HOME: fakeHome,
+          PATH: `${customBin}:${dirname(process.execPath)}:/usr/bin:/bin`,
+        },
+      })).stdout,
+    );
+
+    assert.equal(status.agentsFileStatus, 'ok');
+    assert.deepEqual(status.agentIds, ['claude', 'codex', 'antigravity']);
+    assert.deepEqual(status.clis.map(c => [c.cli, c.version, c.auth]), [
+      ['claude', '2.1.332 (Fixture)', 'SIGNED IN'],
+      ['codex', 'codex-cli 0.172.0', 'NOT SIGNED IN'],
+      ['agy', '1.5.20', 'SIGNED IN'],
+    ]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

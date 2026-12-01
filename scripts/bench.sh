@@ -29,6 +29,32 @@ pids=$bench/pids
 state=$bench/state.json
 
 say() { printf 'bench: %s\n' "$*"; }
+# Fail closed if a profile directory still holds a live or unreadable lock file.
+ensure_profile_unlocked() {
+  local dir=$1 lock pid rc kill_err
+  [ -d "$dir" ] || return 0
+  for lock in backend.lock.pid launcher.lock; do
+    [ -e "$dir/$lock" ] || continue
+    [ -f "$dir/$lock" ] && [ -r "$dir/$lock" ] || { echo "refusing to wipe $dir: unreadable $lock" >&2; return 1; }
+    if [ "$lock" = backend.lock.pid ]; then
+      pid=$(tr -d '[:space:]' < "$dir/$lock" 2>/dev/null || true)
+    else
+      pid=$(sed -n 's/.*"launcher"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$dir/$lock" 2>/dev/null | head -n 1 || true)
+    fi
+    if ! [[ "$pid" =~ ^[1-9][0-9]*$ ]]; then
+      echo "refusing to wipe $dir: malformed $lock" >&2
+      return 1
+    fi
+    set +e
+    kill_err=$(kill -0 "$pid" 2>&1)
+    rc=$?
+    set -e
+    if [ "$rc" -eq 0 ] || grep -qi 'permitted' <<< "$kill_err"; then
+      echo "refusing to wipe $dir: active $lock held by pid $pid" >&2
+      return 1
+    fi
+  done
+}
 # Stop one pid we started and check it is gone; say which were already gone. Returns 1 if it won't stop.
 stop_pid() {
   local name=$1 pid=$2
@@ -98,6 +124,7 @@ up() {
   [ -n "$bench_mode" ] || bench_mode=ready
 
   [ ! -f "$pids" ] || { echo 'bench is up; run scripts/bench.sh down first' >&2; exit 1; }
+  [ ! -f "$DATA/ui-check/state" ] || { echo 'ui-check is already running on this lane; run scripts/ui-check.sh stop first' >&2; exit 1; }
   ulimit -n 65536
   [ "$(free -g | awk '/^Mem:/ {print $7}')" -gt 6 ] || { echo '6 GB or less available; not starting' >&2; exit 1; }
   heavy=$(pgrep -c -f 'cargo build|cargo test|rustc|dotnet (build|publish|test)|MSBuild.dll' || true)
@@ -123,6 +150,7 @@ up() {
     profile=$fresh_profile
     profile_real=$(realpath -m -- "$profile")
     [ "$profile_real" = "$profile" ] || { echo 'fresh profile aliases are refused' >&2; exit 1; }
+    ensure_profile_unlocked "$profile"
     rm -rf -- "$profile"
     mkdir -p "$profile"
   else

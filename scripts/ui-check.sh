@@ -21,6 +21,33 @@ home=$DATA/ui-check
 state=$home/state
 export NUGET_HTTP_CACHE_PATH=$home/nuget-http-cache MSBUILDDISABLENODEREUSE=1
 
+# Fail closed if a profile directory still holds a live or unreadable lock file.
+ensure_profile_unlocked() {
+  local dir=$1 lock pid rc kill_err
+  [ -d "$dir" ] || return 0
+  for lock in backend.lock.pid launcher.lock; do
+    [ -e "$dir/$lock" ] || continue
+    [ -f "$dir/$lock" ] && [ -r "$dir/$lock" ] || { echo "refusing to wipe $dir: unreadable $lock" >&2; return 1; }
+    if [ "$lock" = backend.lock.pid ]; then
+      pid=$(tr -d '[:space:]' < "$dir/$lock" 2>/dev/null || true)
+    else
+      pid=$(sed -n 's/.*"launcher"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$dir/$lock" 2>/dev/null | head -n 1 || true)
+    fi
+    if ! [[ "$pid" =~ ^[1-9][0-9]*$ ]]; then
+      echo "refusing to wipe $dir: malformed $lock" >&2
+      return 1
+    fi
+    set +e
+    kill_err=$(kill -0 "$pid" 2>&1)
+    rc=$?
+    set -e
+    if [ "$rc" -eq 0 ] || grep -qi 'permitted' <<< "$kill_err"; then
+      echo "refusing to wipe $dir: active $lock held by pid $pid" >&2
+      return 1
+    fi
+  done
+}
+
 stop() {
   # The app owns its backend; closing its stdin also stops it after a force quit.
   for pid in "${app:-}" "${backend:-}" "${vite:-}" "${xvfb:-}"; do
@@ -105,6 +132,7 @@ case "${1:-}" in
     [ -x "$desktop_bin" ] || { echo "missing desktop binary: $desktop_bin" >&2; exit 1; }
     [ -x "$home/backend/Assembly.Desktop" ] || { echo "missing backend binary: $home/backend/Assembly.Desktop" >&2; exit 1; }
     if [ "$mode" = fresh ]; then
+      ensure_profile_unlocked "$profile"
       rm -rf -- "$profile"
     fi
     mkdir -p "$home/runtime" "$home/cache" "$home/data" "$profile"
@@ -138,6 +166,7 @@ JSON
     export XDG_RUNTIME_DIR=$home/runtime XDG_CACHE_HOME=$home/cache XDG_DATA_HOME=$home/data
     export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json
     export ASSEMBLY_BACKEND_DIR=$home/backend
+    export ASSEMBLY_THEMES_DIR=$root/desktop/themes
     unset WAYLAND_DISPLAY
     app= backend= vite= xvfb=
     trap 'stop' EXIT

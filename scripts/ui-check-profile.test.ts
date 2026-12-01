@@ -27,6 +27,8 @@ function setupUiCheckFixture() {
   writeFileSync(join(worktree, 'scripts/lane-env.sh'), readFileSync(join(repoRoot, 'scripts/lane-env.sh')));
   writeFileSync(join(worktree, 'scripts/ui-check.sh'), readFileSync(join(repoRoot, 'scripts/ui-check.sh')));
   chmodSync(join(worktree, 'scripts/ui-check.sh'), 0o755);
+  writeFileSync(join(worktree, 'scripts/bench.sh'), readFileSync(join(repoRoot, 'scripts/bench.sh')));
+  chmodSync(join(worktree, 'scripts/bench.sh'), 0o755);
   writeFileSync(join(worktree, '.lane'), 'LANE_NAME=probe\nLANE_NUMBER=7\n');
 
   // Stub agents-file.sh: writes minimal agents.json to $2 and records the call.
@@ -49,7 +51,7 @@ function setupUiCheckFixture() {
     writeFileSync(
       binPath,
       `#!/usr/bin/env bash
-printf '%s\\n' "kind=${kind}" "hybrid=\${ASSEMBLY_HYBRID_SHELL:-}" "webview=\${ASSEMBLY_WEBVIEW_URL:-}" "hybrid_url=\${ASSEMBLY_HYBRID_URL:-}" > "$TEST_CAPTURE_DIR/launch.txt"
+printf '%s\\n' "kind=${kind}" "hybrid=\${ASSEMBLY_HYBRID_SHELL:-}" "webview=\${ASSEMBLY_WEBVIEW_URL:-}" "hybrid_url=\${ASSEMBLY_HYBRID_URL:-}" "themes=\${ASSEMBLY_THEMES_DIR:-}" > "$TEST_CAPTURE_DIR/launch.txt"
 sleep 30 &
 wait
 `,
@@ -209,6 +211,79 @@ test('ui-check.sh --release launches release binary without Vite HMR or ASSEMBLY
     assert.match(dbgLaunch, /^webview=http:\/\/127\.0\.0\.1:5187\/$/m);
     assert.equal(existsSync(join(f.captureDir, 'pnpm.log')), true, 'debug hybrid must start Vite dev server');
     assert.equal(spawnSync('bash', ['scripts/ui-check.sh', 'stop'], { cwd: f.worktree, env: f.env }).status, 0);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('ui-check.sh exports ASSEMBLY_THEMES_DIR pointing to the current worktree desktop/themes', () => {
+  const f = setupUiCheckFixture();
+  try {
+    const seeded = profileFor(f.worktree, f.home).home;
+    mkdirSync(seeded, { recursive: true });
+    const started = spawnSync('bash', ['scripts/ui-check.sh', 'start', '--ready'], {
+      cwd: f.worktree,
+      encoding: 'utf8',
+      env: f.env,
+    });
+    assert.equal(started.status, 0, started.stderr);
+    const launch = readFileSync(join(f.captureDir, 'launch.txt'), 'utf8');
+    assert.match(launch, new RegExp(`^themes=${f.worktree.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/desktop/themes$`, 'm'));
+    assert.equal(spawnSync('bash', ['scripts/ui-check.sh', 'stop'], { cwd: f.worktree, env: f.env }).status, 0);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test('bench.sh up --fresh and ui-check.sh start --fresh refuse active ui-check or live profile locks before wiping', () => {
+  const f = setupUiCheckFixture();
+  try {
+    const fresh = freshProfileFor(f.worktree, f.home).home;
+
+    // 1. Start ui-check.sh --fresh, drop a sentinel file inside -fresh, then verify bench.sh up --fresh fails without wiping.
+    const started = spawnSync('bash', ['scripts/ui-check.sh', 'start', '--fresh'], {
+      cwd: f.worktree,
+      encoding: 'utf8',
+      env: f.env,
+    });
+    assert.equal(started.status, 0, started.stderr);
+    writeFileSync(join(fresh, 'live-session.db'), 'active-data');
+
+    const benchRefused = spawnSync('bash', ['scripts/bench.sh', 'up', '--fresh'], {
+      cwd: f.worktree,
+      encoding: 'utf8',
+      env: f.env,
+    });
+    assert.notEqual(benchRefused.status, 0);
+    assert.match(benchRefused.stderr, /ui-check is already running/);
+    assert.equal(readFileSync(join(fresh, 'live-session.db'), 'utf8'), 'active-data', 'bench.sh must not wipe active ui-check -fresh profile');
+
+    assert.equal(spawnSync('bash', ['scripts/ui-check.sh', 'stop'], { cwd: f.worktree, env: f.env }).status, 0);
+
+    // 2. Live backend.lock.pid inside -fresh must block ui-check.sh start --fresh BEFORE wiping anything.
+    writeFileSync(join(fresh, 'backend.lock.pid'), `${process.pid}\n`);
+    writeFileSync(join(fresh, 'protected.db'), 'do-not-delete');
+
+    const lockRefused = spawnSync('bash', ['scripts/ui-check.sh', 'start', '--fresh'], {
+      cwd: f.worktree,
+      encoding: 'utf8',
+      env: f.env,
+    });
+    assert.notEqual(lockRefused.status, 0);
+    assert.match(lockRefused.stderr, /refusing to wipe.*backend\.lock\.pid/);
+    assert.equal(readFileSync(join(fresh, 'protected.db'), 'utf8'), 'do-not-delete', 'ui-check.sh must not wipe locked -fresh profile');
+
+    // 3. Malformed launcher.lock must also fail closed without wiping.
+    rmSync(join(fresh, 'backend.lock.pid'));
+    writeFileSync(join(fresh, 'launcher.lock'), 'corrupt-lock');
+    const malformedRefused = spawnSync('bash', ['scripts/ui-check.sh', 'start', '--fresh'], {
+      cwd: f.worktree,
+      encoding: 'utf8',
+      env: f.env,
+    });
+    assert.notEqual(malformedRefused.status, 0);
+    assert.match(malformedRefused.stderr, /refusing to wipe.*malformed launcher\.lock/);
+    assert.equal(readFileSync(join(fresh, 'protected.db'), 'utf8'), 'do-not-delete');
   } finally {
     f.cleanup();
   }
