@@ -30,6 +30,8 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using TopicSet = Assembly.Infrastructure.Topics.Topics;
 
+using Assembly.Tests.Support;
+
 namespace Assembly.Tests.Draft.SessionsList;
 
 public sealed class SessionRailMutationsSocketTests : IDisposable

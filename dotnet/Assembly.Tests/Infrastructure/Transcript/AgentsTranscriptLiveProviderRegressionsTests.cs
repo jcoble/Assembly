@@ -13,9 +13,9 @@ using Assembly.Infrastructure.Engine;
 using Assembly.Infrastructure.Persistence;
 using Assembly.Infrastructure.Remote;
 using Assembly.Infrastructure.Transcript;
-using Assembly.Tests.Draft.Base.Chat;
 using Assembly.Tests.Features.Chat.Sessions;
 using Assembly.Tests.Infrastructure.Http;
+using Assembly.Tests.Support;
 using Microsoft.Extensions.Time.Testing;
 
 namespace Assembly.Tests.Infrastructure.Transcript;

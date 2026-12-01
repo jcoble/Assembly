@@ -15,7 +15,6 @@ using Assembly.Infrastructure.Engine.Sessions;
 using Assembly.Infrastructure.Git;
 using Assembly.Infrastructure.Projects;
 using Assembly.Infrastructure.Socket;
-using Assembly.Tests.Draft.Base.Chat;
 using Assembly.Tests.Engine;
 using Assembly.Tests.Features.Chat.Sessions;
 using Microsoft.AspNetCore.Builder;
@@ -26,6 +25,8 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using TopicSet = Assembly.Infrastructure.Topics.Topics;
+
+using Assembly.Tests.Support;
 
 namespace Assembly.Tests.Features.Projects;
 

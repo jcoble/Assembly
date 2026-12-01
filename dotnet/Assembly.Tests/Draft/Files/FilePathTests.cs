@@ -1,6 +1,8 @@
 using Assembly.Application.Common.Calls;
 using Assembly.Infrastructure.Chat;
 
+using Assembly.Tests.Support;
+
 namespace Assembly.Tests.Draft.Files;
 
 public sealed class FilePathTests

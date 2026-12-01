@@ -1,6 +1,6 @@
 using Assembly.Infrastructure.Git;
 
-namespace Assembly.Tests.Draft.SourceControl;
+namespace Assembly.Tests.Support;
 
 internal sealed class GitHistoryTestRepository : IDisposable
 {

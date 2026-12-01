@@ -5,8 +5,9 @@ using Assembly.Application.Features.Chat.Sessions;
 using Assembly.Infrastructure.Persistence;
 using Assembly.Infrastructure.Remote;
 using Assembly.Infrastructure.Socket;
-using Assembly.Tests.Draft.Base;
 using Topics = Assembly.Infrastructure.Topics.Topics;
+
+using Assembly.Tests.Support;
 
 namespace Assembly.Tests.Infrastructure.Remote;
 
@@ -24,7 +25,7 @@ public sealed class RemoteBackendIdentityTests
         var sessions = SessionStore.Open(db, TimeProvider.System, file.Folder);
         var status = new MachineStatus(topics, ["box"]);
         var calls = new List<string>();
-        await using var remote = new MachinesSocketTests.StubRemote
+        await using var remote = new StubRemote
         {
             Commit = new string('a', 40),
             BackendIdentity = new string('0', 64),
@@ -66,7 +67,7 @@ public sealed class RemoteBackendIdentityTests
         var status = new MachineStatus(topics, ["box"]);
         var pushed = new List<MachineItem>();
         using var watching = topics.Subscribe(MachinesFeature.Topic, "box", _ => { }, (_, json) => pushed.Add(JsonSerializer.Deserialize(json, SessionsJson.Default.MachineItem)!));
-        await using var same = new MachinesSocketTests.StubRemote { Commit = new string('a', 40) };
+        await using var same = new StubRemote { Commit = new string('a', 40) };
         await same.StartAsync();
         await using (var machine = new RemoteMachine("box", same.Address, "box-token", hub, sessions, TextWriter.Null, status))
         {
@@ -79,7 +80,7 @@ public sealed class RemoteBackendIdentityTests
         Assert.False(shown.VersionDiffers);
         Assert.Contains(pushed, item => item.Backend == shown);
 
-        await using var released = new MachinesSocketTests.StubRemote { Commit = new string('b', 40), BackendIdentity = new string('0', 64), Version = "0.0.1" };
+        await using var released = new StubRemote { Commit = new string('b', 40), BackendIdentity = new string('0', 64), Version = "0.0.1" };
         await released.StartAsync();
         await using (var machine = new RemoteMachine("box", released.Address, "box-token", hub, sessions, TextWriter.Null, status))
         {
@@ -102,7 +103,7 @@ public sealed class RemoteBackendIdentityTests
         using var hub = new LiveHub(RowStore.Open(db));
         var sessions = SessionStore.Open(db, TimeProvider.System, file.Folder);
         var status = new MachineStatus(topics, ["box"]);
-        var remote = new MachinesSocketTests.StubRemote();
+        var remote = new StubRemote();
         await remote.StartAsync();
         var address = remote.Address;
         await remote.DisposeAsync();

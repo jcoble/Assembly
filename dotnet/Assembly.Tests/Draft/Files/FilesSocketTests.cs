@@ -20,6 +20,8 @@ using Assembly.Infrastructure.Persistence;
 using Assembly.Infrastructure.Socket;
 using TopicSet = Assembly.Infrastructure.Topics.Topics;
 
+using Assembly.Tests.Support;
+
 namespace Assembly.Tests.Draft.Files;
 
 /// <summary><c>files/list</c> and <c>files/search</c> over the socket, for sessions whose folders are temp git repos.</summary>

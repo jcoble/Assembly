@@ -6,6 +6,8 @@ using Assembly.Infrastructure.Persistence;
 using Assembly.Infrastructure.Remote;
 using TopicSet = Assembly.Infrastructure.Topics.Topics;
 
+using Assembly.Tests.Support;
+
 namespace Assembly.Tests.Draft.Base;
 
 /// <summary>
@@ -17,7 +19,7 @@ public sealed class RemoteFollowerTests : IAsyncLifetime
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(10);
 
     private readonly TempDatabase _file = new();
-    private readonly MachinesSocketTests.StubRemote _stub = new();
+    private readonly StubRemote _stub = new();
     private readonly HeldLog _log = new();
     private AppDatabase _db = null!;
     private LiveHub _hub = null!;

@@ -1,7 +1,7 @@
 using System.Threading.Channels;
 using Assembly.Application.Features.Terminal;
 
-namespace Assembly.Tests.Draft.Terminal;
+namespace Assembly.Tests.Support;
 
 /// <summary>A PTY the test drives: what the program "writes" is <see cref="Emit"/>, its end is <see cref="End"/>.</summary>
 internal sealed class FakePty(PtyRequest request, int pid) : IPty

@@ -2,7 +2,8 @@ using Assembly.Application.Features.Terminal;
 using Assembly.Application.Common.Calls;
 using Assembly.Application.Common.Terminals;
 using System.Threading.Channels;
-using Assembly.Tests.Draft.Terminal;
+
+using Assembly.Tests.Support;
 
 namespace Assembly.Tests.Features.Terminal;
 

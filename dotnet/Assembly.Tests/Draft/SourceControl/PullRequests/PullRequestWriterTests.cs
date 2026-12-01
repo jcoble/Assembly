@@ -5,6 +5,8 @@ using Assembly.Application.Common.Git;
 using Assembly.Application.Common.GitHub;
 using Assembly.Application.Features.Chat.SourceControl.PullRequests;
 
+using Assembly.Tests.Support;
+
 namespace Assembly.Tests.Draft.SourceControl;
 
 public sealed class PullRequestWriterTests

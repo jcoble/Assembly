@@ -6,8 +6,9 @@ using Assembly.Application.Features.Chat.Rows;
 using Assembly.Application.Features.Chat.Sessions;
 using Assembly.Infrastructure.Engine;
 using Assembly.Infrastructure.Remote;
-using Assembly.Tests.Draft.Base.Chat;
 using Assembly.Tests.Engine;
+
+using Assembly.Tests.Support;
 
 namespace Assembly.Tests.Infrastructure.Remote;
 

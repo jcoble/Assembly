@@ -21,6 +21,8 @@ using Assembly.Infrastructure.Workflows;
 using Assembly.Tests.Draft.Base.Chat;
 using Assembly.Application.Features.Workflows.Contracts;
 
+using Assembly.Tests.Support;
+
 namespace Assembly.Tests.Draft.Board;
 
 public sealed class BoardRemoteTests(Xunit.Abstractions.ITestOutputHelper output)

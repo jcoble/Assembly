@@ -4,6 +4,8 @@ using Assembly.Application.Common.Calls;
 using Assembly.Application.Common.GitHub;
 using Assembly.Application.Features.Chat.SourceControl.PullRequests;
 
+using Assembly.Tests.Support;
+
 namespace Assembly.Tests.Draft.SourceControl;
 
 public sealed partial class PullRequestReaderTests

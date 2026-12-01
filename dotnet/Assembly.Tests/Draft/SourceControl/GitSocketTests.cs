@@ -19,6 +19,8 @@ using Assembly.Engine.Persistence;
 using Assembly.Infrastructure.Socket;
 using TopicSet = Assembly.Infrastructure.Topics.Topics;
 
+using Assembly.Tests.Support;
+
 namespace Assembly.Tests.Draft.SourceControl;
 
 /// <summary>Worktree lists and git status over the socket, using temporary session repositories.</summary>
@@ -51,7 +53,7 @@ public sealed partial class GitSocketTests : IAsyncLifetime
         var prReader = new PullRequestReader(prGit, new SocketGitHub(), new GitTextPatch(prGit));
         var projectRoots = new Assembly.Infrastructure.Projects.ProjectRoots(new Assembly.Application.Features.Projects.ProjectStore(_db, TimeProvider.System));
         var sources = new Assembly.Infrastructure.Engine.Sessions.SessionRowSources(_db, _sessions,
-            new Assembly.Application.Common.Machines.MachineSet(new Assembly.Tests.Draft.Base.Chat.FakeMachine(null, _sessions)));
+            new Assembly.Application.Common.Machines.MachineSet(new Assembly.Tests.Support.FakeMachine(null, _sessions)));
         new PullRequestsFeature(_sessions, prReader, routes, new(_db, projectRoots, sources, machine, prReader, null, null)).Register(calls);
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();

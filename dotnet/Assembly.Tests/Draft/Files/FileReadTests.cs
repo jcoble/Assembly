@@ -3,6 +3,8 @@ using System.Text;
 using Assembly.Application.Common.Calls;
 using Assembly.Infrastructure.Chat.Files;
 
+using Assembly.Tests.Support;
+
 namespace Assembly.Tests.Draft.Files;
 
 public sealed class FileReadTests

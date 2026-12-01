@@ -1,6 +1,6 @@
 using System.Diagnostics;
 
-namespace Assembly.Tests.Draft.Files;
+namespace Assembly.Tests.Support;
 
 /// <summary>A temp git repo with the given files (paths with '/'; a path ending in '/' is an empty folder), removed on dispose.</summary>
 internal sealed class GitFolder : IDisposable

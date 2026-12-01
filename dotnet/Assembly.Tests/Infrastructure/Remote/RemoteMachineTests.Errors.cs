@@ -1,13 +1,14 @@
 using Assembly.Tests.Infrastructure.Http;
 using Assembly.Application.Common.Calls;
 using Assembly.Application.Common.Agents;
-using Assembly.Tests.Draft.Base;
 using Assembly.Infrastructure.Remote;
 using Assembly.Desktop.Serve;
 using System.Net.WebSockets;
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+
+using Assembly.Tests.Support;
 
 namespace Assembly.Tests.Infrastructure.Remote;
 
@@ -16,7 +17,7 @@ public sealed partial class RemoteMachineTests
     [Fact]
     public async Task A_registered_socket_call_reports_the_remote_error_without_an_internal_failure()
     {
-        await using var remote = new MachinesSocketTests.StubRemote
+        await using var remote = new StubRemote
         {
             SocketBackend = _box.Address,
             SocketFailure = frame => frame.GetProperty("feature").GetString() == "machines" ? "boom" : null
@@ -39,7 +40,7 @@ public sealed partial class RemoteMachineTests
     {
         var startFailures = 0;
         var outboxRequests = 0;
-        await using var remote = new MachinesSocketTests.StubRemote
+        await using var remote = new StubRemote
         {
             SocketBackend = _box.Address,
             SocketFailure = frame => frame.GetProperty("feature").GetString() == "engine"
@@ -96,7 +97,7 @@ public sealed partial class RemoteMachineTests
     [Fact]
     public async Task A_remote_that_drops_its_welcome_does_not_fault_the_follower()
     {
-        await using var remote = new MachinesSocketTests.StubRemote { SocketBackend = _box.Address };
+        await using var remote = new StubRemote { SocketBackend = _box.Address };
         await remote.StartAsync();
         var home = Directory.CreateTempSubdirectory("assembly-desktop-").FullName;
         string sessionId;

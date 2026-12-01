@@ -4,6 +4,8 @@ using Assembly.Application.Features.Chat.Sessions;
 using Assembly.Tests.Draft.Base.Chat;
 using TopicSet = Assembly.Infrastructure.Topics.Topics;
 
+using Assembly.Tests.Support;
+
 namespace Assembly.Tests.Draft.Base;
 
 /// <summary>The machines probe, driven tick by tick, with a machine that can ignore the probe's token.</summary>

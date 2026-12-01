@@ -5,9 +5,9 @@ using Assembly.Application.Features.Chat.Rows;
 using Assembly.Application.Features.Chat.Sessions;
 using Assembly.Infrastructure.Persistence;
 using Assembly.Infrastructure.Remote;
-using Assembly.Tests.Draft.Base;
-using Assembly.Tests.Draft.Base.Chat;
 using Topics = Assembly.Infrastructure.Topics.Topics;
+
+using Assembly.Tests.Support;
 
 namespace Assembly.Tests.Infrastructure.Remote;
 
@@ -65,7 +65,7 @@ public sealed class RemoteConnectionsTests
         var machines = new MachineSet(new FakeMachine(null, sessions));
         var status = new MachineStatus(topics, []);
         var store = new MachineStore(db);
-        await using var stub = new MachinesSocketTests.StubRemote();
+        await using var stub = new StubRemote();
         await stub.StartAsync();
         var log = new SharedLog();
         await using var tunnel = new RemoteTunnel("/bin/sh", ["-c", "exit 3"], log);
@@ -155,7 +155,7 @@ public sealed class RemoteConnectionsTests
         var machines = new MachineSet(new FakeMachine(null, sessions));
         var status = new MachineStatus(topics, []);
         var store = new MachineStore(db);
-        await using var stub = new MachinesSocketTests.StubRemote();
+        await using var stub = new StubRemote();
         await stub.StartAsync();
         var opens = 0;
         var disposed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -220,11 +220,11 @@ public sealed class RemoteConnectionsTests
     public async Task Runtime_registration_restart_disconnect_reconnect_and_removal_route_existing_sessions()
     {
         using var file = new TempDatabase();
-        await using var first = new MachinesSocketTests.StubRemote();
-        await using var second = new MachinesSocketTests.StubRemote();
+        await using var first = new StubRemote();
+        await using var second = new StubRemote();
         first.Reply = (feature, method) => OwnerReply(first, "connection-first", feature, method);
         second.Reply = (feature, method) => OwnerReply(second, "connection-second", feature, method);
-        static string? OwnerReply(MachinesSocketTests.StubRemote remote, string client, string feature, string method)
+        static string? OwnerReply(StubRemote remote, string client, string feature, string method)
         {
             if (feature != "send" || method != "send") return null;
             Interlocked.Increment(ref remote.SendHits);
@@ -357,7 +357,7 @@ public sealed class RemoteConnectionsTests
         sessions.Add("helper", "codex", "repo", "box", "running", helper: true);
         // The copied unfinished turn must be followed again after a connect.
         db.Writer.Write("test.running", scope => scope.Execute("INSERT INTO rows(session_id, seq, run_id, kind, payload, created_at) VALUES ('running', 1, 'r1', 'turn', '{\"state\":\"started\"}', 1); INSERT INTO rows(session_id, seq, run_id, item_id, kind, payload, created_at) VALUES ('running', 2, 'r1', 'helper-item', 'subagent', '{\"sessionId\":\"helper\",\"state\":\"running\"}', 2);"));
-        await using var stub = new MachinesSocketTests.StubRemote();
+        await using var stub = new StubRemote();
         await stub.StartAsync();
         var machines = new MachineSet(new FakeMachine(null, sessions));
         var status = new MachineStatus(topics, []);

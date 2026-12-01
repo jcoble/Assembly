@@ -12,13 +12,14 @@ using Assembly.Infrastructure.Chat.Attachments;
 using Assembly.Infrastructure.Engine;
 using Assembly.Infrastructure.Engine.Needs;
 using Assembly.Infrastructure.Phone;
-using Assembly.Tests.Draft.Base.Chat;
 using Assembly.Tests.Engine;
 using Assembly.Tests.Features.Chat.Sessions;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Topics = Assembly.Infrastructure.Topics.Topics;
+
+using Assembly.Tests.Support;
 
 namespace Assembly.Tests.Infrastructure.Phone;
 

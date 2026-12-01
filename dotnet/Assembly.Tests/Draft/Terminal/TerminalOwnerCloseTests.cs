@@ -1,6 +1,8 @@
 using Assembly.Application.Common.Terminals;
 using Assembly.Application.Features.Terminal;
 
+using Assembly.Tests.Support;
+
 namespace Assembly.Tests.Draft.Terminal;
 
 public sealed class TerminalOwnerCloseTests : IDisposable

@@ -14,6 +14,8 @@ using Assembly.Tests.Draft.Base.Chat;
 using Assembly.Tests.Infrastructure.Http;
 using Assembly.Tests.Infrastructure.Remote;
 
+using Assembly.Tests.Support;
+
 namespace Assembly.Tests.Draft.SourceControl;
 
 public sealed class PullRequestStateFilterTests

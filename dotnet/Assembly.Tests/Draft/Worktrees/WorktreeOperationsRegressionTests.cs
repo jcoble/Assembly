@@ -17,6 +17,8 @@ using Assembly.Infrastructure.Projects;
 using Assembly.Tests.Draft.Base.Chat;
 using Assembly.Tests.Infrastructure.Remote;
 
+using Assembly.Tests.Support;
+
 namespace Assembly.Tests.Draft.Worktrees;
 
 public sealed class WorktreeOperationsRegressionTests : IDisposable

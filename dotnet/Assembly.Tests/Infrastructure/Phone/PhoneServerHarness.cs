@@ -25,10 +25,11 @@ using Assembly.Infrastructure.Persistence;
 using Assembly.Infrastructure.Phone;
 using Assembly.Infrastructure.Terminal;
 using Assembly.Infrastructure.Workflows;
-using Assembly.Tests.Draft.Terminal;
 using Assembly.Tests.Features.Chat.Sessions;
 using Microsoft.Extensions.Time.Testing;
 using Topics = Assembly.Infrastructure.Topics.Topics;
+
+using Assembly.Tests.Support;
 
 namespace Assembly.Tests.Infrastructure.Phone;
 

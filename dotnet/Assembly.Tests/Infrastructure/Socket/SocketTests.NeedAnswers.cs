@@ -2,7 +2,8 @@ using Assembly.Application.Features.Chat.Rows;
 using Assembly.Application.Features.Chat.Sessions;
 using Assembly.Application.Common.Machines;
 using Assembly.Infrastructure.Persistence;
-using Assembly.Tests.Draft.Base.Chat;
+
+using Assembly.Tests.Support;
 
 namespace Assembly.Tests.Infrastructure.Socket;
 

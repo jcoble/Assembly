@@ -1,6 +1,6 @@
 using Assembly.Application.Features.Terminal;
 
-namespace Assembly.Tests.Draft.Terminal;
+namespace Assembly.Tests.Support;
 
 internal sealed class FakePtyStarter : IPtyStarter
 {

@@ -6,10 +6,11 @@ using System.Threading.Channels;
 using Assembly.Application.Common.Machines;
 using Assembly.Application.Features.Chat.Sessions;
 using Assembly.Infrastructure.Socket;
-using Assembly.Tests.Draft.Base.Chat;
 using Assembly.Tests.Engine;
 using Microsoft.Extensions.Logging.Abstractions;
 using TopicSet = Assembly.Infrastructure.Topics.Topics;
+
+using Assembly.Tests.Support;
 
 namespace Assembly.Tests.Infrastructure.Socket;
 
