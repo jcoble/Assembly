@@ -68,16 +68,56 @@ public sealed class ReplacementPersistenceTests
     }
 
     [Fact]
-    public void Starting_a_new_turn_releases_completed_tools_from_earlier_turns()
+    public void Completed_tools_preserve_run_attribution_and_partial_merge_state_across_turns()
     {
         var converter = new RowConverter();
         converter.Apply(new TurnStarted(0, "r1", "first"));
-        converter.Apply(new ToolCallChanged(1, "t1", true, new ToolCallFields(Name: "Read", Status: "completed")));
-        Assert.True(converter.KnowsTool("t1"));
-        converter.Apply(new TurnEnded(2, "end_turn", null));
-        Assert.True(converter.KnowsTool("t1"));
+        converter.Apply(new ToolCallChanged(1, "v2-tool", true,
+            new ToolCallFields(Name: "Read", Status: "completed", Output: "initial", AcpSessionId: "P1", Snapshot: true)));
+        converter.Apply(new ToolCallChanged(2, "partial-tool", true,
+            new ToolCallFields(Name: "Read", Output: "kept", AcpSessionId: "P1")));
+        converter.Apply(new ToolCallChanged(3, "partial-tool", false,
+            new ToolCallFields(Status: "completed", AcpSessionId: "P1")));
+        var r1End = converter.Apply(new TurnEnded(4, "end_turn", null));
+        var r1Stats = Assert.Single(r1End.Rows, row => row.Kind == RowKind.Stats);
+        Assert.Equal(2, r1Stats.Payload.GetProperty("toolCalls").GetInt32());
 
-        converter.Apply(new TurnStarted(3, "r2", "second"));
-        Assert.False(converter.KnowsTool("t1"));
+        converter.Apply(new TurnStarted(5, "r2", "second"));
+        Assert.True(converter.KnowsTool("v2-tool"));
+        Assert.True(converter.KnowsTool("partial-tool"));
+
+        // Duplicate completed V2 snapshot in turn 2 stays deduplicated and emits nothing.
+        var duplicate = converter.Apply(new ToolCallChanged(6, "v2-tool", false,
+            new ToolCallFields(Name: "Read", Status: "completed", Output: "initial", AcpSessionId: "P1", Snapshot: true)));
+        Assert.True(duplicate.IsEmpty);
+
+        // Late V2 output patch in turn 2 stays attributed to r1 and never increments r2's tool count.
+        var lateV2 = converter.Apply(new ToolCallChanged(7, "v2-tool", false,
+            new ToolCallFields(Name: "Read", Status: "completed", Output: "late v2", AcpSessionId: "P1", Snapshot: true)));
+        Assert.Equal("late v2", Assert.Single(lateV2.Details).Output);
+        Assert.Empty(lateV2.Rows);
+
+        var lateV2Row = converter.Apply(new ToolCallChanged(8, "v2-tool", false,
+            new ToolCallFields(Name: "Read", Title: "late title", Status: "completed", Output: "late v2", AcpSessionId: "P1", Snapshot: true)));
+        Assert.Equal("r1", Assert.Single(lateV2Row.Rows).RunId);
+
+        // Late partial-producer patch in turn 2 keeps r1 attribution and preserves earlier output.
+        var latePartial = converter.Apply(new ToolCallChanged(9, "partial-tool", false,
+            new ToolCallFields(Title: "late partial", AcpSessionId: "P1")));
+        Assert.Equal("r1", Assert.Single(latePartial.Rows).RunId);
+        Assert.Empty(latePartial.Details);
+
+        var r2End = converter.Apply(new TurnEnded(10, "end_turn", null));
+        var r2Stats = Assert.Single(r2End.Rows, row => row.Kind == RowKind.Stats);
+        Assert.Equal(0, r2Stats.Payload.GetProperty("toolCalls").GetInt32());
+
+        // A new provider session reusing the same tool ID in turn 3 opens cleanly under r3.
+        converter.Apply(new TurnStarted(11, "r3", "third"));
+        var reused = converter.Apply(new ToolCallChanged(12, "v2-tool", true,
+            new ToolCallFields(Name: "Read", Status: "completed", Output: "fresh", AcpSessionId: "P2", Snapshot: true)));
+        Assert.Equal("r3", Assert.Single(reused.Rows).RunId);
+        var r3End = converter.Apply(new TurnEnded(13, "end_turn", null));
+        var r3Stats = Assert.Single(r3End.Rows, row => row.Kind == RowKind.Stats);
+        Assert.Equal(1, r3Stats.Payload.GetProperty("toolCalls").GetInt32());
     }
 }

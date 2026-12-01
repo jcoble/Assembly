@@ -85,7 +85,7 @@ impl NewSessionForm {
                 h_flex()
                     .items_center()
                     .gap(px(5.))
-                    .text_size(px(24.))
+                    .text_role(TextRole::Hero, cx)
                     .font_weight(FontWeight::EXTRA_BOLD)
                     .child(name)
                     .child(Icon::new(IconName::ChevronDown).size(px(16.)).opacity(0.7)),
@@ -94,13 +94,13 @@ impl NewSessionForm {
     }
 
     fn centered_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let heading = |words: &'static str, trigger, end: &'static str| {
+        let heading = |words: &'static str, trigger, end: &'static str, cx: &App| {
             h_flex()
                 .flex_wrap()
                 .items_center()
                 .justify_center()
                 .gap(px(8.))
-                .text_size(px(24.))
+                .text_role(TextRole::Hero, cx)
                 .font_weight(FontWeight::EXTRA_BOLD)
                 .child(words)
                 .child(trigger)
@@ -108,8 +108,8 @@ impl NewSessionForm {
         };
         let trigger = self.project_trigger(cx);
         let title = match self.selected_project {
-            Some(_) => heading("Assemble in", trigger, ""),
-            None => heading("Assemble something new", trigger, ""),
+            Some(_) => heading("Assemble in", trigger, "", cx),
+            None => heading("Assemble something new", trigger, "", cx),
         };
         let notices = self.notices(cx);
         v_flex()

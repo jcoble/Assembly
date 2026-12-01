@@ -16,7 +16,7 @@ internal sealed class OpenTool(string itemId, string? runId = null, string? sess
     private const int MostNamed = 50;
 
     private ToolCallFields _fields = new();
-    private string? _lastLine;
+    private byte[]? _lastLine;
     private byte[] _lastDetail = DetailFingerprint(new ToolDetail(itemId));
     private bool _hasTerminal;
 
@@ -64,11 +64,11 @@ internal sealed class OpenTool(string itemId, string? runId = null, string? sess
         var line = new ToolPayload(name, state, summary == name ? null : summary, path, diff?.Added, diff?.Removed,
             HasDetail: input is not null || output is not null || diff is not null || _hasTerminal, _fields.Kind, diff is { Files.Count: > 1 } ? diff.Files : null, NamedPaths(path, diff));
 
-        var lineJson = JsonSerializer.Serialize(line, RowJsonContext.Rows.ToolPayload);
-        var changedLine = lineJson == _lastLine ? null : line;
+        var lineHash = SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(line, RowJsonContext.Rows.ToolPayload));
+        var changedLine = _lastLine is not null && lineHash.AsSpan().SequenceEqual(_lastLine) ? null : line;
         var fingerprint = DetailFingerprint(detail);
         var changedDetail = fingerprint.AsSpan().SequenceEqual(_lastDetail) ? null : detail with { Replace = true };
-        (_lastLine, _lastDetail) = (lineJson, fingerprint);
+        (_lastLine, _lastDetail) = (lineHash, fingerprint);
         return (changedLine, changedDetail);
     }
 
@@ -104,7 +104,7 @@ internal sealed class OpenTool(string itemId, string? runId = null, string? sess
     public void ReleaseCompletedSnapshot()
     {
         if (_fields.Snapshot)
-            _fields = _fields with { Input = null, Output = null, ContentText = null, Diffs = null, Paths = null };
+            _fields = _fields with { Input = null, Output = null, ContentText = null, Diffs = null, Paths = null, TerminalIds = null };
     }
 
     private static byte[] DetailFingerprint(ToolDetail detail)

@@ -25,6 +25,8 @@ pub struct NewSessionForm {
     inspection: Option<crate::features::projects::new_project::FolderInspection>,
     location_read: Option<Task<()>>,
     location_generation: u64,
+    /// Advances on every explicit project or machine selection so stale async pre-selections are ignored.
+    project_selection_revision: u64,
     attempt: Option<first_send::StartAttempt>,
     selected_project: Option<crate::features::projects::projects::ProjectRecord>,
     _project_created: Option<Subscription>,
@@ -93,6 +95,7 @@ impl NewSessionForm {
             return;
         }
         if self.machine != machine {
+            self.project_selection_revision += 1;
             self.selected_project = None;
             self.location_source = None;
             self.inspection = None;

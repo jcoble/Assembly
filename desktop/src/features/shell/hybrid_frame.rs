@@ -323,6 +323,9 @@ impl HybridFrame {
             if let Some(project) = projects.read(cx).by_id(&project_id) {
                 form.update(cx, |form, cx| form.fill_project(project, window, cx));
             } else {
+                // Capture the draft's explicit selection revision before awaiting the lookup so a slow
+                // response never overwrites a newer project or machine choice made while it was in flight.
+                let expected_revision = form.read(cx).project_selection_revision();
                 let lookup =
                     projects.update(cx, |projects, cx| projects.fetch_by_id(project_id, cx));
                 let target_form = form.downgrade();
@@ -340,7 +343,14 @@ impl HybridFrame {
                             .as_ref()
                             .is_some_and(|(active, _)| active.entity_id() == form.entity_id())
                         {
-                            form.update(cx, |form, cx| form.fill_project(project, window, cx));
+                            form.update(cx, |form, cx| {
+                                form.fill_project_if_unchanged(
+                                    project,
+                                    expected_revision,
+                                    window,
+                                    cx,
+                                )
+                            });
                         }
                     });
                 }));
