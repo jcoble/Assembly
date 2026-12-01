@@ -13,7 +13,6 @@ public sealed partial class MachineRelayTests
 {
     [Theory]
     [InlineData(16)]
-    [InlineData(4194321)]
     public async Task Two_actual_configured_remote_owners_transfer_full_bytes_through_mac(int size)
     {
         var delivery = new Delivery();
@@ -70,4 +69,9 @@ public sealed partial class MachineRelayTests
         }
         finally { source.Topics.Unsubscribe(sub); }
     }
+
+    [Fact]
+    [Trait("Tier", "Heavy")]
+    public Task Two_actual_configured_remote_owners_transfer_four_megabytes_through_mac() =>
+        Two_actual_configured_remote_owners_transfer_full_bytes_through_mac(4194321);
 }

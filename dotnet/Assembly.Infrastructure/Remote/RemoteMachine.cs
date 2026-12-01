@@ -455,6 +455,10 @@ internal sealed partial class RemoteMachine : IMachine, IAsyncDisposable
             _follower.Watch(sessionId);
     }
 
+    internal int ActiveFollowers => _follower.ActiveFollowers;
+
+    internal Task WaitFollowersIdleAsync(CancellationToken ct) => _follower.WaitIdleAsync(ct);
+
     /// <summary>Opens the machine socket and checks the welcome before marking it reachable.</summary>
     public async Task ProbeAsync(CancellationToken cancellationToken)
     {

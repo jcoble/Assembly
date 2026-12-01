@@ -17,10 +17,6 @@ public sealed partial class MachineRelayTests
     [Theory]
     [InlineData(false, 16, false, false)]
     [InlineData(true, 16, false, false)]
-    [InlineData(false, 4194321, false, false)]
-    [InlineData(true, 4194321, false, false)]
-    [InlineData(false, 4194321, true, false)]
-    [InlineData(true, 4194321, true, false)]
     [InlineData(false, 16, false, true)]
     [InlineData(true, 16, false, true)]
     public async Task Actual_queued_producer_preserves_full_body_label_and_one_worker_delivery_both_directions(bool remoteSource, int size, bool progress, bool loseReply)
@@ -100,6 +96,15 @@ public sealed partial class MachineRelayTests
         }
         finally { source.Topics.Unsubscribe(subscription); }
     }
+
+    [Theory]
+    [Trait("Tier", "Heavy")]
+    [InlineData(false, 4194321, false, false)]
+    [InlineData(true, 4194321, false, false)]
+    [InlineData(false, 4194321, true, false)]
+    [InlineData(true, 4194321, true, false)]
+    public Task Actual_queued_producer_preserves_four_megabyte_payloads(bool remoteSource, int size, bool progress, bool loseReply) =>
+        Actual_queued_producer_preserves_full_body_label_and_one_worker_delivery_both_directions(remoteSource, size, progress, loseReply);
 
     private sealed class Delivery : IEngineEffects
     {

@@ -15,8 +15,6 @@ public sealed partial class MachineRelayTests
     [Theory]
     [InlineData(false, 16, false)]
     [InlineData(true, 16, false)]
-    [InlineData(false, 4194321, true)]
-    [InlineData(true, 4194321, true)]
     public async Task Actual_parent_need_coordinator_preserves_note_answer_and_one_dispatch_both_directions(bool remoteParent, int size, bool loseReply)
     {
         var delivery = new Delivery();
@@ -75,6 +73,13 @@ public sealed partial class MachineRelayTests
         }
         Assert.Equal(parent, target.Fixture.Text("SELECT answered_by FROM engine_needs_me WHERE id=$id", new SqlArg("$id", need)));
     }
+
+    [Theory]
+    [Trait("Tier", "Heavy")]
+    [InlineData(false, 4194321, true)]
+    [InlineData(true, 4194321, true)]
+    public Task Actual_parent_need_coordinator_preserves_four_megabyte_payloads(bool remoteParent, int size, bool loseReply) =>
+        Actual_parent_need_coordinator_preserves_note_answer_and_one_dispatch_both_directions(remoteParent, size, loseReply);
 
     [Fact]
     public async Task Actual_remote_parent_and_remote_child_use_the_mac_coordinator_without_reverse_connections()

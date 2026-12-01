@@ -9,6 +9,7 @@ public sealed class MessageQueryTests
     private static readonly MessageScope All = new(null, null, null, null, null, null, "", "time");
 
     [Fact]
+    [Trait("Tier", "Heavy")]
     public void Bounded_consumed_candidate_search_reaches_old_bodies_and_full_labels_and_treats_wildcards_literally()
     {
         using var f = new EngineFixture();

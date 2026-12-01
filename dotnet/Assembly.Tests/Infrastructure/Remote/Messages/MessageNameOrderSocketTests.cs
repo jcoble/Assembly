@@ -48,6 +48,7 @@ public sealed partial class MessageReadSocketTests
     }
 
     [Fact]
+    [Trait("Tier", "Heavy")]
     public async Task Remote_801_shared_prefix_full_tail_cannot_hide_behind_the_first_candidate_page()
     {
         await using var hosts = new TwoHosts(forwardCommands: true); Register(hosts); var prefix = new string('n', 256);

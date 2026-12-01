@@ -8,12 +8,27 @@ namespace Assembly.Remote.Cli;
 /// <summary>A fixed read helper. The private capture filename is supplied only by the owning installation binding.</summary>
 internal static class CliReadRun
 {
-    internal static async Task<int> MainAsync(IReadOnlyList<string> args)
+    internal const string DeadlineEnvVar = "ASSEMBLY_CLI_READ_DEADLINE_MS";
+    internal static readonly TimeSpan DefaultDeadline = TimeSpan.FromSeconds(20);
+    private const int MinDeadlineMs = 50;
+
+    internal static Task<int> MainAsync(IReadOnlyList<string> args) =>
+        MainAsync(args, ResolveDeadline());
+
+    internal static TimeSpan ResolveDeadline()
+    {
+        var raw = Environment.GetEnvironmentVariable(DeadlineEnvVar);
+        if (int.TryParse(raw, out var ms) && ms >= MinDeadlineMs && ms <= (int)DefaultDeadline.TotalMilliseconds)
+            return TimeSpan.FromMilliseconds(ms);
+        return DefaultDeadline;
+    }
+
+    internal static async Task<int> MainAsync(IReadOnlyList<string> args, TimeSpan timeout)
     {
         if (args is not ["--capture", var captureFile] || !Path.IsPathFullyQualified(captureFile)) return 2;
         try
         {
-            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            using var deadline = new CancellationTokenSource(timeout);
             var bytes = await ReadInput(deadline, request: true);
             var request = JsonSerializer.Deserialize(bytes, UpdatesJson.Default.CliCheckArgs);
             if (request is null) return 2;

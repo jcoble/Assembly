@@ -80,7 +80,6 @@ public sealed class SessionLimitTests
 
     [Theory]
     [InlineData(8, 9)]
-    [InlineData(4096, 4097)]
     public void Deep_chain_uses_the_configured_boundary(int parentDepth, int limit)
     {
         using var f = new EngineFixture(limits: new(() => limit, () => 5));
@@ -89,6 +88,11 @@ public sealed class SessionLimitTests
         Assert.Equal("depth_limit", Start(f, "allowed", "too-deep").Error);
         Assert.Equal(parentDepth + 2, f.Count("engine_session"));
     }
+
+    [Fact]
+    [Trait("Tier", "Heavy")]
+    public void Deep_chain_4096_uses_the_configured_boundary() =>
+        Deep_chain_uses_the_configured_boundary(4096, 4097);
 
     [Fact]
     public void Cyclic_ancestry_terminates_without_changes()

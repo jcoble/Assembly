@@ -95,6 +95,7 @@ public sealed class EngineMirrorTests
     }
 
     [Fact]
+    [Trait("Tier", "Heavy")]
     public async Task Thirty_megabyte_snapshot_completes_without_filling_queue()
     {
         await using var h = new TwoHosts();

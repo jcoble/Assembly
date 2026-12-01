@@ -42,6 +42,7 @@ public sealed class AuthOpenAttemptTests
         finally
         {
             agent.Crash();
+            agent.BreakInput();
             try { await opening.WaitAsync(TimeSpan.FromSeconds(5)); } catch { }
             if (unexpected is not null) { try { await unexpected.WaitAsync(TimeSpan.FromSeconds(5)); } catch { } }
         }
