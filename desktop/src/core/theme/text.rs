@@ -93,6 +93,8 @@ pub enum TextRole {
     Heading,
     /// A page's title.
     Display,
+    /// A hero heading such as the new-session prompt and its project chip.
+    Hero,
     /// What the chat's messages read in.
     Chat,
 }
@@ -110,6 +112,7 @@ impl TextRole {
             Self::Chat => 16.,
             Self::Heading => 18.,
             Self::Display => 20.,
+            Self::Hero => 24.,
         };
         let size = (interface_size * base / DEFAULT_SIZE).max(SMALLEST);
         let leading = if self == Self::Chat { 1.6 } else { line_height };

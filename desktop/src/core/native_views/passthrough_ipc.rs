@@ -110,8 +110,12 @@ pub enum HybridIpcMessage {
         #[serde(default)]
         destination: Option<String>,
     },
-    /// Opens the native GPUIKit `NewSessionForm` draft composer inside `#native-chat-slot`.
-    NewSession,
+    /// Opens the native GPUIKit `NewSessionForm` draft composer inside `#native-chat-slot`,
+    /// optionally pre-selecting a registered project by ID.
+    NewSession {
+        #[serde(default)]
+        project_id: Option<String>,
+    },
     /// Sent by SvelteKit on mount/HMR reload when `window.__BACKEND__` needs to be pushed again.
     Ready,
     /// Moves native keyboard focus (`NSWindow.firstResponder`) into `WKWebView` when the user clicks

@@ -64,3 +64,62 @@ fn selecting_no_project_clears_the_registry_choice_without_creating_a_session(
             .any(|(method, _)| method == "sessions/create")
     );
 }
+
+#[gpui::test]
+fn stale_async_project_preselection_does_not_overwrite_newer_choice(cx: &mut TestAppContext) {
+    let (form, client, cx) = opened(cx);
+    client.fake.queue_answer(Ok(json!({"agents":[]})));
+
+    // A background location reload before the lookup resolves must not block the pre-selection.
+    let initial_revision = form.read_with(cx, |form, _| form.project_selection_revision());
+    form.update(cx, |form, cx| form.reload_location(cx));
+    cx.run_until_parked();
+    form.update_in(cx, |form, window, cx| {
+        form.fill_project_if_unchanged(
+            project("requested", "local", "/requested"),
+            initial_revision,
+            window,
+            cx,
+        );
+    });
+    form.read_with(cx, |form, _| {
+        assert_eq!(
+            form.selected_project.as_ref().map(|item| item.id.as_str()),
+            Some("requested")
+        );
+    });
+
+    // Once the user selects a different project (or clears to No project), an older lookup is ignored.
+    let stale_revision = form.read_with(cx, |form, _| form.project_selection_revision());
+    form.update_in(cx, |form, window, cx| {
+        form.select_project(
+            Some(project("user-choice", "local", "/user-choice")),
+            window,
+            cx,
+        );
+        form.fill_project_if_unchanged(
+            project("slow-lookup", "local", "/slow"),
+            stale_revision,
+            window,
+            cx,
+        );
+    });
+    form.read_with(cx, |form, _| {
+        assert_eq!(
+            form.selected_project.as_ref().map(|item| item.id.as_str()),
+            Some("user-choice")
+        );
+    });
+
+    let before_clear = form.read_with(cx, |form, _| form.project_selection_revision());
+    form.update_in(cx, |form, window, cx| {
+        form.select_project(None, window, cx);
+        form.fill_project_if_unchanged(
+            project("slow-lookup", "local", "/slow"),
+            before_clear,
+            window,
+            cx,
+        );
+    });
+    form.read_with(cx, |form, _| assert!(form.selected_project.is_none()));
+}

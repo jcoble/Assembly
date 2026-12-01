@@ -198,3 +198,17 @@ fn cursor_blink_reads_true_by_default_and_a_saved_false() {
     // A reset value reads as its default.
     assert!(saved(&[(TERMINAL_CURSOR_BLINK, Value::Null)]).terminal_cursor_blink());
 }
+
+#[test]
+fn hero_text_role_scales_with_the_interface_size() {
+    use crate::core::theme::text::TextRole;
+    for (interface, expected_size) in [(16, 24.), (13, 19.5), (18, 27.)] {
+        let appearance = saved(&[
+            (UI_FONT_SIZE.key, json!(interface)),
+            (UI_LINE_HEIGHT.key, json!(1.5)),
+        ]);
+        let (size, height) = appearance.ui_text(TextRole::Hero);
+        assert!((size - px(expected_size)).abs() < px(0.001));
+        assert!((height - px(expected_size * 1.5)).abs() < px(0.001));
+    }
+}
