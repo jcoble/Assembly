@@ -16,10 +16,12 @@
 
   interface Props {
     target: PhoneTarget | null;
+    targets?: readonly PhoneTarget[];
+    onSelectTarget?: (next: PhoneTarget) => void;
     onClose: () => void;
   }
 
-  let { target, onClose }: Props = $props();
+  let { target, targets = [], onSelectTarget = undefined, onClose }: Props = $props();
   let panel = $state<PhonePanel | null>(null);
   let error = $state('');
   let busyDeviceId = $state<string | null>(null);
@@ -104,11 +106,26 @@
 >
   <Dialog.Content class="gap-5 p-6 sm:max-w-[400px]" data-testid="pair-phone-dialog">
     <Dialog.Header>
-      <Dialog.Title>Pair a phone with {target?.name ?? ''}</Dialog.Title>
+      <Dialog.Title>Pair your phone</Dialog.Title>
       <Dialog.Description>
         In Assembly on your phone, choose Pair a machine and point the camera at this code.
       </Dialog.Description>
     </Dialog.Header>
+
+    {#if targets.length > 1 && onSelectTarget}
+      <div class="flex flex-wrap items-center gap-1.5">
+        {#each targets as option (option.machine ?? 'local')}
+          {@const selected = (option.machine ?? '') === (target?.machine ?? '')}
+          <Button
+            variant={selected ? 'secondary' : 'ghost'}
+            size="xs"
+            onclick={() => onSelectTarget(option)}
+          >
+            {option.name}
+          </Button>
+        {/each}
+      </div>
+    {/if}
 
     {#if panel}
       <div class="flex flex-col items-center gap-3">

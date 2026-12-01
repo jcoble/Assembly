@@ -39,10 +39,10 @@ internal sealed class MachineUpdates(IUpdateSource source, MachineStatus status,
 
     public void Register(ICallRegistry calls)
     {
-        calls.Read("updates", "start", UpdatesJson.Default.InstalledArgs, UpdatesJson.Default.UpdateStarted, (_, call) =>
+        calls.Read("updates", "start", UpdatesJson.Default.StartArgs, UpdatesJson.Default.UpdateStarted, (args, call) =>
         {
             if (call.Peer is not OwnerPeer) throw new CallFailed("Owner access is required.", "forbidden");
-            return Task.FromResult(new UpdateStarted(Start()));
+            return Task.FromResult(new UpdateStarted(Start(args.Machine)));
         });
         calls.Read("updates", "cancel", UpdatesJson.Default.InstalledArgs, UpdatesJson.Default.UpdateStarted, (_, call) =>
         {
@@ -244,13 +244,23 @@ internal sealed class MachineUpdates(IUpdateSource source, MachineStatus status,
     }
 
     /// <summary>
-    /// Everything behind on every machine that's answering. False when there was nothing to start: what's running already is
-    /// the same update, so the button joins it.
+    /// Everything behind on every machine that's answering, or only the named machine when <paramref name="machine"/>
+    /// is specified. False when there was nothing to start: what's running already is the same update, so the button joins it.
     /// </summary>
-    internal bool Start()
+    internal bool Start(string? machine = null)
     {
+        var localOnly = string.Equals(machine, "local", StringComparison.Ordinal);
+        var target = string.IsNullOrEmpty(machine) || localOnly ? null : machine;
+        if (target is not null && status.Items.All(item => item.Name != target))
+            throw new CallFailed("Unknown remote machine.", "unknown_machine");
         var started = false;
-        foreach (var item in status.Items.Where(item => (item.Name is null || item.Reachable) && (item.Updates ?? []).Any(update => update.State == UpdateItem.Behind)))
+        foreach (var item in status.Items.Where(item =>
+            (localOnly
+                ? item.Name is null
+                : target is null
+                    ? (item.Name is null || item.Reachable)
+                    : (item.Name == target && item.Reachable)) &&
+            (item.Updates ?? []).Any(update => update.State == UpdateItem.Behind)))
             started |= Begin(item, automatic: false);
         return started;
     }

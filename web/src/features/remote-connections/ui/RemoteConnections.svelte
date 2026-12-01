@@ -1,12 +1,20 @@
+<!--
+  RemoteConnections.svelte — Clean Settings → Connections surface:
+  This Mac (phone pairing) + streamlined Saved Machines (`Name · status · Connect switch · ⋯ menu`)
+  paired with the auto-SSH ⌘1..⌘9 AddMachineModal.
+-->
 <script lang="ts">
-  /**
-   * Remote Connections panel mounted inside Settings → Connections (`{@render remoteConnections()}`).
-   * Backed directly by `.NET` `machines` topic + `machines/set|connect|disconnect|remove` and
-   * `updates/check|install|cancel`. Disconnecting preserves cached history in local SQLite; only
-   * Remove purges cached history.
-   */
-  import { untrack, type Snippet } from 'svelte';
-  import { isMachineConnected, machineDirectoryStore, type MachineSummary } from '@/entities/machine';
+  import { untrack } from 'svelte';
+  import ArrowDownToLine from '@lucide/svelte/icons/arrow-down-to-line';
+  import Laptop from '@lucide/svelte/icons/laptop';
+  import MoreHorizontal from '@lucide/svelte/icons/more-horizontal';
+  import Pencil from '@lucide/svelte/icons/pencil';
+  import Plus from '@lucide/svelte/icons/plus';
+  import RefreshCw from '@lucide/svelte/icons/refresh-cw';
+  import Server from '@lucide/svelte/icons/server';
+  import Smartphone from '@lucide/svelte/icons/smartphone';
+  import Trash2 from '@lucide/svelte/icons/trash-2';
+  import { isMachineConnected, machineDirectoryStore } from '@/entities/machine';
   import {
     cancelMachineUpdates,
     checkMachineUpdates,
@@ -15,45 +23,28 @@
     installMachineUpdate,
     isSocketAbort,
     removeMachine,
-    saveMachine
+    startMachineUpdates
   } from '@/shared/api';
   import { createAbortScope, presentError } from '@/shared/lib';
   import { Button } from '@/shared/ui/button';
   import { Chip } from '@/shared/ui/chip';
   import { EmptyState } from '@/shared/ui/empty-state';
-  import { Input } from '@/shared/ui/input';
+  import { Switch } from '@/shared/ui/switch';
   import { WorkingSpinner } from '@/shared/ui/working-spinner';
+  import { addMachineModalStore } from '../model/addMachineModalStore.svelte';
   import {
-    buildSaveMachineArgs,
     canInstallRemoteBackend,
-    DEFAULT_REMOTE_PORT,
-    DEFAULT_REMOTE_TOKEN_FILE,
     hasRemoteUpdatesBehind,
     presentMachineStatus,
-    type RemoteMachineDraft
+    remoteUpdateButtonLabel
   } from '../model/remoteMachineEdits';
   import type { PhoneTarget } from '../model/phonePairing';
   import PairPhonePanel from './PairPhonePanel.svelte';
 
-  interface Props {
-    /** Optional per-machine provider adapter update control composed from the app layer. */
-    remoteProviders?: Snippet<[machineName: string]>;
-  }
-
-  let { remoteProviders }: Props = $props();
-
   const scope = createAbortScope();
   $effect(() => untrack(() => () => scope.dispose()));
 
-  const emptyDraft = (): RemoteMachineDraft => ({
-    name: '',
-    ssh: '',
-    port: '',
-    tokenFile: ''
-  });
-
-  let draft = $state<RemoteMachineDraft>(emptyDraft());
-  let editingName = $state<string | null>(null);
+  let openMenuFor = $state<string | null>(null);
   let confirmingRemove = $state<string | null>(null);
   let busyKey = $state<string | null>(null);
   let statusNotice = $state<{ about: string | null; text: string } | null>(null);
@@ -65,27 +56,13 @@
       (machine) => !machine.local && machine.kind !== 'local' && Boolean(machine.name)
     )
   );
-  const savedNames = $derived(remoteMachines.map((machine) => machine.name));
+  const connectedRemotes = $derived(remoteMachines.filter(isMachineConnected));
+  const phoneTargets = $derived<PhoneTarget[]>([
+    ...connectedRemotes.map((machine) => ({ name: machine.name, machine: machine.name })),
+    { name: 'This Mac' }
+  ]);
+  const defaultPhoneTarget = $derived<PhoneTarget>(phoneTargets[0] ?? { name: 'This Mac' });
   const isBusy = $derived(busyKey !== null);
-
-  function startEdit(machine: MachineSummary): void {
-    editingName = machine.name;
-    confirmingRemove = null;
-    statusNotice = null;
-    errorNotice = null;
-    draft = {
-      name: machine.name,
-      ssh: machine.ssh ?? '',
-      port: machine.port ? String(machine.port) : '',
-      tokenFile: machine.tokenFile ?? ''
-    };
-  }
-
-  function cancelEdit(): void {
-    editingName = null;
-    draft = emptyDraft();
-    errorNotice = null;
-  }
 
   async function runRowAction(
     key: string,
@@ -111,34 +88,35 @@
     }
   }
 
-  async function handleConnect(machineName: string): Promise<void> {
-    await runRowAction(
-      `connect:${machineName}`,
-      machineName,
-      async (signal) => {
-        const result = await connectMachine(machineName, { signal });
-        if (!isMachineConnected(result) && result.reason) {
-          throw new Error(result.reason);
-        }
-      },
-      `Connected to ${machineName}.`,
-      `Couldn’t connect to ${machineName}`
-    );
-  }
-
-  async function handleDisconnect(machineName: string): Promise<void> {
-    await runRowAction(
-      `disconnect:${machineName}`,
-      machineName,
-      async (signal) => {
-        await disconnectMachine(machineName, { signal });
-      },
-      `Disconnected from ${machineName}. Cached sessions remain readable offline.`,
-      `Couldn’t disconnect ${machineName}`
-    );
+  async function handleToggleConnect(machineName: string, next: boolean): Promise<void> {
+    if (next) {
+      await runRowAction(
+        `connect:${machineName}`,
+        machineName,
+        async (signal) => {
+          const result = await connectMachine(machineName, { signal });
+          if (!isMachineConnected(result) && result.reason) {
+            throw new Error(result.reason);
+          }
+        },
+        `Connected to ${machineName}.`,
+        `Couldn't connect to ${machineName}`
+      );
+    } else {
+      await runRowAction(
+        `disconnect:${machineName}`,
+        machineName,
+        async (signal) => {
+          await disconnectMachine(machineName, { signal });
+        },
+        `Disconnected from ${machineName}. Cached sessions remain readable offline.`,
+        `Couldn't disconnect ${machineName}`
+      );
+    }
   }
 
   async function handleCheckUpdates(machineName: string): Promise<void> {
+    openMenuFor = null;
     await runRowAction(
       `check:${machineName}`,
       machineName,
@@ -146,19 +124,33 @@
         await checkMachineUpdates(machineName, { signal });
       },
       `Checked updates on ${machineName}.`,
-      `Couldn’t check updates on ${machineName}`
+      `Couldn't check updates on ${machineName}`
     );
   }
 
   async function handleInstall(machineName: string): Promise<void> {
+    openMenuFor = null;
     await runRowAction(
       `install:${machineName}`,
       machineName,
       async (signal) => {
         await installMachineUpdate(machineName, { signal });
       },
-      `Started installation on ${machineName}.`,
-      `Couldn’t install on ${machineName}`
+      `Started installing Assembly on ${machineName}.`,
+      `Couldn't install Assembly on ${machineName}`
+    );
+  }
+
+  async function handleUpdateBehind(machineName: string): Promise<void> {
+    openMenuFor = null;
+    await runRowAction(
+      `update:${machineName}`,
+      machineName,
+      async (signal) => {
+        await startMachineUpdates({ machine: machineName, signal });
+      },
+      `Started updating ${machineName}.`,
+      `Couldn't update ${machineName}`
     );
   }
 
@@ -170,7 +162,7 @@
         await cancelMachineUpdates({ signal });
       },
       `Cancelled update on ${machineName}.`,
-      `Couldn’t cancel update`
+      `Couldn't cancel update`
     );
   }
 
@@ -181,98 +173,97 @@
       async (signal) => {
         await removeMachine(machineName, { signal });
         confirmingRemove = null;
-        if (editingName === machineName) {
-          editingName = null;
-          draft = emptyDraft();
-        }
       },
       `Removed ${machineName} and cleared its local cached history.`,
-      `Couldn’t remove ${machineName}`
+      `Couldn't remove ${machineName}`
     );
-  }
-
-  async function handleSave(connectAfter: boolean): Promise<void> {
-    if (busyKey !== null) return;
-    statusNotice = null;
-    errorNotice = null;
-    const validated = buildSaveMachineArgs(draft, savedNames, editingName);
-    if (!validated.ok) {
-      errorNotice = { about: null, text: validated.error };
-      return;
-    }
-
-    const key = connectAfter ? 'form:save-connect' : 'form:save';
-    const signal = scope.next();
-    busyKey = key;
-    const savedName = validated.args.name;
-    try {
-      await saveMachine(validated.args, { signal });
-      if (signal.aborted) return;
-      editingName = null;
-      draft = emptyDraft();
-      if (connectAfter) {
-        statusNotice = { about: null, text: `Saved ${savedName}. Connecting…` };
-        const result = await connectMachine(savedName, { signal });
-        if (signal.aborted) return;
-        if (!isMachineConnected(result) && result.reason) {
-          errorNotice = {
-            about: savedName,
-            text: `Saved ${savedName}, but couldn’t connect yet: ${result.reason}`
-          };
-          statusNotice = null;
-        } else {
-          statusNotice = { about: savedName, text: `Saved and connected to ${savedName}.` };
-        }
-      } else {
-        statusNotice = { about: null, text: `Saved ${savedName}.` };
-      }
-    } catch (err) {
-      if (signal.aborted || isSocketAbort(err)) return;
-      errorNotice = { about: null, text: `Not saved: ${presentError(err).summary}` };
-    } finally {
-      if (busyKey === key) busyKey = null;
-    }
   }
 </script>
 
+<svelte:window
+  onkeydown={(event) => {
+    if (openMenuFor && event.key === 'Escape') {
+      openMenuFor = null;
+    }
+  }}
+  onpointerdown={() => {
+    if (openMenuFor) openMenuFor = null;
+  }}
+/>
+
 <div class="flex flex-col divide-y divide-border/70" data-testid="remote-connections-panel">
-  <!-- This machine (local phone pairing) -->
-  <div class="flex flex-wrap items-center justify-between gap-2 p-4" data-testid="local-machine-phone">
-    <div class="flex min-w-0 flex-1 flex-col gap-0.5">
-      <div class="flex items-center gap-2">
-        <h4 class="text-[13px] font-semibold">This machine</h4>
-        <Chip tone="good">Local</Chip>
+  <!-- This Mac -->
+  <div class="flex flex-wrap items-center justify-between gap-2 p-4" data-testid="local-machine-row">
+    <div class="flex min-w-0 flex-1 items-center gap-3">
+      <span class="bg-secondary inline-flex size-8 shrink-0 items-center justify-center rounded-lg">
+        <Laptop class="size-4 text-[var(--color-text-2)]" aria-hidden="true" />
+      </span>
+      <div class="flex min-w-0 flex-col gap-0.5">
+        <div class="flex items-center gap-2">
+          <h4 class="text-[13.5px] font-semibold">This Mac</h4>
+          <Chip tone="good">Local</Chip>
+        </div>
+        <p class="text-muted-foreground text-[12px]">
+          Local projects, terminals, and AI sessions run directly on this computer.
+        </p>
       </div>
-      <p class="text-muted-foreground text-[12px]">
-        Pair a phone with the Assembly backend running on this machine when its phone listener is enabled.
-      </p>
+    </div>
+  </div>
+
+  <!-- Standalone Phone connection -->
+  <div class="flex flex-wrap items-center justify-between gap-2 p-4" data-testid="phone-connection-row">
+    <div class="flex min-w-0 flex-1 items-center gap-3">
+      <span class="bg-secondary inline-flex size-8 shrink-0 items-center justify-center rounded-lg">
+        <Smartphone class="size-4 text-[var(--color-text-2)]" aria-hidden="true" />
+      </span>
+      <div class="flex min-w-0 flex-col gap-0.5">
+        <div class="flex items-center gap-2">
+          <h4 class="text-[13.5px] font-semibold">Phone</h4>
+          <Chip tone="neutral">
+            {connectedRemotes.length > 0 ? `Routes via ${defaultPhoneTarget.name}` : 'Routes via This Mac'}
+          </Chip>
+        </div>
+        <p class="text-muted-foreground text-[12px]">
+          Stay connected to builds and answer prompts on mobile. Pairs with your remote host when available so remote sessions keep running even if your Mac sleeps.
+        </p>
+      </div>
     </div>
     <Button
       variant="secondary"
-      size="xs"
+      size="sm"
       disabled={isBusy}
       data-testid="pair-phone-local"
-      onclick={() => (pairingTarget = { name: 'This machine' })}
+      onclick={() => (pairingTarget = defaultPhoneTarget)}
     >
-      Pair phone
+      <Smartphone class="size-3.5" aria-hidden="true" />Pair phone
     </Button>
   </div>
 
-  <!-- Saved remote machines -->
+  <!-- Saved remote computers -->
   <div class="flex flex-col gap-3 p-4">
-    <div class="flex flex-col gap-0.5">
-      <h4 class="text-[13px] font-semibold">Saved machines</h4>
-      <p class="text-muted-foreground text-[12px]">
-        Connect over SSH to work on remote sessions. Disconnecting keeps cached sessions readable offline;
-        removing a machine deletes its local cache.
-      </p>
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div class="flex flex-col gap-0.5">
+        <h4 class="text-[13.5px] font-semibold">Remote computers</h4>
+        <p class="text-muted-foreground text-[12px]">
+          Connect over SSH—enabled providers stay ready automatically across your machines.
+        </p>
+      </div>
+      <Button
+        variant="default"
+        size="sm"
+        disabled={isBusy}
+        data-testid="add-remote-machine-btn"
+        onclick={() => addMachineModalStore.open()}
+      >
+        <Plus class="size-3.5" aria-hidden="true" />Add remote
+      </Button>
     </div>
 
     {#if remoteMachines.length === 0}
       <EmptyState
-        title="No remote machines saved"
-        body="Add a remote machine below with its SSH destination (for example workbox-test or user@host)."
-        class="py-3"
+        title="No remote computers added"
+        body="Click Add remote to pick an existing host from your SSH config with one keystroke."
+        class="py-4"
       />
     {:else}
       <div class="flex flex-col gap-2.5">
@@ -283,71 +274,24 @@
           {@const behind = hasRemoteUpdatesBehind(machine)}
           {@const rowBusy = busyKey?.endsWith(`:${machine.name}`) ?? false}
           <div
-            class="border-border/70 bg-secondary/35 flex flex-col gap-2.5 rounded-lg border p-3"
+            class="border-border/70 bg-secondary/30 flex flex-col gap-2.5 rounded-xl border px-3.5 py-3"
             data-testid={`remote-machine-${machine.name}`}
           >
-            <div class="flex flex-wrap items-start justify-between gap-2">
-              <div class="flex min-w-0 flex-1 flex-col gap-0.5">
-                <div class="flex items-center gap-2">
-                  <span class="truncate text-[13px] font-semibold">{machine.name}</span>
-                  <Chip tone={status.tone}>{status.chipLabel}</Chip>
+            <div class="flex items-center justify-between gap-3">
+              <div class="flex min-w-0 flex-1 items-center gap-2.5">
+                <span class="bg-background/60 inline-flex size-8 shrink-0 items-center justify-center rounded-lg">
+                  <Server class="size-4 text-[var(--color-text-2)]" aria-hidden="true" />
+                </span>
+                <div class="flex min-w-0 flex-col gap-0.5">
+                  <div class="flex items-center gap-2">
+                    <span class="truncate text-[13.5px] font-semibold">{machine.name}</span>
+                    <Chip tone={status.tone}>{status.chipLabel}</Chip>
+                  </div>
+                  <p class="text-muted-foreground truncate text-[12px]">{status.detailLine}</p>
                 </div>
-                <p class="text-muted-foreground break-words text-[12px] leading-[1.4]">
-                  {status.detailLine}
-                </p>
               </div>
 
-              <div class="flex flex-wrap items-center justify-end gap-1.5">
-                {#if connected}
-                  <Button
-                    variant="secondary"
-                    size="xs"
-                    disabled={isBusy}
-                    data-testid={`pair-phone-${machine.name}`}
-                    onclick={() => (pairingTarget = { name: machine.name, machine: machine.name })}
-                  >
-                    Pair phone
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    size="xs"
-                    disabled={isBusy}
-                    onclick={() => void handleDisconnect(machine.name)}
-                  >
-                    {#if busyKey === `disconnect:${machine.name}`}
-                      <WorkingSpinner size={12} />Disconnecting…
-                    {:else}
-                      Disconnect
-                    {/if}
-                  </Button>
-                {:else}
-                  <Button
-                    variant="secondary"
-                    size="xs"
-                    disabled={isBusy}
-                    onclick={() => void handleConnect(machine.name)}
-                  >
-                    {#if busyKey === `connect:${machine.name}`}
-                      <WorkingSpinner size={12} />Connecting…
-                    {:else}
-                      Connect
-                    {/if}
-                  </Button>
-                {/if}
-
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  disabled={isBusy || machine.updating}
-                  onclick={() => void handleCheckUpdates(machine.name)}
-                >
-                  {#if busyKey === `check:${machine.name}`}
-                    <WorkingSpinner size={12} />Checking…
-                  {:else}
-                    Check updates
-                  {/if}
-                </Button>
-
+              <div class="flex shrink-0 items-center gap-2">
                 {#if installable}
                   <Button
                     variant="default"
@@ -355,16 +299,18 @@
                     disabled={isBusy || machine.updating}
                     onclick={() => void handleInstall(machine.name)}
                   >
-                    {machine.updating ? 'Installing…' : 'Install Assembly here'}
+                    <ArrowDownToLine class="size-3" aria-hidden="true" />
+                    {machine.updating ? 'Installing…' : 'Install Assembly'}
                   </Button>
                 {:else if behind}
                   <Button
                     variant="default"
                     size="xs"
                     disabled={isBusy || machine.updating}
-                    onclick={() => void handleInstall(machine.name)}
+                    onclick={() => void handleUpdateBehind(machine.name)}
                   >
-                    {machine.updating ? 'Updating…' : 'Update'}
+                    <ArrowDownToLine class="size-3" aria-hidden="true" />
+                    {machine.updating ? 'Updating…' : remoteUpdateButtonLabel(machine)}
                   </Button>
                 {/if}
 
@@ -375,29 +321,70 @@
                     disabled={isBusy}
                     onclick={() => void handleCancelUpdate(machine.name)}
                   >
-                    Cancel update
+                    Cancel
                   </Button>
                 {/if}
 
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  disabled={isBusy || editingName === machine.name}
-                  onclick={() => startEdit(machine)}
-                >
-                  Edit
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  disabled={isBusy || editingName === machine.name}
-                  onclick={() => {
-                    confirmingRemove = confirmingRemove === machine.name ? null : machine.name;
-                    errorNotice = null;
-                  }}
-                >
-                  Remove
-                </Button>
+                <Switch
+                  checked={connected}
+                  disabled={rowBusy}
+                  aria-label={`${connected ? 'Disconnect' : 'Connect'} ${machine.name}`}
+                  onCheckedChange={(next) => void handleToggleConnect(machine.name, next)}
+                />
+
+                <!-- Overflow ⋯ menu -->
+                <div class="relative" role="group" onpointerdown={(event) => event.stopPropagation()}>
+                  <button
+                    type="button"
+                    class="text-muted-foreground hover:bg-accent/60 hover:text-foreground inline-flex size-7 items-center justify-center rounded-lg transition-colors"
+                    aria-label={`More actions for ${machine.name}`}
+                    aria-expanded={openMenuFor === machine.name}
+                    onclick={() => (openMenuFor = openMenuFor === machine.name ? null : machine.name)}
+                  >
+                    <MoreHorizontal class="size-4" aria-hidden="true" />
+                  </button>
+
+                  {#if openMenuFor === machine.name}
+                    <div
+                      class="border-border bg-popover absolute right-0 top-[calc(100%+4px)] z-50 flex min-w-[172px] flex-col gap-0.5 rounded-lg border p-1 shadow-lg"
+                      role="menu"
+                    >
+                      <button
+                        type="button"
+                        role="menuitem"
+                        class="hover:bg-accent flex items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[12px]"
+                        disabled={isBusy || machine.updating}
+                        onclick={() => void handleCheckUpdates(machine.name)}
+                      >
+                        <RefreshCw class="size-3.5" aria-hidden="true" />Check remote updates
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        class="hover:bg-accent flex items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[12px]"
+                        onclick={() => {
+                          openMenuFor = null;
+                          addMachineModalStore.open(machine.name);
+                        }}
+                      >
+                        <Pencil class="size-3.5" aria-hidden="true" />Edit connection
+                      </button>
+                      <div class="bg-border/70 my-1 h-px"></div>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        class="text-destructive hover:bg-destructive/15 flex items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[12px]"
+                        onclick={() => {
+                          openMenuFor = null;
+                          confirmingRemove = confirmingRemove === machine.name ? null : machine.name;
+                          errorNotice = null;
+                        }}
+                      >
+                        <Trash2 class="size-3.5" aria-hidden="true" />Remove
+                      </button>
+                    </div>
+                  {/if}
+                </div>
               </div>
             </div>
 
@@ -409,11 +396,10 @@
                 ></div>
               </div>
             {/if}
-
-            {#if connected && remoteProviders}
-              <div class="border-border/60 border-t pt-2">
-                {@render remoteProviders(machine.name)}
-              </div>
+            {#if machine.updateNote || machine.restartNote}
+              <p class="text-[12px] text-[var(--color-text-2)]">
+                {machine.updateNote ?? machine.restartNote}
+              </p>
             {/if}
 
             {#if confirmingRemove === machine.name}
@@ -423,8 +409,8 @@
               >
                 <p class="text-[12px] font-medium">Remove {machine.name}?</p>
                 <p class="text-muted-foreground text-[12px] leading-[1.4]">
-                  Assembly will stop connecting to {machine.name}, forget how to reach it, and purge its
-                  locally cached conversation history from this Mac. The remote host itself is untouched.
+                  Assembly will forget this connection and clear its local cached history. The remote
+                  computer itself is untouched.
                 </p>
                 <div class="flex items-center justify-end gap-2">
                   <Button
@@ -444,7 +430,7 @@
                     {#if rowBusy && busyKey === `remove:${machine.name}`}
                       <WorkingSpinner size={12} />Removing…
                     {:else}
-                      Remove machine
+                      Remove computer
                     {/if}
                   </Button>
                 </div>
@@ -462,103 +448,11 @@
       </div>
     {/if}
   </div>
-
-  <!-- Add / Edit remote machine form -->
-  <form
-    class="flex flex-col gap-3 p-4"
-    onsubmit={(event) => {
-      event.preventDefault();
-      void handleSave(false);
-    }}
-  >
-    <div class="flex items-center justify-between gap-2">
-      <h4 class="text-[13px] font-semibold">
-        {editingName ? `Edit ${editingName}` : 'Add a remote machine'}
-      </h4>
-      {#if editingName}
-        <Button variant="ghost" size="xs" disabled={isBusy} onclick={cancelEdit}>Cancel</Button>
-      {/if}
-    </div>
-
-    <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-      {#if !editingName}
-        <label class="flex flex-col gap-1 text-[12px]">
-          <span class="text-muted-foreground">Machine name</span>
-          <Input
-            bind:value={draft.name}
-            placeholder="Workbox Test"
-            autocomplete="off"
-            disabled={isBusy}
-          />
-        </label>
-      {/if}
-
-      <label class="flex flex-col gap-1 text-[12px] {editingName ? 'sm:col-span-2' : ''}">
-        <span class="text-muted-foreground">SSH destination</span>
-        <Input
-          bind:value={draft.ssh}
-          placeholder="user@hostname or SSH alias (e.g. workbox-test)"
-          autocomplete="off"
-          disabled={isBusy}
-        />
-      </label>
-
-      <label class="flex flex-col gap-1 text-[12px]">
-        <span class="text-muted-foreground">Port (optional)</span>
-        <Input
-          bind:value={draft.port}
-          placeholder={DEFAULT_REMOTE_PORT}
-          autocomplete="off"
-          disabled={isBusy}
-        />
-      </label>
-
-      <label class="flex flex-col gap-1 text-[12px]">
-        <span class="text-muted-foreground">Token file on remote (optional)</span>
-        <Input
-          bind:value={draft.tokenFile}
-          placeholder={DEFAULT_REMOTE_TOKEN_FILE}
-          autocomplete="off"
-          disabled={isBusy}
-        />
-      </label>
-    </div>
-
-    <p class="text-muted-foreground text-[12px]">
-      Port is the one Assembly listens on. Leave port or token file blank to use the defaults shown
-      ({DEFAULT_REMOTE_PORT} and <code>{DEFAULT_REMOTE_TOKEN_FILE}</code>).
-    </p>
-
-    {#if statusNotice?.about === null}
-      <p class="text-muted-foreground text-[12px]" role="status">{statusNotice.text}</p>
-    {/if}
-    {#if errorNotice?.about === null}
-      <p class="text-destructive text-[12px]" role="alert">{errorNotice.text}</p>
-    {/if}
-
-    <div class="flex flex-wrap items-center justify-end gap-2">
-      <Button type="submit" variant="secondary" size="sm" disabled={isBusy}>
-        {#if busyKey === 'form:save'}
-          <WorkingSpinner size={12} />Saving…
-        {:else}
-          {editingName ? 'Save' : 'Add machine'}
-        {/if}
-      </Button>
-      <Button
-        type="button"
-        variant="default"
-        size="sm"
-        disabled={isBusy}
-        onclick={() => void handleSave(true)}
-      >
-        {#if busyKey === 'form:save-connect'}
-          <WorkingSpinner size={12} />Connecting…
-        {:else}
-          {editingName ? 'Save & connect' : 'Add & connect'}
-        {/if}
-      </Button>
-    </div>
-  </form>
 </div>
 
-<PairPhonePanel target={pairingTarget} onClose={() => (pairingTarget = null)} />
+<PairPhonePanel
+  target={pairingTarget}
+  targets={phoneTargets}
+  onSelectTarget={(next) => (pairingTarget = next)}
+  onClose={() => (pairingTarget = null)}
+/>
