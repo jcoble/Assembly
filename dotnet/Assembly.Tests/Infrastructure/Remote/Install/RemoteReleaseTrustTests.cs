@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Text;
 using Assembly.Application.Common.Calls;
 using Assembly.Infrastructure.Remote.Install;
@@ -70,75 +69,20 @@ public sealed class RemoteReleaseTrustTests
         Assert.Equal("release_untrusted", Assert.Throws<CallFailed>(() => RemoteReleaseTrust.Verify(changed, (ReadOnlySpan<byte>)signature, signer.PublicKey)).Reason);
     }
 
+    // Shared deterministic throwaway encrypted-key vector produced by scripts/sign-release.ts
+    // (also re-derived byte-for-byte in scripts/sign-release.test.ts), so ci/dotnet stays Node-free.
     [Fact]
-    public async Task Accepts_a_signature_produced_by_sign_release_script_with_an_encrypted_key()
+    public void Accepts_a_signature_produced_by_sign_release_script_with_an_encrypted_key()
     {
-        var script = SignReleaseScript();
-        var root = Directory.CreateTempSubdirectory("sign-release-interop-").FullName;
-        try
-        {
-            var secretPath = Path.Combine(root, "throwaway.key");
-            var publicPath = Path.Combine(root, "throwaway.pub");
-            var payloadPath = Path.Combine(root, "assembly-release.tar.gz");
-            var payload = new byte[80_000];
-            Random.Shared.NextBytes(payload);
-            await File.WriteAllBytesAsync(payloadPath, payload);
+        const string publicKey = "RWSfimCQhqx87w6uLP29heKKd/5ZYpHrObCckZJX3HF46fDlMAKXq0/X";
+        var payload = Encoding.UTF8.GetBytes("assembly-sign-release-interop-vector\n");
+        var signature = Encoding.UTF8.GetBytes(
+            "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIGFzc2VtYmx5IHNlY3JldCBrZXkKUlVTZmltQ1FocXg4N3c1QlhQbXEyaUt4VnFUVzc3UytCQlcxY2tsTzl6UVhRSjBEalBwMmY3dnZoNko4RE5DYmtzYnQ2Rk12WWNHTWVpQlg3a3psbVlZZ0cvUGZPYWptMUFzPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MTUzMDAwCWZpbGU6YXNzZW1ibHktcmVsZWFzZS50YXIuZ3oKNGQ4OEFseFM4THJ1WnQvQVl5TGc4aWxVVUE2enlFL1NSUmxYMkwvYTJUWDJtUWNQOUFHNTBNMkhvVk82U3hjSkwwQ1BNOXZjN3FIc2wvdDRIeGF1Q1E9PQo=");
 
-            const string passphrase = "interop-throwaway-passphrase";
-            await RunNodeAsync(
-                [script, "keygen", "--out-secret", secretPath, "--out-public", publicPath],
-                new Dictionary<string, string> { ["ASSEMBLY_SIGNING_PRIVATE_KEY_PASSWORD"] = passphrase },
-                CancellationToken.None);
+        RemoteReleaseTrust.Verify(payload, signature, publicKey);
 
-            await RunNodeAsync(
-                [script, "sign", payloadPath],
-                new Dictionary<string, string>
-                {
-                    ["ASSEMBLY_SIGNING_PRIVATE_KEY"] = await File.ReadAllTextAsync(secretPath),
-                    ["ASSEMBLY_SIGNING_PRIVATE_KEY_PASSWORD"] = passphrase,
-                },
-                CancellationToken.None);
-
-            var publicKey = (await File.ReadAllTextAsync(publicPath)).Trim();
-            var signature = await File.ReadAllBytesAsync(payloadPath + ".sig");
-            RemoteReleaseTrust.Verify(payload, signature, publicKey);
-
-            payload[42] ^= 1;
-            var failed = Assert.Throws<CallFailed>(() => RemoteReleaseTrust.Verify(payload, signature, publicKey));
-            Assert.Equal("release_untrusted", failed.Reason);
-        }
-        finally
-        {
-            Directory.Delete(root, recursive: true);
-        }
-    }
-
-    private static string SignReleaseScript()
-    {
-        for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
-        {
-            var candidate = Path.Combine(directory.FullName, "scripts", "sign-release.ts");
-            if (File.Exists(candidate)) return candidate;
-        }
-        throw new InvalidOperationException("Could not locate scripts/sign-release.ts above test output directory.");
-    }
-
-    private static async Task RunNodeAsync(IReadOnlyList<string> arguments, IReadOnlyDictionary<string, string> env, CancellationToken ct)
-    {
-        var start = new ProcessStartInfo("node")
-        {
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-        };
-        foreach (var argument in arguments) start.ArgumentList.Add(argument);
-        foreach (var (key, value) in env) start.Environment[key] = value;
-
-        using var process = Process.Start(start) ?? throw new InvalidOperationException("Failed to start node.");
-        var stdoutTask = process.StandardOutput.ReadToEndAsync(ct);
-        var stderrTask = process.StandardError.ReadToEndAsync(ct);
-        await process.WaitForExitAsync(ct);
-        await Task.WhenAll(stdoutTask, stderrTask);
-        Assert.True(process.ExitCode == 0, $"node sign-release.ts failed ({process.ExitCode}): {stderrTask.Result}");
+        payload[0] ^= 1;
+        var failed = Assert.Throws<CallFailed>(() => RemoteReleaseTrust.Verify(payload, signature, publicKey));
+        Assert.Equal("release_untrusted", failed.Reason);
     }
 }

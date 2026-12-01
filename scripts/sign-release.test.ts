@@ -34,6 +34,19 @@ const TAURI_VECTOR = {
     'dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTRlpOM1NCN0lxWE14Tld2NFlyK1JFbzVUZ2t4WnZBRGdsNGVxdUpoME5YWHlIWi9YTm1qYktteDZwbDhJZnJVU3ZnUnMyczlvSUEzT1QvbWZYK0hjNlFYYzlJc09tWWdvPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MTUyNDkwCWZpbGU6dmVjdG9yLnR4dApiQVRIc0RMOVJEL2VVT1hUWnJrYS9xWEZId2l2eHFEdmxCTlN3SnBaWUV4Ty8vSUV5OGZLcmUvUHJWWDZVbHJiNW9FemlGSVNHQVo1b1NGd0dFb2FDUT09Cg==',
 };
 
+// Shared deterministic encrypted-key vector also verified in dotnet/Assembly.Tests/Infrastructure/Remote/Install/RemoteReleaseTrustTests.cs.
+const CSHARP_INTEROP_VECTOR = {
+  passphrase: 'interop-throwaway-passphrase',
+  secretBase64:
+    'dW50cnVzdGVkIGNvbW1lbnQ6IGFzc2VtYmx5IGVuY3J5cHRlZCBzZWNyZXQga2V5ClJXUlRZMEl5MVE2b3VRd2lNOGI0ZXNwb1REVEJtd2N5VG5yU1dtZjA1UTNCeGVvZllWY0FBQkFBQUFBQUFBQUFBQUlBQUFBQXhSaWtoUmpCRUFWcGt1MC9kMUZmdjdpOFo4TWE1TVFidWpCUUJ3YnlPZWpmWE0zWjFUazFsamp6MjBKNXd2RjN5RHNLaTVTVWJqQTJvcm52S3V5ZE5rS0w0UmMrcEJoSVE5NWZnZFdNN1pDRVdtV1NZWGIyN1ZOcmJVeUtqeGV4Y3hwMjBBbUtBMUU9Cg==',
+  publicKey: 'RWSfimCQhqx87w6uLP29heKKd/5ZYpHrObCckZJX3HF46fDlMAKXq0/X',
+  payload: Buffer.from('assembly-sign-release-interop-vector\n', 'utf8'),
+  fileName: 'assembly-release.tar.gz',
+  timestamp: 1_796_153_000,
+  sigBase64:
+    'dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIGFzc2VtYmx5IHNlY3JldCBrZXkKUlVTZmltQ1FocXg4N3c1QlhQbXEyaUt4VnFUVzc3UytCQlcxY2tsTzl6UVhRSjBEalBwMmY3dnZoNko4RE5DYmtzYnQ2Rk12WWNHTWVpQlg3a3psbVlZZ0cvUGZPYWptMUFzPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MTUzMDAwCWZpbGU6YXNzZW1ibHktcmVsZWFzZS50YXIuZ3oKNGQ4OEFseFM4THJ1WnQvQVl5TGc4aWxVVUE2enlFL1NSUmxYMkwvYTJUWDJtUWNQOUFHNTBNMkhvVk82U3hjSkwwQ1BNOXZjN3FIc2wvdDRIeGF1Q1E9PQo=',
+};
+
 function makeTempDir(t: { after: (fn: () => void) => void }): string {
   const dir = mkdtempSync(path.join(tmpdir(), 'sign-release-test-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -114,6 +127,21 @@ test('real @tauri-apps/cli encrypted keypair decrypts with exact scrypt pickpara
   );
   assert.match(pinnedResult.trustedComment, /^timestamp:\d+\tfile:assembly-remote-backend-/);
   assert.equal(parsePublicKey(pinnedPubKey).keyId.toString('hex'), '19bd026e73944f9e');
+
+  // Re-derive the exact shared C# interop vector byte-for-byte from its encrypted key (Ed25519 is deterministic).
+  const interopKey = parseSecretKey(CSHARP_INTEROP_VECTOR.secretBase64, CSHARP_INTEROP_VECTOR.passphrase);
+  assert.equal(interopKey.publicKey, CSHARP_INTEROP_VECTOR.publicKey);
+  const reSigned = signBuffer(
+    CSHARP_INTEROP_VECTOR.payload,
+    interopKey,
+    CSHARP_INTEROP_VECTOR.fileName,
+    CSHARP_INTEROP_VECTOR.timestamp,
+  );
+  assert.equal(reSigned, CSHARP_INTEROP_VECTOR.sigBase64);
+  assert.equal(
+    verifySignature(CSHARP_INTEROP_VECTOR.payload, reSigned, CSHARP_INTEROP_VECTOR.publicKey).trustedComment,
+    `timestamp:${CSHARP_INTEROP_VECTOR.timestamp}\tfile:${CSHARP_INTEROP_VECTOR.fileName}`,
+  );
 });
 
 test('wrong password fails with checksum mismatch and leaves no .sig or temp file behind', (t) => {

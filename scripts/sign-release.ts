@@ -227,6 +227,7 @@ export function parseSecretKey(rawKey: string, password = ''): ParsedSecretKey {
 
   const plain = Buffer.alloc(PAYLOAD_LEN);
   let keystream: Buffer | undefined;
+  let cksumInput: Buffer | undefined;
   let pkcs8Der: Buffer | undefined;
   try {
     if (kdfAlg.equals(KDF_SCRYPT)) {
@@ -258,7 +259,8 @@ export function parseSecretKey(rawKey: string, password = ''): ParsedSecretKey {
     const embeddedPub = sk.subarray(SEED_LEN, SK_LEN);
     const checksum = plain.subarray(KEY_ID_LEN + SK_LEN, PAYLOAD_LEN);
 
-    const expectedChecksum = blake2b256(Buffer.concat([sigAlg, keyId, sk]));
+    cksumInput = Buffer.concat([sigAlg, keyId, sk]);
+    const expectedChecksum = blake2b256(cksumInput);
     if (!timingSafeEqual(checksum, expectedChecksum)) {
       throw new Error('Minisign secret key checksum mismatch (wrong password or corrupted key)');
     }
@@ -279,6 +281,7 @@ export function parseSecretKey(rawKey: string, password = ''): ParsedSecretKey {
   } finally {
     plain.fill(0);
     keystream?.fill(0);
+    cksumInput?.fill(0);
     pkcs8Der?.fill(0);
   }
 }
@@ -457,17 +460,19 @@ export function generateKeyPair(password?: string): GeneratedKeyPair {
   const keyId = randomBytes(KEY_ID_LEN);
   const pkcs8Der = Buffer.concat([ED25519_PKCS8_PREFIX, seed]);
   let keystream: Buffer | undefined;
+  let sk: Buffer | undefined;
+  let cksumInput: Buffer | undefined;
   const payload = Buffer.alloc(PAYLOAD_LEN);
   try {
     const privateKey = createPrivateKey({ key: pkcs8Der, format: 'der', type: 'pkcs8' });
     const publicKeyBytes = Buffer.from(createPublicKey(privateKey).export({ format: 'der', type: 'spki' }).subarray(-PUB_LEN));
-    const sk = Buffer.concat([seed, publicKeyBytes]);
-    const checksum = blake2b256(Buffer.concat([SIG_ALG, keyId, sk]));
+    sk = Buffer.concat([seed, publicKeyBytes]);
+    cksumInput = Buffer.concat([SIG_ALG, keyId, sk]);
+    const checksum = blake2b256(cksumInput);
 
     keyId.copy(payload, 0);
     sk.copy(payload, KEY_ID_LEN);
     checksum.copy(payload, KEY_ID_LEN + SK_LEN);
-    sk.fill(0);
 
     let bin: Buffer;
     let untrustedComment: string;
@@ -497,6 +502,8 @@ export function generateKeyPair(password?: string): GeneratedKeyPair {
   } finally {
     seed.fill(0);
     pkcs8Der.fill(0);
+    sk?.fill(0);
+    cksumInput?.fill(0);
     payload.fill(0);
     keystream?.fill(0);
   }
