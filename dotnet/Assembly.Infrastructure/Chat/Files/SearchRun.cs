@@ -30,6 +30,8 @@ public sealed class SearchRun : IDisposable
     private readonly List<Task> closing = [];
     private bool disposed;
 
+    internal int ActiveCount { get { lock (gate) return runs.Count; } }
+
     public async Task<SearchResult> PageAsync(string root, SearchArgs args, string connection, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();

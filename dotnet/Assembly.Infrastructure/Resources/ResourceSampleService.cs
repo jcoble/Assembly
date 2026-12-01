@@ -95,12 +95,20 @@ internal sealed partial class ResourceSampleService
         long rss = 0;
         foreach (var pid in attributed)
         {
-            var p = byPid[pid];
+            var p = MeasureFootprint(byPid[pid]);
             cpu += p.CpuPercent;
             footprint += p.PhysicalFootprintBytes;
             rss += p.RssBytes;
         }
         return new ResourceSampleTotalsDto(cpu, footprint, rss, attributed.Count, 0);
+    }
+
+    private LiveProcessInfo MeasureFootprint(LiveProcessInfo process)
+    {
+        var footprint = _system.MeasurePhysicalFootprintBytes(process);
+        return footprint == process.PhysicalFootprintBytes
+            ? process
+            : process with { PhysicalFootprintBytes = footprint };
     }
 
     private HashSet<int> CollectAttributedPids(
@@ -146,6 +154,9 @@ internal sealed partial class ResourceSampleService
         if (!addedAppDescendant && byPid.ContainsKey(_system.OwnPid))
             attributed.Add(_system.OwnPid);
 
+        if (_system.FindAttributedXvfbPid(byPid) is { } xvfbPid && byPid.ContainsKey(xvfbPid))
+            attributed.Add(xvfbPid);
+
         return attributed;
     }
 
@@ -175,6 +186,15 @@ internal sealed partial class ResourceSampleService
             }
         }
 
+        var measured = new Dictionary<int, LiveProcessInfo>();
+        LiveProcessInfo Measured(LiveProcessInfo proc)
+        {
+            if (measured.TryGetValue(proc.Pid, out var cached)) return cached;
+            var resolved = MeasureFootprint(proc);
+            measured[proc.Pid] = resolved;
+            return resolved;
+        }
+
         var sessionsByOwner = new Dictionary<ResourceOwnerRoot, List<LiveProcessInfo>>();
         foreach (var (pid, (owner, _)) in claims)
         {
@@ -184,7 +204,7 @@ internal sealed partial class ResourceSampleService
                 list = [];
                 sessionsByOwner[owner] = list;
             }
-            list.Add(p);
+            list.Add(Measured(p));
         }
 
         var groupsMap = new SortedDictionary<string, List<ResourceSampleSessionDto>>(StringComparer.Ordinal);
@@ -210,13 +230,19 @@ internal sealed partial class ResourceSampleService
 
         var appDescendants = DescendantDistances(appRootPid, children);
         var appPartsRaw = new List<LiveProcessInfo>();
+        var appPartPids = new HashSet<int>();
         foreach (var pid in appDescendants.Keys)
         {
             if (claims.ContainsKey(pid)) continue;
-            if (byPid.TryGetValue(pid, out var p)) appPartsRaw.Add(p);
+            if (byPid.TryGetValue(pid, out var p) && appPartPids.Add(pid)) appPartsRaw.Add(Measured(p));
         }
-        if (appPartsRaw.Count == 0 && byPid.TryGetValue(_system.OwnPid, out var selfProc))
-            appPartsRaw.Add(selfProc);
+        if (appPartsRaw.Count == 0 && byPid.TryGetValue(_system.OwnPid, out var selfProc) && appPartPids.Add(selfProc.Pid))
+            appPartsRaw.Add(Measured(selfProc));
+        if (_system.FindAttributedXvfbPid(byPid) is { } xvfbPid &&
+            !claims.ContainsKey(xvfbPid) &&
+            byPid.TryGetValue(xvfbPid, out var xvfbProc) &&
+            appPartPids.Add(xvfbPid))
+            appPartsRaw.Add(Measured(xvfbProc));
 
         var appParts = appPartsRaw
             .OrderBy(p => p.Pid == appRootPid ? 0 : 1)
@@ -238,7 +264,8 @@ internal sealed partial class ResourceSampleService
         var attributed = new HashSet<int>();
         foreach (var (pid, (owner, _)) in claims)
         {
-            if (!byPid.TryGetValue(pid, out var p)) continue;
+            if (!byPid.TryGetValue(pid, out var raw)) continue;
+            var p = Measured(raw);
             attributed.Add(pid);
             var category = CategoryForClaimed(owner);
             var cur = categoryBuckets[category];
@@ -266,7 +293,7 @@ internal sealed partial class ResourceSampleService
         long totalRss = 0;
         foreach (var pid in attributed)
         {
-            var p = byPid[pid];
+            var p = Measured(byPid[pid]);
             totalCpu += p.CpuPercent;
             totalFootprint += p.PhysicalFootprintBytes;
             totalRss += p.RssBytes;
@@ -369,6 +396,7 @@ internal sealed partial class ResourceSampleService
         var runConfigs = termList.Count(t => t.ExitCode is null && !string.IsNullOrWhiteSpace(t.Command));
         var exitedTerms = termList.Count(t => t.ExitCode is not null);
 
+        var gc = GC.GetGCMemoryInfo();
         return new ResourceDiagnosticsDto(
             Conversations: new ResourceConversationDiagnosticsDto(
                 DurableSessionRows: durableRows,
@@ -393,7 +421,20 @@ internal sealed partial class ResourceSampleService
                 ExitedSessionsRetained: exitedTerms),
             Streams: new ResourceStreamDiagnosticsDto(0, 0, 0, 0),
             LanguageServers: new ResourceLanguageServerDiagnosticsDto(0),
-            Browser: new ResourceBrowserDiagnosticsDto(0));
+            Browser: new ResourceBrowserDiagnosticsDto(0),
+            Gc: new ResourceGcDiagnosticsDto(
+                TotalMemoryBytes: GC.GetTotalMemory(forceFullCollection: false),
+                HeapSizeBytes: gc.HeapSizeBytes,
+                FragmentedBytes: gc.FragmentedBytes,
+                TotalCommittedBytes: gc.TotalCommittedBytes,
+                MemoryLoadBytes: gc.MemoryLoadBytes,
+                HighMemoryLoadThresholdBytes: gc.HighMemoryLoadThresholdBytes,
+                TotalAvailableMemoryBytes: gc.TotalAvailableMemoryBytes,
+                PinnedObjectsCount: gc.PinnedObjectsCount,
+                Gen0Collections: GC.CollectionCount(0),
+                Gen1Collections: GC.CollectionCount(1),
+                Gen2Collections: GC.CollectionCount(2),
+                PauseTimePercentage: gc.PauseTimePercentage));
     }
 
     private bool TableExists(string name, CancellationToken ct) =>
@@ -458,6 +499,7 @@ internal sealed partial class ResourceSampleService
         if (process.Name == "com.apple.WebKit.WebContent") return "Web content";
         if (process.Name == "com.apple.WebKit.Networking") return "Networking";
         if (process.Name == "com.apple.WebKit.GPU") return "Graphics and Media";
+        if (string.Equals(process.Name, "Xvfb", StringComparison.OrdinalIgnoreCase)) return "Display server (Xvfb)";
         var lower = process.Name.ToLowerInvariant();
         if (lower.Contains("webview", StringComparison.Ordinal) ||
             lower.Contains("webkit", StringComparison.Ordinal) ||
@@ -489,6 +531,7 @@ internal sealed partial class ResourceSampleService
             "AutoFillPanelService" or "com.apple.AutoFillPanel" => "AutoFill",
             _ when process.Name.StartsWith("WebKitWebProces", StringComparison.Ordinal) => "WebContent",
             _ when process.Name.StartsWith("WebKitNetworkPr", StringComparison.Ordinal) => "Networking",
+            _ when string.Equals(process.Name, "Xvfb", StringComparison.OrdinalIgnoreCase) => "Graphics and Media/GPU",
             _ => "Unknown / unattributed"
         };
     }

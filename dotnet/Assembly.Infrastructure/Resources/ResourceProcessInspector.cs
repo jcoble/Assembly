@@ -28,6 +28,8 @@ internal interface IResourceProcessSystem
     bool IsAlive(int pid);
     (bool Ok, int Errno, string Error) SendSignal(int pid, int signal);
     Task<string?> RunGitAsync(string workingDirectory, IReadOnlyList<string> args, CancellationToken ct);
+    long MeasurePhysicalFootprintBytes(LiveProcessInfo process) => process.PhysicalFootprintBytes;
+    int? FindAttributedXvfbPid(IReadOnlyDictionary<int, LiveProcessInfo> byPid) => null;
 }
 
 /// <summary>
@@ -59,8 +61,7 @@ internal sealed partial class UnixResourceProcessSystem : IResourceProcessSystem
         {
             ct.ThrowIfCancellationRequested();
             if (ParsePsRow(rawLine) is not { } parsed) continue;
-            var footprint = MeasurePhysicalFootprintBytes(parsed.Pid, parsed.Name, parsed.RssBytes);
-            list.Add(parsed with { PhysicalFootprintBytes = footprint });
+            list.Add(parsed);
         }
         return list;
     }
@@ -210,7 +211,20 @@ internal sealed partial class UnixResourceProcessSystem : IResourceProcessSystem
         return string.IsNullOrWhiteSpace(leaf) ? "process" : leaf;
     }
 
-    private static long MeasurePhysicalFootprintBytes(int pid, string name, long rssBytes)
+    public long MeasurePhysicalFootprintBytes(LiveProcessInfo process) =>
+        MeasurePhysicalFootprintBytes(process.Pid, process.RssBytes);
+
+    public int? FindAttributedXvfbPid(IReadOnlyDictionary<int, LiveProcessInfo> byPid)
+    {
+        if (!OperatingSystem.IsLinux()) return null;
+        return ResolveXvfbPid(
+            Environment.GetEnvironmentVariable("DISPLAY"),
+            OwnPid,
+            byPid,
+            TryReadTextFile);
+    }
+
+    internal static long MeasurePhysicalFootprintBytes(int pid, long rssBytes)
     {
         if (OperatingSystem.IsMacOS())
         {
@@ -220,31 +234,99 @@ internal sealed partial class UnixResourceProcessSystem : IResourceProcessSystem
             return rssBytes;
         }
 
-        if (OperatingSystem.IsLinux() && name.StartsWith("WebKitWebProces", StringComparison.Ordinal))
-        {
-            if (TryReadLinuxPssBytes(pid) is { } pss) return pss;
-        }
+        if (OperatingSystem.IsLinux() && TryReadLinuxFootprintBytes(pid) is { } footprint)
+            return footprint;
 
         return rssBytes;
     }
 
-    private static long? TryReadLinuxPssBytes(int pid)
+    internal static long? TryReadLinuxFootprintBytes(int pid)
     {
+        if (!OperatingSystem.IsLinux() || pid <= 0) return null;
         try
         {
-            foreach (var line in File.ReadLines($"/proc/{pid}/smaps_rollup"))
-            {
-                if (!line.StartsWith("Pss:", StringComparison.Ordinal)) continue;
-                var parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-                if (parts.Length >= 2 && long.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var kb))
-                    return kb * 1024L;
-                break;
-            }
+            return ParseLinuxSmapsRollupBytes(File.ReadLines($"/proc/{pid}/smaps_rollup"));
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
+            return null;
+        }
+    }
+
+    internal static long? ParseLinuxSmapsRollupBytes(IEnumerable<string> lines)
+    {
+        long? pssKb = null;
+        long swapPssKb = 0;
+        foreach (var line in lines)
+        {
+            if (line.StartsWith("Pss:", StringComparison.Ordinal))
+            {
+                if (TryParseProcKb(line, out var kb)) pssKb = kb;
+            }
+            else if (line.StartsWith("SwapPss:", StringComparison.Ordinal))
+            {
+                if (TryParseProcKb(line, out var kb)) swapPssKb = kb;
+            }
+        }
+        return pssKb is { } pss ? checked((pss + swapPssKb) * 1024L) : null;
+    }
+
+    internal static int? ParseLocalDisplayNumber(string? display)
+    {
+        if (string.IsNullOrWhiteSpace(display)) return null;
+        var trimmed = display.Trim();
+        if (!trimmed.StartsWith(':')) return null;
+        var rest = trimmed[1..];
+        var dot = rest.IndexOf('.');
+        var numPart = dot >= 0 ? rest[..dot] : rest;
+        if (dot >= 0 && !int.TryParse(rest[(dot + 1)..], NumberStyles.None, CultureInfo.InvariantCulture, out _))
+            return null;
+        return int.TryParse(numPart, NumberStyles.None, CultureInfo.InvariantCulture, out var displayNumber)
+            ? displayNumber
+            : null;
+    }
+
+    internal static int? ResolveXvfbPid(
+        string? display,
+        int ownPid,
+        IReadOnlyDictionary<int, LiveProcessInfo> byPid,
+        Func<string, string?> readText)
+    {
+        if (ParseLocalDisplayNumber(display) is not { } displayNumber) return null;
+        var ownUser = byPid.TryGetValue(ownPid, out var self) ? self.User : null;
+
+        if (readText($"/tmp/.X{displayNumber}-lock") is { } lockText &&
+            int.TryParse(lockText.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var lockPid) &&
+            byPid.TryGetValue(lockPid, out var lockedProc) &&
+            IsAttributedXvfbProcess(lockedProc, ownUser))
+            return lockPid;
+
+        var displayArg = $":{displayNumber}";
+        foreach (var proc in byPid.Values)
+        {
+            if (!IsAttributedXvfbProcess(proc, ownUser)) continue;
+            var tokens = proc.CommandLine.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (tokens.Any(t => string.Equals(t, displayArg, StringComparison.Ordinal)))
+                return proc.Pid;
         }
         return null;
+    }
+
+    private static bool IsAttributedXvfbProcess(LiveProcessInfo proc, string? ownUser) =>
+        string.Equals(proc.Name, "Xvfb", StringComparison.OrdinalIgnoreCase) &&
+        (string.IsNullOrWhiteSpace(ownUser) || string.Equals(proc.User, ownUser, StringComparison.Ordinal));
+
+    private static bool TryParseProcKb(string line, out long kb)
+    {
+        kb = 0;
+        var parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        return parts.Length >= 2 && long.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out kb);
+    }
+
+    private static string? TryReadTextFile(string path)
+    {
+        try { return File.ReadAllText(path); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return null; }
     }
 
     private static bool TryTakeToken(ref ReadOnlySpan<char> span, out ReadOnlySpan<char> token)

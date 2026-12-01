@@ -6,6 +6,13 @@ public sealed class DirectoryGeneration
     public static DirectoryGeneration Shared { get; } = new();
     private readonly object gate = new();
     private readonly Dictionary<string, Root> roots = new(StringComparer.Ordinal);
+    internal int ActiveWatcherCount { get { lock (gate) return roots.Count; } }
+    internal int ActiveLeaseCount { get { lock (gate) return roots.Values.Sum(root => root.Leases); } }
+    internal bool IsWatching(string root)
+    {
+        var normalized = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+        lock (gate) return roots.ContainsKey(normalized);
+    }
     internal sealed class Root(string id, FileSystemWatcher watcher)
     {
         public readonly string Id = id;

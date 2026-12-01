@@ -69,13 +69,28 @@ internal sealed record ResourceLanguageServerDiagnosticsDto(int RunningProcesses
 
 internal sealed record ResourceBrowserDiagnosticsDto(int NativeViews);
 
+internal sealed record ResourceGcDiagnosticsDto(
+    long TotalMemoryBytes,
+    long HeapSizeBytes,
+    long FragmentedBytes,
+    long TotalCommittedBytes,
+    long MemoryLoadBytes,
+    long HighMemoryLoadThresholdBytes,
+    long TotalAvailableMemoryBytes,
+    long PinnedObjectsCount,
+    int Gen0Collections,
+    int Gen1Collections,
+    int Gen2Collections,
+    double PauseTimePercentage);
+
 internal sealed record ResourceDiagnosticsDto(
     ResourceConversationDiagnosticsDto Conversations,
     ResourceDatabaseDiagnosticsDto Database,
     ResourceTerminalDiagnosticsDto Terminals,
     ResourceStreamDiagnosticsDto Streams,
     ResourceLanguageServerDiagnosticsDto LanguageServers,
-    ResourceBrowserDiagnosticsDto Browser);
+    ResourceBrowserDiagnosticsDto Browser,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ResourceGcDiagnosticsDto? Gc = null);
 
 internal sealed record ResourceSampleSessionDto(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? OwnedId,
