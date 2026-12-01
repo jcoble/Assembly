@@ -131,6 +131,10 @@ fn parses_slot_and_select_session_ipc_messages() {
             url: "https://github.com/login/oauth/authorize?state=abc".into(),
         }
     );
+
+    let signed_in: HybridIpcMessage =
+        serde_json::from_str(r#"{"t":"provider_signed_in"}"#).unwrap();
+    assert_eq!(signed_in, HybridIpcMessage::ProviderSignedIn);
 }
 
 #[test]

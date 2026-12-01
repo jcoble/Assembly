@@ -466,3 +466,27 @@ fi
 [[ ! -e "$old/curl-calls.jsonl" ]] || { echo "FAIL a repair with nothing to repair read the network: $(cat "$old/curl-calls.jsonl")"; exit 1; }
 [[ "$(sha256sum "$old/agents.json" | cut -d' ' -f1)" == "$repair_descriptor" ]]
 echo "ok   a repair request fetches nothing and changes nothing when only an owner's own entry is missing its adapter"
+
+# When the Antigravity CLI (`agy`) is installed, agents-file.sh registers it alongside Claude Code and Codex.
+agy_profile="$tmp/agy-profile"
+mkdir -p "$agy_profile" "$tmp/agy-home/.local/bin"
+printf '#!/bin/sh\nexit 0\n' >"$tmp/agy-home/.local/bin/agy"
+chmod +x "$tmp/agy-home/.local/bin/agy"
+if ! env -u CODEX_HOME HOME="$tmp/agy-home" PATH="$tmp/bin:/usr/bin:/bin" \
+  bash "$here/../dotnet/scripts/agents-file.sh" "$agy_profile/adapters" "$agy_profile/agents.json" "$tmp/releases/assembly-providers-202-1" 2>"$agy_profile/err"; then
+  echo "FAIL agy registration failed: $(cat "$agy_profile/err")"; exit 1
+fi
+python3 -I - "$agy_profile/agents.json" "$tmp/agy-home/.local/bin/agy" <<'PY'
+import json, sys
+agents = json.load(open(sys.argv[1]))
+by_id = {agent["id"]: agent for agent in agents}
+agy = by_id["antigravity"]
+assert agents[0]["id"] == "antigravity", agents
+assert agy["vendorFamily"] == "antigravity", agy
+assert agy["name"] == "Antigravity", agy
+assert agy["command"] == sys.argv[2], agy
+assert agy["args"] == ["acp"], agy
+assert agy["cli"] == sys.argv[2], agy
+assert "claude" in by_id and "codex" in by_id, by_id
+PY
+echo "ok   installed agy CLI is registered first as Antigravity alongside Claude Code and Codex"

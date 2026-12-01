@@ -17,12 +17,12 @@
   let { initialSection = null, onClose, remoteConnections }: Props = $props();
 
   let open = $state(true);
-  let activeSection = $state('appearance');
+  let activeSection = $state('plugins');
   let query = $state('');
 
   $effect(() => {
     if (initialSection) {
-      activeSection = initialSection;
+      activeSection = initialSection === 'updates' ? 'general' : initialSection;
       query = '';
     }
   });

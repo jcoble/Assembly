@@ -3,14 +3,13 @@
  * and card grouping extracted cleanly from `SettingsDialog.svelte`.
  */
 
-import Download from '@lucide/svelte/icons/download';
 import Palette from '@lucide/svelte/icons/palette';
-import Puzzle from '@lucide/svelte/icons/puzzle';
 import Server from '@lucide/svelte/icons/server';
 import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
 import Sparkles from '@lucide/svelte/icons/sparkles';
 import SquareTerminal from '@lucide/svelte/icons/square-terminal';
 import Type from '@lucide/svelte/icons/type';
+import Zap from '@lucide/svelte/icons/zap';
 import type { Component } from 'svelte';
 
 export interface SettingsSectionMeta {
@@ -40,14 +39,13 @@ export const TERMINAL_APP_ITEMS = [
 ];
 
 export const SETTINGS_SECTIONS: SettingsSectionMeta[] = [
+  { id: 'plugins', group: 'Setup', label: 'Providers', icon: Zap },
+  { id: 'connections', group: 'Setup', label: 'Connections', icon: Server },
   { id: 'appearance', group: 'Interface', label: 'Appearance', icon: Palette },
   { id: 'editor', group: 'Workspace', label: 'Editor', icon: Type },
   { id: 'terminal', group: 'Workspace', label: 'Terminal', icon: SquareTerminal },
   { id: 'general', group: 'Application', label: 'General', icon: SlidersHorizontal },
-  { id: 'connections', group: 'Application', label: 'Connections', icon: Server },
-  { id: 'updates', group: 'Application', label: 'Updates', icon: Download },
   { id: 'agents', group: 'Application', label: 'Agents', icon: Sparkles },
-  { id: 'plugins', group: 'Application', label: 'Plugins and Providers', icon: Puzzle },
   { id: 'helper', group: 'Application', label: 'Utility model', icon: Sparkles }
 ];
 
@@ -71,26 +69,10 @@ export const SETTINGS_ROWS: SettingsRowMeta[] = [
   {
     id: 'providers',
     section: 'plugins',
-    card: 'Providers',
+    card: 'AI Subscriptions',
     title: 'Providers',
-    description: 'Each agent Assembly can run, its sign-in state and models.',
-    keywords: 'providers agents models sign in acp'
-  },
-  {
-    id: 'api-endpoints',
-    section: 'plugins',
-    card: 'API endpoints',
-    title: 'API endpoints',
-    description: 'API models reached through an endpoint.',
-    keywords: 'api keys keyring openrouter ollama'
-  },
-  {
-    id: 'plugins',
-    section: 'plugins',
-    card: 'Plugins',
-    title: 'Plugins',
-    description: 'Installed plugins.',
-    keywords: 'plugins tools extensions'
+    description: 'Turn on the AI subscriptions you use across This Mac and your connected machines.',
+    keywords: 'providers agents models sign in subscriptions'
   },
   {
     id: 'remote-connections',
@@ -256,34 +238,34 @@ export const SETTINGS_ROWS: SettingsRowMeta[] = [
   },
   {
     id: 'app-update-check',
-    section: 'updates',
-    card: 'Assembly',
+    section: 'general',
+    card: 'Updates',
     title: 'Check for updates',
     description: 'Look for a newer signed Assembly release.',
-    keywords: 'version release upgrade'
+    keywords: 'version release upgrade updates'
   },
   {
     id: 'app-update-install',
-    section: 'updates',
-    card: 'Assembly',
+    section: 'general',
+    card: 'Updates',
     title: 'Install update',
     description: 'Download, verify, install and restart Assembly.',
-    keywords: 'download restart upgrade'
+    keywords: 'download restart upgrade updates'
   },
   {
     id: 'provider-updates',
-    section: 'updates',
-    card: 'Provider adapters',
-    title: 'ACP provider adapters',
-    description: 'Check for signed adapter updates without replacing Assembly.',
+    section: 'general',
+    card: 'Updates',
+    title: 'Provider updates',
+    description: 'Manage background updates for connected provider runtimes.',
     keywords: 'agents acp adapters provider update'
   },
   {
     id: 'provider-cli-updates',
-    section: 'updates',
-    card: 'Provider CLIs',
-    title: 'Installed provider CLIs',
-    description: 'Read and update the command-line tools on this machine.',
+    section: 'general',
+    card: 'Updates',
+    title: 'Installed CLIs',
+    description: 'Inspect or manually update command-line tools on this machine.',
     keywords: 'cli command line provider version update'
   },
   {

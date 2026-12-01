@@ -11,6 +11,7 @@ mod linux_focus;
 mod linux_passthrough;
 mod native_surface;
 pub mod native_view_id;
+mod passthrough_ipc;
 pub mod passthrough_surface;
 pub mod shared_webview;
 pub mod view_state;

@@ -97,11 +97,12 @@ internal sealed partial class RemoteMachine : IMachine, IAsyncDisposable
                 && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
             var id = Field("id"); var name = Field("name"); var target = Field("targetId");
             var account = Field("accountContext"); var providerTarget = Field("providerTargetId");
+            var icon = Field("icon");
             if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(name) || target is null || target.Length != 64
                 || target.Any(c => c is not (>= '0' and <= '9' or >= 'a' and <= 'f'))
                 || !AccountContext.IsValid(account) || providerTarget != id + "/" + account)
                 throw new CallFailed("incompatible backend");
-            agents.Add(new(id, name, TargetPrefix + target, account, providerTarget));
+            agents.Add(new(id, name, TargetPrefix + target, account, providerTarget, icon ?? Assembly.Application.Common.Acp.ProviderGlyph.Of(id)));
         }
         await _socketSend.WaitAsync(cancellationToken);
         try
