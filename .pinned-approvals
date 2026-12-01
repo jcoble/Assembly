@@ -10,3 +10,6 @@ deleted app/scripts/guards-allowed.txt by:jesse
 # TSK-1722: Jesse approved locking web/scripts/guard-frontend.ts (FSD v2.1 + locked TIMER_ALLOWLIST + RAF_ALLOWLIST + Promise guard).
 93c2f84c3060e6090f350327ce06b538d62416f5 scripts/locked-paths.txt by:jesse
 62311144b99363cd4c54d23786dd182fb757bb22 web/scripts/guard-frontend.ts by:jesse
+# Jesse approved locking agent instruction files (AGENTS.md, **/AGENTS.md, CLAUDE.md, GEMINI.md) and adding the hard AGY sub-agent/agy -p TOS safety block.
+7358952ed119dc64f2725241ef157aecf4e6c218 scripts/locked-paths.txt by:jesse
+79d6076d1d378928452875b54846a72f0bef0224 AGENTS.md by:jesse

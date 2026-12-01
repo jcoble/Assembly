@@ -27,18 +27,21 @@ public sealed partial class EngineCommands
     private readonly MessageExpiryPolicy _expiryPolicy;
     private readonly Action<IWriteScope, CommandContext, StartSession>? _projectStart;
     private readonly Func<string, string>? _accountContext;
+    private readonly Func<string, string?>? _resolveVendorFamily;
     private readonly Func<IWriteScope, CommandContext, Effect, EffectReceipt, MessageDelivery?, MessageOutcome?>? _projectCompletion;
 
     public EngineCommands(string machine, SessionLimits limits, Func<int>? messageLimit = null,
         Action<IWriteScope, CommandContext, StartSession>? projectStart = null, Func<string, string>? accountContext = null,
         Func<IWriteScope, CommandContext, Effect, EffectReceipt, MessageDelivery?, MessageOutcome?>? projectCompletion = null, MessageExpiryPolicy? expiryPolicy = null,
-        Func<string, string, bool>? isConfiguredProvider = null, ISessionProjectProjection? projectProjection = null)
+        Func<string, string, bool>? isConfiguredProvider = null, ISessionProjectProjection? projectProjection = null,
+        Func<string, string?>? resolveVendorFamily = null)
     {
         _machine = machine;
         _projectProjection = projectProjection;
         _isConfiguredProvider = isConfiguredProvider;
         _projectStart = projectStart;
         _accountContext = accountContext;
+        _resolveVendorFamily = resolveVendorFamily;
         _projectCompletion = projectCompletion;
         _expiryPolicy = expiryPolicy ?? new();
         ArgumentNullException.ThrowIfNull(limits);
