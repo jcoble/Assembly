@@ -21,6 +21,7 @@ import {
   type ProviderRecord,
   type ProviderSignInOperation
 } from './providerRecord';
+import { ProviderAutoCheckCoordinator } from './providerAutoCheck';
 
 function nextCommandId(prefix: string): string {
   return typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
@@ -38,7 +39,11 @@ class ProviderDirectoryStore {
   #readScopes = new Map<string, AbortScope>();
   #checkScopes = new Map<string, AbortScope>();
   #commandScope = createAbortScope();
-  #autoCheckedTargets = new Set<string>();
+  #autoCheck = new ProviderAutoCheckCoordinator({
+    checkProvider: (args) => this.checkProvider(args),
+    getRecord: (machine, entityId) =>
+      this.list.find((record) => record.machine === machine && record.entityId === entityId) ?? null
+  });
 
   get disabledIds(): ReadonlySet<string> {
     const raw = preferencesStore.get(PREFERENCE_KEYS.disabledProviders);
@@ -62,7 +67,8 @@ class ProviderDirectoryStore {
 
   /**
    * Event-driven, zero-CPU lazy check: triggers `check_provider` at most once per
-   * `(machine, entityId)` when no cached Engine probe (`checkedMs`) exists yet.
+   * `(machine, entityId)` when no cached Engine probe (`checkedMs`) exists yet,
+   * and recovers when an initial command is rejected (e.g. `version_conflict`).
    */
   async ensureChecked(args: {
     entityId: string;
@@ -70,23 +76,7 @@ class ProviderDirectoryStore {
     record?: ProviderRecord | null;
     signal?: AbortSignal;
   }): Promise<void> {
-    if (!args.machine || !args.entityId) return;
-    if (args.record && (args.record.checkedMs !== null || args.record.authState === 'checking')) {
-      return;
-    }
-    const key = `${args.machine}::${args.entityId}`;
-    if (this.#autoCheckedTargets.has(key)) return;
-    this.#autoCheckedTargets.add(key);
-    try {
-      await this.checkProvider({
-        entityId: args.entityId,
-        machine: args.machine,
-        expectedVersion: args.record?.version ?? 0,
-        signal: args.signal
-      });
-    } catch {
-      this.#autoCheckedTargets.delete(key);
-    }
+    await this.#autoCheck.ensureChecked(args);
   }
 
   get list(): ProviderRecord[] {
@@ -151,6 +141,7 @@ class ProviderDirectoryStore {
   }
 
   watchMachine(machine: string): () => void {
+    this.#autoCheck.clearRejectedForMachine(machine);
     return engineStreamStore.watchScope({ machine, topic: 'providers', key: null });
   }
 
@@ -266,6 +257,7 @@ class ProviderDirectoryStore {
     }
     this.#checkScopes.clear();
     this.#commandScope.dispose();
+    this.#autoCheck.reset();
   }
 }
 

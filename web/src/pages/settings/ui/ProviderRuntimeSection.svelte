@@ -32,40 +32,43 @@
   let saving = $state(false);
   let binaryPath = $state('');
   let configHome = $state('');
-  let launchArgsText = $state('');
   let errorMessage = $state('');
   let savedNote = $state('');
+  let targetGeneration = 0;
 
   const targetKey = $derived(`${machine}::${provider}`);
 
   const originalBinary = $derived(runtime?.settings.binaryPath ?? '');
   const originalConfigHome = $derived(runtime?.settings.configHome ?? '');
   const shadowHome = $derived(runtime?.settings.shadowHome ?? '');
-  const originalLaunchArgs = $derived((runtime?.settings.launchArguments ?? []).join(' '));
+  const launchArguments = $derived(runtime?.settings.launchArguments ?? []);
 
   const dirty = $derived(
     runtime !== null &&
-      (binaryPath.trim() !== originalBinary ||
-        configHome.trim() !== originalConfigHome ||
-        launchArgsText.trim() !== originalLaunchArgs)
+      (binaryPath.trim() !== originalBinary || configHome.trim() !== originalConfigHome)
   );
 
   $effect(() => {
     void targetKey;
     const targetMachine = machine;
     const targetProvider = provider;
-    if (!targetMachine || !targetProvider) return;
     return untrack(() => {
+      readScope.next();
+      saveScope.next();
+      targetGeneration += 1;
+      const generation = targetGeneration;
       runtime = null;
+      loading = false;
+      saving = false;
       binaryPath = '';
       configHome = '';
-      launchArgsText = '';
       errorMessage = '';
       savedNote = '';
-      void loadRuntime(targetMachine, targetProvider);
+      if (!targetMachine || !targetProvider) return;
+      void loadRuntime(targetMachine, targetProvider, generation);
       return subscribeProviderRuntime(targetMachine, () => {
         if (!dirty && !saving) {
-          void loadRuntime(targetMachine, targetProvider);
+          void loadRuntime(targetMachine, targetProvider, generation);
         }
       });
     });
@@ -73,13 +76,19 @@
 
   $effect(() =>
     untrack(() => () => {
+      targetGeneration += 1;
       readScope.dispose();
       saveScope.dispose();
     })
   );
 
-  async function loadRuntime(targetMachine: string, targetProvider: string): Promise<void> {
+  async function loadRuntime(
+    targetMachine: string,
+    targetProvider: string,
+    generation: number
+  ): Promise<void> {
     const signal = readScope.next();
+    const expectedTarget = `${targetMachine}::${targetProvider}`;
     loading = true;
     errorMessage = '';
     try {
@@ -87,30 +96,33 @@
         { machine: targetMachine, provider: targetProvider },
         { signal, key: `providers:runtime:${targetMachine}:${targetProvider}` }
       );
-      if (signal.aborted) return;
+      if (signal.aborted || generation !== targetGeneration || targetKey !== expectedTarget) return;
       runtime = data;
       binaryPath = data.settings.binaryPath ?? '';
       configHome = data.settings.configHome ?? '';
-      launchArgsText = (data.settings.launchArguments ?? []).join(' ');
     } catch (error) {
-      if (!signal.aborted && !isSocketAbort(error)) {
+      if (!signal.aborted && generation === targetGeneration && !isSocketAbort(error)) {
         errorMessage = presentError(error).summary;
       }
     } finally {
-      if (!signal.aborted) loading = false;
+      if (!signal.aborted && generation === targetGeneration) loading = false;
     }
   }
 
   function handleReset(): void {
     binaryPath = originalBinary;
     configHome = originalConfigHome;
-    launchArgsText = originalLaunchArgs;
     errorMessage = '';
     savedNote = '';
   }
 
   async function handleSave(): Promise<void> {
-    if (!runtime || saving || !dirty) return;
+    const activeRuntime = runtime;
+    if (!activeRuntime || saving || !dirty) return;
+    const targetMachine = machine;
+    const targetProvider = provider;
+    const expectedTarget = `${targetMachine}::${targetProvider}`;
+    const generation = targetGeneration;
     const signal = saveScope.next();
     saving = true;
     errorMessage = '';
@@ -118,36 +130,31 @@
     try {
       const nextBinary = binaryPath.trim() || null;
       const nextHome = configHome.trim() || null;
-      const nextLaunchArgs = launchArgsText
-        .trim()
-        .split(/\s+/)
-        .filter((part) => part.length > 0);
       const saved = await saveProviderRuntime(
         {
-          machine,
-          provider,
-          expectedRevision: runtime.revision,
+          machine: targetMachine,
+          provider: targetProvider,
+          expectedRevision: activeRuntime.revision,
           settings: {
             binaryPath: nextBinary,
             configHome: nextHome,
-            shadowHome: runtime.settings.shadowHome ?? null,
-            launchArguments: nextLaunchArgs
+            shadowHome: activeRuntime.settings.shadowHome ?? null,
+            launchArguments: [...(activeRuntime.settings.launchArguments ?? [])]
           }
         },
         { signal }
       );
-      if (signal.aborted) return;
+      if (signal.aborted || generation !== targetGeneration || targetKey !== expectedTarget) return;
       runtime = saved;
       binaryPath = saved.settings.binaryPath ?? '';
       configHome = saved.settings.configHome ?? '';
-      launchArgsText = (saved.settings.launchArguments ?? []).join(' ');
       savedNote = 'Saved';
     } catch (error) {
-      if (!signal.aborted && !isSocketAbort(error)) {
+      if (!signal.aborted && generation === targetGeneration && !isSocketAbort(error)) {
         errorMessage = presentError(error).summary;
       }
     } finally {
-      if (!signal.aborted) saving = false;
+      if (!signal.aborted && generation === targetGeneration) saving = false;
     }
   }
 </script>
@@ -202,18 +209,29 @@
 
       <div class="flex flex-col gap-2 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between">
         <div class="flex min-w-0 flex-col gap-0.5">
-          <label for={`args-${provider}`} class="text-[12.5px] font-medium">Launch arguments</label>
+          <span class="text-[12.5px] font-medium">Launch arguments</span>
           <span class="text-[11.5px] text-[var(--color-text-3)]">
-            Extra space-separated flags passed on session start.
+            Managed by the adapter descriptor (read-only).
           </span>
         </div>
-        <Input
-          id={`args-${provider}`}
-          bind:value={launchArgsText}
-          placeholder="None"
-          disabled={saving}
-          class="h-8 font-mono text-[12px] sm:w-[250px]"
-        />
+        <div
+          class="flex flex-wrap items-center gap-1 sm:max-w-[250px] sm:justify-end"
+          data-testid="provider-runtime-launch-args"
+          aria-readonly="true"
+        >
+          {#if launchArguments.length > 0}
+            {#each launchArguments as arg, index (index)}
+              <code
+                class="border-border/60 bg-muted/40 max-w-full truncate rounded border px-1.5 py-0.5 font-mono text-[11.5px] text-[var(--color-text-2)]"
+                title={arg}
+              >
+                {arg}
+              </code>
+            {/each}
+          {:else}
+            <span class="font-mono text-[12px] text-[var(--color-text-3)]">None</span>
+          {/if}
+        </div>
       </div>
 
       {#if shadowHome}
