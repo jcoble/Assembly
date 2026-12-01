@@ -7,8 +7,9 @@ using Org.BouncyCastle.Crypto.Signers;
 namespace Assembly.Infrastructure.Remote.Install;
 
 /// <summary>
-/// Checks a release signature made by <c>tauri signer sign</c>: a base64 envelope around Minisign text, with the BLAKE2b
-/// prehash and the signed trusted comment both required. The old app's key, so the same secret signs for this one.
+/// Checks a base64-wrapped Minisign release signature produced by <c>scripts/sign-release.ts</c>: a base64 envelope
+/// around Minisign text, with the BLAKE2b prehash and the signed trusted comment both required. The old app's key, so
+/// the same secret signs for this one.
 /// </summary>
 internal static class RemoteReleaseTrust
 {
