@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Native GPUI window on a private Xvfb display. Run from this lane's checkout.
+# Native GPUI hybrid window on a private Xvfb display (ASSEMBLY_HYBRID_SHELL defaults to 1; set 0/false to opt out).
+# Run from this lane's checkout.
 # scripts/bench.sh up does all of the below and more (accessibility, a window manager, the machine and both projects,
 # logins) and is the usual way to start it; journeys (scripts/journey.sh) then drive it by accessibility id.
 # By hand: ulimit -n 65536, then build first, only when sources change (one build at a time, after free -g):
@@ -50,8 +51,25 @@ ensure_profile_unlocked() {
 
 stop() {
   # The app owns its backend; closing its stdin also stops it after a force quit.
-  for pid in "${app:-}" "${backend:-}" "${vite:-}" "${xvfb:-}"; do
+  for name in app backend vite xvfb; do
+    pid=${!name:-}
     [ -n "$pid" ] || continue
+    if [ "$name" = vite ]; then
+      # Vite runs under setsid pnpm ..., so signal its whole process group to stop child node/vite processes too.
+      if kill -0 -- "-$pid" 2>/dev/null || kill -0 "$pid" 2>/dev/null; then
+        kill -- "-$pid" 2>/dev/null || kill "$pid" 2>/dev/null || true
+        for _ in {1..100}; do
+          kill -0 -- "-$pid" 2>/dev/null || kill -0 "$pid" 2>/dev/null || break
+          sleep 0.2
+        done
+        if kill -0 -- "-$pid" 2>/dev/null || kill -0 "$pid" 2>/dev/null; then
+          echo "pid $pid is still present; state kept at $state" >&2
+          return 1
+        fi
+      fi
+      echo "pid $pid is gone"
+      continue
+    fi
     if kill -0 "$pid" 2>/dev/null; then
       kill "$pid"
       for _ in {1..100}; do
@@ -95,7 +113,7 @@ case "${1:-}" in
       esac
       shift
     done
-    trap 'echo "ui-check: start failed at: $BASH_COMMAND (logs: $home/xvfb.log, $home/app.log)" >&2' ERR
+    trap 'echo "ui-check: start failed at: $BASH_COMMAND (logs: $home/xvfb.log, $home/vite.log, $home/app.log)" >&2' ERR
     profile_root=$(realpath -- "$root")
     profile_name=$(basename "$profile_root" | LC_ALL=C sed 's/[^a-zA-Z0-9-]/-/g')
     profile_hash=$(printf '%s' "$profile_root" | sha256sum)
@@ -182,29 +200,35 @@ JSON
     [ -s "$home/display" ]
     export DISPLAY=:$(cat "$home/display")
     printf 'DISPLAY=%s\n' "$DISPLAY" >> "$state"
-    if [ "${ASSEMBLY_HYBRID_SHELL:-0}" = 1 ] || [ "${ASSEMBLY_HYBRID_SHELL:-}" = true ]; then
-      export ASSEMBLY_HYBRID_SHELL=1
-      if [ "$release_mode" = 1 ]; then
+    hybrid_shell=${ASSEMBLY_HYBRID_SHELL:-1}
+    case "$hybrid_shell" in
+      0|false|FALSE|False|no|NO|No)
         unset ASSEMBLY_WEBVIEW_URL ASSEMBLY_HYBRID_URL
-      else
-        hybrid_port=${ASSEMBLY_HYBRID_PORT:-$((5180 + ${LANE_NUMBER:-0}))}
-        if [ ! -d "$root/web/node_modules" ]; then
-          pnpm --dir "$root/web" install --frozen-lockfile --prefer-offline > "$home/vite-install.log" 2>&1
-        fi
-        setsid pnpm --dir "$root/web" dev --host 127.0.0.1 --port "$hybrid_port" --strictPort > "$home/vite.log" 2>&1 < /dev/null &
-        vite=$!
-        printf 'vite=%s\n' "$vite" >> "$state"
-        for _ in {1..150}; do
-          curl -fsS "http://127.0.0.1:$hybrid_port/" >/dev/null 2>&1 && break
+        ;;
+      *)
+        export ASSEMBLY_HYBRID_SHELL=1
+        if [ "$release_mode" = 1 ]; then
+          unset ASSEMBLY_WEBVIEW_URL ASSEMBLY_HYBRID_URL
+        else
+          hybrid_port=${ASSEMBLY_HYBRID_PORT:-$((5180 + ${LANE_NUMBER:-0}))}
+          if [ ! -d "$root/web/node_modules" ]; then
+            pnpm --dir "$root/web" install --frozen-lockfile --prefer-offline > "$home/vite-install.log" 2>&1
+          fi
+          setsid pnpm --dir "$root/web" dev --host 127.0.0.1 --port "$hybrid_port" --strictPort > "$home/vite.log" 2>&1 < /dev/null &
+          vite=$!
+          printf 'vite=%s\n' "$vite" >> "$state"
+          for _ in {1..150}; do
+            curl -fsS "http://127.0.0.1:$hybrid_port/" >/dev/null 2>&1 && break
+            kill -0 "$vite"
+            sleep 0.2
+          done
           kill -0 "$vite"
-          sleep 0.2
-        done
-        curl -fsS "http://127.0.0.1:$hybrid_port/" >/dev/null 2>&1
-        export ASSEMBLY_WEBVIEW_URL="http://127.0.0.1:$hybrid_port/"
-      fi
-    elif [ "$release_mode" = 1 ]; then
-      unset ASSEMBLY_WEBVIEW_URL ASSEMBLY_HYBRID_URL
-    fi
+          curl -fsS "http://127.0.0.1:$hybrid_port/" >/dev/null 2>&1
+          unset ASSEMBLY_HYBRID_URL
+          export ASSEMBLY_WEBVIEW_URL="http://127.0.0.1:$hybrid_port/"
+        fi
+        ;;
+    esac
     setsid nohup nice -n 10 "$desktop_bin" > "$home/app.log" 2>&1 &
     app=$!
     printf 'app=%s\n' "$app" >> "$state"

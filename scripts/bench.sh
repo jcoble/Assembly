@@ -8,11 +8,12 @@
 # Logins are checked but don't stop up: a case whose agent can't sign in is reported BLOCKED by the journey.
 #
 # A PR verifier works from scripts/verify-pr/prompt.md. On the Workbox, from a lane worktree, nothing of it running:
-#   bash scripts/bench.sh up                  --ready (seeded) + debug (cached desktop binary); default
+#   bash scripts/bench.sh up                  --ready (seeded) + debug hybrid shell (Vite HMR on 5180 + LANE_NUMBER); default
 #   bash scripts/bench.sh up --fresh          clean empty isolated DB (zero projects/sessions/machines), adapters only
-#   bash scripts/bench.sh up --release        builds web/build + release desktop binary (no Vite HMR), using binary cache
+#   bash scripts/bench.sh up --release        builds web/build + release hybrid desktop binary (embedded UI, zero Vite), using binary cache
 #   bash scripts/journey.sh chat-steer local  or workbox-test / all; about 50 s a case (scripts/journey.sh says more)
 #   bash scripts/bench.sh down                always, also after a failure
+# - Hybrid shell is enabled by default (ASSEMBLY_HYBRID_SHELL=1 unless explicitly set to 0 or false).
 # - up refuses while the lane's bench is up (down first) and with 6 GB or less available (free -g, "available").
 #   It needs Xvfb, openbox, AT-SPI (at-spi2-core), ffmpeg and agent-desktop (~/.local/bin), all on the Workbox.
 # - To look at the window while it is up: . "$DATA/bench/env", then agent-desktop snapshot --app assembly-desktop -i
