@@ -342,7 +342,6 @@ public sealed partial class DesktopBackend : IAsyncDisposable
                 isConfiguredProvider: IsConfiguredProvider,
                 workflowDispatchFactory: runtime => new WorkflowDispatchPreparation(db, runtime.Commands, runtime.Machine,
                     TimeProvider.System, Path.Combine(home, "workflow-proof")).PrepareAsync,
-                resolveVendorFamily: id => launcher.Agents.FirstOrDefault(agent => agent.Id == id)?.VendorFamily,
                 effectCompleted: (scope, effectId) =>
                 {
                     var childId = scope.QueryFirst("SELECT session_id FROM engine_outbox WHERE id=$id",
@@ -408,14 +407,13 @@ public sealed partial class DesktopBackend : IAsyncDisposable
             boardMirror?.Reconnect();
             var machineForward = new MachineForward(machine => connections.ByEngineMachine(db, machine));
             signInRelay = new SignInRelay(machineForward, connections, engine, db);
-            string? ResolveVendorFamily(string id) => launcher.Agents.FirstOrDefault(agent => agent.Id == id)?.VendorFamily;
-            var starts = new MachineStarts(engine, machineForward, connections, sessionLimits, TimeProvider.System, ResolveVendorFamily);
+            var starts = new MachineStarts(engine, machineForward, connections, sessionLimits, TimeProvider.System);
             var foreignStubs = new ForeignStubs(engine, connections, machineForward, TimeProvider.System);
             relay = new MachineRelay(engine, machineForward, connections, topics, TimeProvider.System, log, answers);
             ownerMachineCalls = new MachineCalls(engine, TimeProvider.System, launcher, checkouts, answers,
                 new Assembly.Infrastructure.Engine.Handoff.NativeHandoffProducer(launcher, sessionStore));
             var mcp = new McpServerHost(tokens, new McpRecorder(engine, gate, TimeProvider.System),
-                [new StartSessionTool(gate, () => launcher.Agents.Select(agent => agent.Id).ToArray(), Directory.Exists, new McpMachineStarts(starts), ResolveVendorFamily),
+                [new StartSessionTool(gate, () => launcher.Agents.Select(agent => agent.Id).ToArray(), Directory.Exists, new McpMachineStarts(starts)),
                     new ListSessionsTool(gate), new SendMessageTool(gate, foreignStubs.EnsureAsync), new MessageStatusTool(gate),
                     new AskOwnerTool(gate, answers), new AnswerNeedTool(gate, answers), new ReportTool(gate, workflowReceipts!.Capture),
                     new WorkflowFormatTool(gate), new CheckWorkflowTool(gate, WorkflowLoader.Load), new StartWorkflowTool(gate, WorkflowLoader.Load),

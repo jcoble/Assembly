@@ -201,7 +201,6 @@ public static class ServeRun
                 isConfiguredProvider: IsConfiguredProvider,
                 workflowDispatchFactory: runtime => new WorkflowDispatchPreparation(db, runtime.Commands, runtime.Machine,
                     TimeProvider.System, Path.Combine(options.Home, "workflow-proof")).PrepareAsync,
-                resolveVendorFamily: id => launcher.Agents.FirstOrDefault(agent => agent.Id == id)?.VendorFamily,
                 effectCompleted: (scope, effectId) =>
                 {
                     var childId = scope.QueryFirst("SELECT session_id FROM engine_outbox WHERE id=$id",
@@ -220,8 +219,7 @@ public static class ServeRun
             ownerMachineCalls = new MachineCalls(engine, TimeProvider.System, launcher, options.Checkouts, answers,
                 new Assembly.Infrastructure.Engine.Handoff.NativeHandoffProducer(launcher, sessionStore));
             var mcp = new McpServerHost(tokens, new McpRecorder(engine, gate, TimeProvider.System),
-                [new StartSessionTool(gate, () => launcher.Agents.Select(agent => agent.Id).ToArray(), Directory.Exists,
-                    resolveVendorFamily: id => launcher.Agents.FirstOrDefault(agent => agent.Id == id)?.VendorFamily),
+                [new StartSessionTool(gate, () => launcher.Agents.Select(agent => agent.Id).ToArray(), Directory.Exists),
                     new ListSessionsTool(gate), new SendMessageTool(gate), new MessageStatusTool(gate),
                     new AskOwnerTool(gate, answers), new AnswerNeedTool(gate, answers), new ReportTool(gate, workflowReceipts!.Capture),
                     new WorkflowFormatTool(gate), new CheckWorkflowTool(gate, WorkflowLoader.Load), new StartWorkflowTool(gate, WorkflowLoader.Load),
