@@ -110,6 +110,24 @@ public sealed partial class StartSessionToolTests
     }
 
     [Fact]
+    public async Task Custom_named_antigravity_descriptor_resolves_vendor_family_for_subagent_guard()
+    {
+        await using var h = new Harness(
+            providers: ["codex", "work-agy"],
+            resolveVendorFamily: id => id == "work-agy" ? "antigravity" : id);
+        h.Fixture.SeedSession("codex-owner");
+        var blocked = await h.Call(h.Start, "codex-owner", """{"prompt":"Task","title":"Helper","provider":"work-agy","model":"gemini-4-neon"}""");
+        Assert.True(blocked.IsError);
+        Assert.Contains("Gemini models", Text(blocked), StringComparison.Ordinal);
+
+        h.Fixture.SeedSession("agy-custom");
+        h.Fixture.Db.Writer.Write("test.agy.custom", s => s.Execute(
+            "UPDATE engine_session SET provider='work-agy', model='gemini-4-neon' WHERE id='agy-custom';"));
+        var allowed = await h.Call(h.Start, "agy-custom", """{"prompt":"Task","title":"Helper","provider":"work-agy","model":"gemini-3.8-flash"}""");
+        Assert.False(allowed.IsError);
+    }
+
+    [Fact]
     public async Task Directory_limits_in_SQL_and_pair_lookup_does_not_inherit_the_page_limit()
     {
         await using var h = new Harness();
@@ -140,13 +158,13 @@ public sealed partial class StartSessionToolTests
         public McpGate Gate { get; }
         public StartSessionTool Start { get; }
 
-        public Harness(SessionLimits? limits = null, Func<int>? messageLimit = null, string[]? providers = null)
+        public Harness(SessionLimits? limits = null, Func<int>? messageLimit = null, string[]? providers = null, Func<string, string?>? resolveVendorFamily = null)
         {
             limits ??= new(() => 1, () => 5);
             Fixture = new(topics: Topics, limits: limits);
             _runtime = EngineRuntime.Start(Fixture.Db, Topics, Fixture.Time, limits, messageLimit: messageLimit);
             Gate = new(_runtime, limits, Fixture.Time);
-            Start = new(Gate, () => providers ?? ["codex", "claude", "work-profile"], folder => folder != "/missing");
+            Start = new(Gate, () => providers ?? ["codex", "claude", "work-profile"], folder => folder != "/missing", resolveVendorFamily: resolveVendorFamily);
         }
 
         public async Task<CallToolResult> Call(EngineTool tool, string session, string arguments)

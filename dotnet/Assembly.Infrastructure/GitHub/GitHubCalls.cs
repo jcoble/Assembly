@@ -40,12 +40,8 @@ public sealed class GitHubCalls : IFeature, IAsyncDisposable
             var start = await _oauth.BeginAsync(call.Cancellation);
             return _ => start;
         });
-        Write(calls, "github", "oauthClaim", j.GitHubClaim, j.GitHubSettingsView, async (args, call) =>
-        {
-            var staged = await _oauth.StageClaimAsync(args.OperationId, args.State, args.ClaimCode, call.Cancellation);
-            Hold(call.Connection, staged);
-            return scope => Finish(scope, call.Connection, () => staged.Commit(scope));
-        }, failed: (_, call) => Release(call.Connection));
+        Read(calls, "github", "oauthClaim", j.GitHubClaim, j.GitHubSettingsView, (args, call) =>
+            _oauth.StartOrAwaitClaimAsync(args.OperationId, args.State, args.ClaimCode, TimeSpan.FromSeconds(5), call.Cancellation));
         Write(calls, "github", "oauthCancel", j.GitHubOperation, j.GitHubEmpty, (args, _) =>
         {
             _oauth.Cancel(args.OperationId);

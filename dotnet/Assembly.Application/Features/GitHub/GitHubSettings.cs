@@ -126,6 +126,19 @@ public sealed class GitHubSettings
         });
     }
 
+    public void PublishOAuthError(string code)
+    {
+        _db.Writer.Write("github.oauthError", s =>
+        {
+            var current = s.QueryFirst(
+                "SELECT login,secret_account,generation,state,error FROM github_connection WHERE singleton=1",
+                r => new GitHubSettingsView(r.Text(0), !r.IsNull(1), r.Long(2), r.Text(3), r.IsNull(4) ? null : r.Text(4)))!;
+            if (!current.HasToken)
+                s.Publish("github-settings", null, current with { Error = code }, GitHubJson.Default.GitHubSettingsView);
+            return current;
+        });
+    }
+
     private static void EnqueueOld(IWriteScope s) => s.Execute(
         "INSERT OR IGNORE INTO github_secret_cleanup(account) SELECT secret_account FROM github_connection WHERE singleton=1 AND secret_account IS NOT NULL");
 

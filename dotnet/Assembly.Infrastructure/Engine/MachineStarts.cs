@@ -23,10 +23,12 @@ internal sealed partial class MachineStarts
     private readonly SessionLimits _limits;
     private readonly TimeProvider _time;
     private readonly McpGate _gate;
+    private readonly Func<string, string?>? _resolveVendorFamily;
 
-    internal MachineStarts(EngineRuntime runtime, MachineForward forward, RemoteConnections connections, SessionLimits limits, TimeProvider time)
+    internal MachineStarts(EngineRuntime runtime, MachineForward forward, RemoteConnections connections, SessionLimits limits, TimeProvider time,
+        Func<string, string?>? resolveVendorFamily = null)
     {
-        (_runtime, _engine, _forward, _connections, _limits, _time) = (runtime, runtime, forward, connections, limits, time);
+        (_runtime, _engine, _forward, _connections, _limits, _time, _resolveVendorFamily) = (runtime, runtime, forward, connections, limits, time, resolveVendorFamily);
         _gate = new(runtime, limits, time);
     }
 
@@ -54,7 +56,8 @@ internal sealed partial class MachineStarts
         if (context.Machine != _runtime.Machine || context.CommandId == Guid.Empty || !Guid.TryParse(context.EntityId, out _) ||
             context.ExpectedVersion != 0 || context.Epoch != 0 || targetMachine == _runtime.Machine || string.IsNullOrWhiteSpace(targetMachine))
             throw Refused("bad_args");
-        if (!AccountContext.AllowsSubAgent(command.Provider, command.Model, source.Parent.Provider, source.Parent.Model))
+        if (!AccountContext.AllowsSubAgent(command.Provider, _resolveVendorFamily?.Invoke(command.Provider), command.Model,
+            source.Parent.Provider, _resolveVendorFamily?.Invoke(source.Parent.Provider), source.Parent.Model))
             throw new McpRefused(new("bad_args", new Dictionary<string, string> { ["field"] = "provider", ["problem"] = "Antigravity sub-agents can only be started by Gemini models running Gemini models (TOS restriction until Dec 2)" }));
         if (command.RunId is not null || (caller is null ? context.Actor != new EngineActor(ActorKind.Window, "owner") :
                 context.Actor != new EngineActor(ActorKind.Session, caller.SessionId)) || command.ParentId != source.Parent.Id)

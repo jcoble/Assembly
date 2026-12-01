@@ -47,6 +47,7 @@ export interface SecondaryTabPayload {
   line?: number;
   scope?: string;
   number?: number;
+  repo?: string;
   url?: string;
 }
 

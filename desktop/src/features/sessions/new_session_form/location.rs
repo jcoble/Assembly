@@ -49,6 +49,7 @@ impl NewSessionForm {
         self.route = self.machine_route(cx);
         if changed {
             self.agent = None;
+            self.all_agents.clear();
             self.agents.clear();
             self.load_agents(cx);
         }

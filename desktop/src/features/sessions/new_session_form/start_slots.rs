@@ -65,6 +65,11 @@ fn agent_picker(form: Entity<NewSessionForm>, cx: &App) -> AnyElement {
         .disabled(held)
         .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, _| {
             menu = menu.min_w(px(230.)).label("Which agent runs this");
+            if agents.is_empty() {
+                menu = menu.item(
+                    PopupMenuItem::new("No enabled providers (enable in Settings)").disabled(true),
+                );
+            }
             for agent in agents.clone() {
                 let form = form.clone();
                 let id = agent.id.clone();

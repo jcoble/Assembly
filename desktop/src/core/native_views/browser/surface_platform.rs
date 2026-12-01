@@ -9,9 +9,9 @@ use wry::WebViewBuilder;
 #[cfg(not(target_os = "macos"))]
 use super::protocol::BrowserErrorCode;
 use super::protocol::{BrowserBounds, BrowserCommandError};
-use super::surface::{SnapshotPayload, SnapshotReceiver, native_error};
 #[cfg(not(target_os = "macos"))]
 use super::surface::to_wry_rect;
+use super::surface::{SnapshotPayload, SnapshotReceiver, native_error};
 
 /// Builds a child browser `wry::WebView` and guarantees the SvelteKit shell stays stacked above it.
 pub(super) fn build_child_webview(

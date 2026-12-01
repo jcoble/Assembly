@@ -211,6 +211,21 @@ impl Preferences {
         }
         cx.notify();
     }
+
+    #[cfg(test)]
+    pub(crate) fn apply_change_for_test(key: &str, value: Value, cx: &mut App) {
+        if let Some(preferences) = Self::try_global(cx) {
+            preferences.update(cx, |preferences, cx| {
+                preferences.apply(
+                    Update::Change {
+                        key: key.into(),
+                        item: json!({ "value": value }),
+                    },
+                    cx,
+                );
+            });
+        }
+    }
 }
 
 #[cfg(test)]

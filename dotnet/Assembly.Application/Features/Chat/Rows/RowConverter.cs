@@ -182,9 +182,9 @@ public sealed class RowConverter
 
     private void StartTurn(RowBatch batch, TurnStarted started)
     {
-        // Drop completed tool records from earlier turns so long-lived sessions do not retain unbounded turn state.
+        // Drop finished-this-turn tool records on a new turn; keep _endedTools so late
+        // updates for tools closed at an earlier turn's end still route to their original run.
         _finishedTools.Clear();
-        _endedTools.Clear();
         _turn = new OpenTurn(started.RunId, started.At, _sessionCost);
         var paths = PromptPaths.Of(started.Text);
         Add(batch, null, RowKind.User, new UserPayload(started.Text, started.FromSessionId, started.ClientId, SenderLabel: started.SenderLabel,

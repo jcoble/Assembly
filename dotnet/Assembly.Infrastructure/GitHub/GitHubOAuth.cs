@@ -34,7 +34,9 @@ public sealed class GitHubOAuth(
         public byte[] DeviceCode { get; } = Encoding.ASCII.GetBytes(deviceCode);
         public TimeSpan Interval { get; } = interval;
         public CancellationTokenSource Stop { get; } = new(lifetime, time);
-        public bool Polling { get; set; }
+        public TaskCompletionSource<(GitHubSettingsView? View, GitHubException? Error)> Completion { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task? PollTask { get; set; }
 
         public void Dispose()
         {
@@ -46,13 +48,37 @@ public sealed class GitHubOAuth(
 
     public async Task<GitHubOAuthStart> BeginAsync(CancellationToken ct)
     {
+        Task? priorPoll = null;
+        Attempt? priorAttempt = null;
         await _gate.WaitAsync(ct);
         try
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            _attempt?.Dispose();
-            _attempt = null;
+            if (_attempt is { } existing)
+            {
+                existing.Stop.Cancel();
+                priorPoll = existing.PollTask;
+                priorAttempt = existing;
+                _attempt = null;
+                if (priorPoll is null)
+                {
+                    existing.Dispose();
+                    priorAttempt = null;
+                }
+            }
+        }
+        finally { _gate.Release(); }
 
+        if (priorPoll is not null)
+        {
+            try { await priorPoll; } catch { /* Cancelled prior attempt. */ }
+            priorAttempt?.Dispose();
+        }
+
+        await _gate.WaitAsync(ct);
+        try
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
             var result = await PostFormAsync(
                 "/login/device/code",
                 [new("client_id", _clientId), new("scope", DefaultScope)],
@@ -77,41 +103,71 @@ public sealed class GitHubOAuth(
         finally { _gate.Release(); }
     }
 
-    public async Task<GitHubSettingsView> ClaimAsync(string operationId, string state, string claimCode, CancellationToken ct)
-    {
-        var staged = await StageClaimAsync(operationId, state, claimCode, ct);
-        try { return settings.Commit(staged); }
-        finally { staged.Dispose(); await settings.ReconcileAsync(CancellationToken.None); }
-    }
+    public Task<GitHubSettingsView> ClaimAsync(string operationId, string state, string claimCode, CancellationToken ct) =>
+        StartOrAwaitClaimAsync(operationId, state, claimCode, Timeout.InfiniteTimeSpan, ct);
 
-    public async Task<GitHubSettings.Change> StageClaimAsync(string operationId, string state, string claimCode, CancellationToken ct)
+    /// <summary>
+    /// Starts (or joins) the attempt's owned background device poll and waits up to <paramref name="waitBudget"/>
+    /// for completion. If the user has not yet approved on GitHub, returns a pending view while the background
+    /// poll continues independently of the socket call lifetime and publishes completion on <c>github-settings</c>.
+    /// </summary>
+    public async Task<GitHubSettingsView> StartOrAwaitClaimAsync(
+        string operationId,
+        string state,
+        string claimCode,
+        TimeSpan waitBudget,
+        CancellationToken ct)
     {
         _ = claimCode;
         Attempt attempt;
-        byte[] deviceCodeCopy;
-        TimeSpan interval;
+        Task<(GitHubSettingsView? View, GitHubException? Error)> completion;
 
         await _gate.WaitAsync(ct);
         try
         {
             var current = _attempt;
-            if (current is null || current.Id != operationId || current.UserCode != state || current.Stop.IsCancellationRequested || current.Polling)
+            if (current is null || current.Id != operationId || current.UserCode != state || current.Stop.IsCancellationRequested)
                 throw new GitHubException("stale_oauth");
-            current.Polling = true;
+            current.PollTask ??= RunDevicePollAsync(current);
             attempt = current;
-            deviceCodeCopy = current.DeviceCode.ToArray();
-            interval = current.Interval;
+            completion = current.Completion.Task;
         }
         finally { _gate.Release(); }
 
-        string? token = null;
+        if (waitBudget == Timeout.InfiniteTimeSpan)
+        {
+            var outcome = await completion.WaitAsync(ct);
+            if (outcome.Error is not null) throw outcome.Error;
+            return outcome.View!;
+        }
+
+        using var budget = new CancellationTokenSource(waitBudget, time);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, budget.Token);
         try
         {
-            using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, attempt.Stop.Token);
+            var outcome = await completion.WaitAsync(linked.Token);
+            if (outcome.Error is not null) throw outcome.Error;
+            return outcome.View!;
+        }
+        catch (OperationCanceledException) when (budget.IsCancellationRequested && !ct.IsCancellationRequested && !attempt.Stop.IsCancellationRequested)
+        {
+            // Device poll remains owned by GitHubOAuth for the full RFC 8628 lifetime; completion publishes on github-settings.
+            return settings.Read() with { State = "pending", Error = null };
+        }
+    }
+
+    private async Task RunDevicePollAsync(Attempt attempt)
+    {
+        var deviceCodeCopy = attempt.DeviceCode.ToArray();
+        var interval = attempt.Interval;
+        var stop = attempt.Stop.Token;
+        try
+        {
+            string token;
             while (true)
             {
                 if (interval > TimeSpan.Zero)
-                    await Task.Delay(interval, time, linked.Token);
+                    await Task.Delay(interval, time, stop);
 
                 var deviceCodeText = Encoding.ASCII.GetString(deviceCodeCopy);
                 var result = await PostFormAsync(
@@ -121,7 +177,7 @@ public sealed class GitHubOAuth(
                         new("device_code", deviceCodeText),
                         new("grant_type", "urn:ietf:params:oauth:grant-type:device_code")
                     ],
-                    linked.Token);
+                    stop);
 
                 var accessToken = ReadString(result, "access_token");
                 if (!string.IsNullOrWhiteSpace(accessToken))
@@ -146,26 +202,44 @@ public sealed class GitHubOAuth(
                 throw new GitHubException("oauth_failed");
             }
 
-            await _gate.WaitAsync(linked.Token);
+            GitHubSettings.Change? staged = null;
+            GitHubSettingsView committed;
+            await _gate.WaitAsync(stop);
             try
             {
-                if (!ReferenceEquals(_attempt, attempt) || attempt.Stop.IsCancellationRequested)
+                if (!ReferenceEquals(_attempt, attempt) || stop.IsCancellationRequested)
                     throw new GitHubException("stale_oauth");
-                var staged = await settings.StageAsync(token, linked.Token);
+                staged = await settings.StageAsync(token, stop);
+                committed = settings.Commit(staged);
                 attempt.Dispose();
                 _attempt = null;
-                return staged;
             }
-            finally { _gate.Release(); }
+            finally
+            {
+                staged?.Dispose();
+                _gate.Release();
+            }
+
+            await settings.ReconcileAsync(CancellationToken.None);
+            attempt.Completion.TrySetResult((committed, null));
         }
-        catch (OperationCanceledException) when (attempt.Stop.IsCancellationRequested && !ct.IsCancellationRequested)
+        catch (OperationCanceledException)
         {
-            throw new GitHubException("stale_oauth");
+            await ClearIfCurrentAsync(attempt);
+            attempt.Completion.TrySetResult((null, new GitHubException("stale_oauth")));
+        }
+        catch (GitHubException error)
+        {
+            await ClearIfCurrentAsync(attempt);
+            if (error.Code != "stale_oauth")
+                settings.PublishOAuthError(error.Code);
+            attempt.Completion.TrySetResult((null, error));
         }
         catch
         {
             await ClearIfCurrentAsync(attempt);
-            throw;
+            settings.PublishOAuthError("oauth_failed");
+            attempt.Completion.TrySetResult((null, new GitHubException("oauth_failed")));
         }
         finally
         {
@@ -258,9 +332,30 @@ public sealed class GitHubOAuth(
 
     public async ValueTask DisposeAsync()
     {
-        _attempt?.Stop.Cancel();
+        Task? poll = null;
         await _gate.WaitAsync();
-        try { _disposed = true; _attempt?.Dispose(); _attempt = null; }
+        try
+        {
+            _disposed = true;
+            if (_attempt is { } existing)
+            {
+                existing.Stop.Cancel();
+                poll = existing.PollTask;
+                if (poll is null)
+                {
+                    existing.Dispose();
+                    _attempt = null;
+                }
+            }
+        }
         finally { _gate.Release(); }
+
+        if (poll is not null)
+        {
+            try { await poll; } catch { /* Cancelled on dispose. */ }
+            await _gate.WaitAsync();
+            try { _attempt?.Dispose(); _attempt = null; }
+            finally { _gate.Release(); }
+        }
     }
 }

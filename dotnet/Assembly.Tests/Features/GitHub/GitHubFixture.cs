@@ -27,15 +27,16 @@ public sealed class GitHubFixture : IAsyncDisposable
     private GitHubCalls? _calls;
     private CaptureRegistry? _registry;
 
-    public GitHubFixture(string? brokerBaseUrl = null)
+    public GitHubFixture(string? brokerBaseUrl = null, TimeProvider? time = null)
     {
+        var clock = time ?? TimeProvider.System;
         Directory.CreateDirectory(_root);
-        Database = AppDatabase.Open(Path.Combine(_root, "test.db"), TimeProvider.System, Topics);
+        Database = AppDatabase.Open(Path.Combine(_root, "test.db"), clock, Topics);
         Client = new HttpClient(Handler);
         Http = new GitHubHttpClient(Client);
         Settings = new GitHubSettings(Database, Secrets, Http);
         Http.Bind(Settings);
-        OAuth = new GitHubOAuth(Client, Settings, TimeProvider.System, brokerBaseUrl);
+        OAuth = new GitHubOAuth(Client, Settings, clock, brokerBaseUrl);
     }
 
     public void Enqueue(string route, string body, int status = 200, string mediaType = "application/json") =>

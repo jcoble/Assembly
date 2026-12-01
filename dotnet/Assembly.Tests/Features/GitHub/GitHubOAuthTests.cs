@@ -114,6 +114,52 @@ public sealed class GitHubOAuthTests
     }
 
     [Fact]
+    public async Task Device_poll_survives_bounded_claim_wait_past_socket_limit_and_publishes_connected()
+    {
+        var time = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(DateTimeOffset.Parse("2026-12-01T12:00:00Z"));
+        await using var f = new GitHubFixture("http://127.0.0.1:8787", time);
+        var connected = new TaskCompletionSource<GitHubSettingsView>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sub = f.Topics.Subscribe("github-settings", null, _ => { }, (_, json) =>
+        {
+            var view = JsonSerializer.Deserialize(json, GitHubJson.Default.GitHubSettingsView)!;
+            if (view.State == "connected") connected.TrySetResult(view);
+        });
+        try
+        {
+            f.Enqueue("/login/device/code", """{"device_code":"dev-slow","user_code":"SLOW-4321","verification_uri":"https://github.com/login/device","expires_in":900,"interval":15}""");
+            f.Enqueue("/login/oauth/access_token", """{"error":"authorization_pending"}""");
+            f.Enqueue("/login/oauth/access_token", """{"error":"authorization_pending"}""");
+            f.Enqueue("/login/oauth/access_token", """{"access_token":"gho_delayed_approval_token"}""");
+            f.Enqueue("/user", """{"login":"jesse"}""");
+
+            var started = await f.RequestAsync("oauthBegin", new { });
+            var opId = started.GetProperty("operationId").GetString()!;
+            var state = started.GetProperty("state").GetString()!;
+
+            // Start the bounded claim call, advance 6s (> 5s wait budget, < 15s first poll) so claim returns pending without cancelling the poll.
+            var claimTask = f.RequestAsync("oauthClaim", new { operationId = opId, state, claimCode = "" });
+            await Task.Delay(50);
+            time.Advance(TimeSpan.FromSeconds(6));
+            var pending = await claimTask.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal("pending", pending.GetProperty("state").GetString());
+            Assert.False(pending.GetProperty("hasToken").GetBoolean());
+
+            // Advance well past the 30-second SocketDispatcher.Limit across three 15-second device polls (45s total).
+            for (var i = 0; i < 3; i++)
+            {
+                time.Advance(TimeSpan.FromSeconds(15));
+                await Task.Delay(50);
+            }
+
+            var published = await connected.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal("jesse", published.Login);
+            Assert.True(published.HasToken);
+            Assert.Equal("gho_delayed_approval_token", await f.ActiveSecretText());
+        }
+        finally { f.Topics.Unsubscribe(sub); }
+    }
+
+    [Fact]
     public async Task PullRequest_reader_and_writer_use_github_http_client_headers_and_surface_not_signed_in()
     {
         await using var f = new GitHubFixture();

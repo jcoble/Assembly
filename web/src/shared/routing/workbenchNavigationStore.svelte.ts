@@ -16,7 +16,8 @@ function dedupeKeyFor(kind: SecondaryTabKind, payload?: SecondaryTabPayload): st
   if (kind === 'code-editor' && payload?.path) return `code-editor:${targetKey}:${payload.path}`;
   if (kind === 'web-browser' && payload?.url) return `web-browser:${payload.url}`;
   if (kind === 'pull-requests' && payload?.number !== undefined) {
-    return `pull-requests:${targetKey}:${payload.number}`;
+    const repoKey = payload.repo?.trim().toLowerCase() || targetKey;
+    return `pull-requests:${repoKey}:${payload.number}`;
   }
   if (kind === 'git-changes' || kind === 'git-history' || kind === 'pull-requests') {
     return `${kind}:${targetKey}`;
@@ -89,7 +90,13 @@ class WorkbenchNavigationStore {
     this.openSecondaryTab('git-changes', 'Changes', args);
   }
 
-  openPullRequest(args: { target?: WorkbenchTarget | null; number: number; title?: string }): void {
+  openPullRequest(args: {
+    target?: WorkbenchTarget | null;
+    number: number;
+    repo?: string;
+    url?: string;
+    title?: string;
+  }): void {
     this.openSecondaryTab('pull-requests', args.title ?? `PR #${args.number}`, args);
   }
 

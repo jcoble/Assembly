@@ -97,9 +97,14 @@ class GitHubAuthStore {
     this.settings = next;
     if (isGitHubConnected(next)) {
       this.oauthAttempt = null;
+      this.codeCopied = false;
       this.error = null;
     } else if (next.state === 'unauthorized') {
       this.error = 'Your GitHub session expired or was revoked. Sign in again.';
+    } else if (this.oauthAttempt && next.error) {
+      this.oauthAttempt = null;
+      this.codeCopied = false;
+      this.error = formatGitHubError(next.error);
     }
   }
 
@@ -145,6 +150,10 @@ class GitHubAuthStore {
     try {
       const connected = await finishGitHubOAuth(attempt, '', signal);
       if (signal.aborted || this.oauthAttempt?.operationId !== attempt.operationId) return;
+      if (connected.state === 'pending') {
+        // Owned .NET background poller stays active for the full RFC 8628 lifetime and pushes completion via github-settings.
+        return;
+      }
       this.oauthAttempt = null;
       this.codeCopied = false;
       this.applySettings(connected);

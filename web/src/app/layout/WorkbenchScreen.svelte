@@ -292,6 +292,8 @@
               <PullRequestsPage
                 target={secondary.payload?.target ?? null}
                 prNumber={secondary.payload?.number ?? null}
+                prRepo={secondary.payload?.repo ?? null}
+                prUrl={secondary.payload?.url ?? null}
               />
             {:else if secondary.kind === 'web-browser'}
               <WebBrowserPage tabId={secondary.id} initialUrl={secondary.payload?.url ?? ''} />

@@ -6,6 +6,7 @@
   import { providerDirectoryStore } from '@/entities/provider';
   import { sessionDirectoryStore, sessionSelectionStore } from '@/entities/session';
   import { providerSignInModalStore } from '@/features/provider-auth';
+  import { githubRepositorySlug } from '@/pages/pull-requests';
   import { socketConnectionStore } from '@/shared/api';
   import { appSettingsStore, preferencesStore } from '@/shared/config';
   import { backendClockStore } from '@/shared/lib';
@@ -97,9 +98,59 @@
           return;
         }
         if (event.type === 'openPullRequest') {
+          const targetRepo = event.repo.trim().toLowerCase();
+          const matchingProjects = projectDirectoryStore.list.filter(
+            (project) => githubRepositorySlug(project.repoKey)?.toLowerCase() === targetRepo
+          );
+          const matchedProject =
+            matchingProjects.find(
+              (project) =>
+                activeTarget?.projectId === project.id && activeTarget.machine === project.machine
+            ) ??
+            matchingProjects.find((project) => project.machine === 'local') ??
+            matchingProjects[0] ??
+            null;
+          if (matchedProject) {
+            const resolvedTarget =
+              activeTarget?.projectId === matchedProject.id &&
+              activeTarget.machine === matchedProject.machine
+                ? activeTarget
+                : {
+                    kind: 'folder-view' as const,
+                    machine: matchedProject.machine,
+                    projectId: matchedProject.id,
+                    folder: matchedProject.rootPath
+                  };
+            workbenchNavigationStore.openPullRequest({
+              target: resolvedTarget,
+              number: event.number,
+              repo: event.repo,
+              url: event.url
+            });
+            return;
+          }
+          const activeProject = activeTarget?.projectId
+            ? projectDirectoryStore.list.find(
+                (project) =>
+                  project.id === activeTarget.projectId && project.machine === activeTarget.machine
+              )
+            : null;
+          const activeSlug = activeProject
+            ? githubRepositorySlug(activeProject.repoKey)?.toLowerCase()
+            : null;
+          if (
+            !activeTarget ||
+            (activeSlug && activeSlug !== targetRepo) ||
+            (projectDirectoryStore.list.length > 0 && !activeTarget.projectId)
+          ) {
+            workbenchNavigationStore.openBrowser(event.url);
+            return;
+          }
           workbenchNavigationStore.openPullRequest({
             target: activeTarget,
-            number: event.number
+            number: event.number,
+            repo: event.repo,
+            url: event.url
           });
           return;
         }
