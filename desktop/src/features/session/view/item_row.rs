@@ -2,10 +2,16 @@
 //! ask, a task, a subagent, a note, the line under a turn, an error notice, or a kind it doesn't know by name.
 //! Replaces TimelineItem.svelte and the spike's item_view.rs.
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use crate::core::theme::text::{TextRole, TextRoleExt as _};
 use crate::core::ui::access::ExposedElement as _;
 use crate::core::ui::access::control_ids;
+use crate::core::ui::shimmer::Shimmer;
 use gpui_kit::assets::IconName as Glyph;
+use gpui_kit::component::marker::{Marker, MarkerContent, MarkerIcon, MarkerVariant};
+use gpui_kit::component::text::TextView;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -16,6 +22,7 @@ use crate::core::theme::metrics::{CORNER_TILE, SPACE, TEXT_COLUMN_WIDTH};
 
 use super::grow::chevron;
 use super::message_meta::MessageMeta;
+use super::scroll_box::CappedScrollBox;
 use super::sent_message::SentMessage;
 use super::session_action::OnAction;
 use super::subagent_card::SubagentCard;
@@ -46,6 +53,8 @@ pub struct ItemRow {
     /// The session the item is in, for its file links.
     pub session: SharedString,
     pub expected_source: Option<crate::core::socket::row_source::ExpectedRowSource>,
+    /// Pre-rendered markdown cached by `SessionPane` for settled messages so animation frames avoid re-serialization.
+    pub rendered_markdown: Option<SharedString>,
     /// What the copy button under a prompt or a final reply copies; `None` draws no meta line.
     pub copy: Option<SharedString>,
     /// A final reply's turn line ("Worked for 42s · Thu 12:02 PM · model · …"), shown in its meta line.
@@ -54,6 +63,8 @@ pub struct ItemRow {
     pub checkout: Option<String>,
     /// What the pane drew for a tool call, thinking or a question: the `ExpandRow` it keeps for it (pane_expand.rs).
     pub expand: Option<AnyElement>,
+    /// Loaded thumbnails for images attached to this row's user prompt, keyed by attachment path.
+    pub thumbnails: HashMap<String, Arc<RenderImage>>,
     pub now: i64,
     pub on_action: OnAction,
 }
@@ -89,18 +100,27 @@ impl RenderOnce for ItemRow {
                 let (text, attached) = Attachment::split_lines(&text);
                 let images = attached
                     .into_iter()
-                    .map(|(path, name, _)| (path, name))
+                    .map(|(path, name, _)| {
+                        let thumb = self.thumbnails.get(&path).cloned();
+                        (path, name, thumb)
+                    })
                     .collect();
                 v_flex()
                     .items_end()
                     .gap_1()
                     .when_some(self.checkout.clone(), |column, checkout| {
                         column.child(
-                            div()
-                                .w_full()
+                            Marker::new()
+                                .id(SharedString::from(format!("{key}:checkout-marker")))
+                                .with_variant(MarkerVariant::Separator)
+                                .py_1()
                                 .text_role(TextRole::Meta, cx)
                                 .text_color(muted)
-                                .child(checkout),
+                                .icon(
+                                    MarkerIcon::new()
+                                        .child(Icon::new(Glyph::GitBranch).size(px(12.))),
+                                )
+                                .content(MarkerContent::new().text(checkout)),
                         )
                     })
                     .child(SentMessage {
@@ -117,18 +137,30 @@ impl RenderOnce for ItemRow {
                     .into_any_element()
             }
             // The mock's `.reply` sits 14 px under the line above it: 9 more than a step's 5.
-            ItemKind::Message { blocks, at, .. } => v_flex()
-                .pt(px(9.))
-                .gap_1()
-                // The reply in text-1.
-                .child(div().text_color(look.text_1).child(MarkdownView {
-                    id: key.clone().into(),
-                    blocks,
-                    session: Some(self.session.clone()),
-                    expected_source: self.expected_source.clone(),
-                }))
-                .children(meta(at, self.copy.clone(), self.turn.clone(), true))
-                .into_any_element(),
+            ItemKind::Message { blocks, at, .. } => {
+                let content = match self.rendered_markdown {
+                    Some(markdown) => MarkdownView::rendered_view(
+                        key.clone().into(),
+                        markdown,
+                        Some(self.session.clone()),
+                        self.expected_source.clone(),
+                    ),
+                    None => MarkdownView {
+                        id: key.clone().into(),
+                        blocks,
+                        session: Some(self.session.clone()),
+                        expected_source: self.expected_source.clone(),
+                    }
+                    .into_any_element(),
+                };
+                v_flex()
+                    .pt(px(10.))
+                    .gap_1()
+                    // The reply in text-1.
+                    .child(div().text_color(look.text_1).child(content))
+                    .children(meta(at, self.copy.clone(), self.turn.clone(), true))
+                    .into_any_element()
+            }
             ItemKind::Thinking { .. } | ItemKind::Tool { .. } | ItemKind::Ask { .. } => {
                 self.expand.unwrap_or_else(|| div().into_any_element())
             }
@@ -194,22 +226,49 @@ impl RenderOnce for ItemRow {
                 on_action: self.on_action.clone(),
             }
             .into_any_element(),
-            ItemKind::Note { text } => div()
-                .text_role(TextRole::Body, cx)
-                .italic()
-                .text_color(muted)
-                .child(text)
-                .into_any_element(),
+            ItemKind::Note { text } => {
+                let compaction = text.to_ascii_lowercase().contains("compact");
+                Marker::new()
+                    .id(SharedString::from(format!("{key}:note-marker")))
+                    .with_variant(MarkerVariant::Separator)
+                    .py_2()
+                    .text_role(TextRole::Meta, cx)
+                    .text_color(muted)
+                    .when(compaction, |marker| {
+                        marker.icon(
+                            MarkerIcon::new().child(Icon::new(Glyph::Minimize2).size(px(12.))),
+                        )
+                    })
+                    .content(MarkerContent::new().text(text))
+                    .into_any_element()
+            }
             ItemKind::Stats { stats } => v_flex()
                 .text_role(TextRole::Meta, cx)
                 .text_color(muted)
                 .child(turn_line(Some(&stats), None, self.now))
                 .into_any_element(),
-            ItemKind::Other { kind } => div()
-                .text_role(TextRole::Meta, cx)
-                .text_color(muted)
-                .child(format!("[{kind}]"))
-                .into_any_element(),
+            ItemKind::Other { kind } => {
+                if kind.to_ascii_lowercase().contains("compact") {
+                    Marker::new()
+                        .id(SharedString::from(format!("{key}:compact-marker")))
+                        .with_variant(MarkerVariant::Separator)
+                        .h(px(30.))
+                        .text_role(TextRole::Meta, cx)
+                        .text_color(muted)
+                        .icon(MarkerIcon::new().child(Icon::new(Glyph::Minimize2).size(px(12.))))
+                        .content(MarkerContent::new().text("Context compacted"))
+                        .into_any_element()
+                } else {
+                    div()
+                        .h(px(30.))
+                        .flex()
+                        .items_center()
+                        .text_role(TextRole::Meta, cx)
+                        .text_color(muted)
+                        .child(format!("[{kind}]"))
+                        .into_any_element()
+                }
+            }
         };
         div()
             .group(group.clone())
@@ -224,32 +283,50 @@ impl RenderOnce for ItemRow {
     }
 }
 
-/// Thinking's line, as a tool line: a bulb, "Thinking" until it's done, then "Thought", and a chevron after it turned
-/// `grown` of the way, all in text-3 at Meta, as the look's `.thl`.
-pub fn thinking_title(done: bool, grown: f32, cx: &App) -> AnyElement {
+/// Thinking's line: a bulb, shimmering "Thinking" until it's done, then static "Thought" (zero idle animation),
+/// and a chevron after it turned `grown` of the way, all in text-3 at Meta.
+pub fn thinking_title(key: SharedString, done: bool, grown: f32, cx: &App) -> AnyElement {
     let faint = Look::of(cx).text_3;
+    let label = if done {
+        div().child("Thought").into_any_element()
+    } else {
+        Shimmer::new(format!("{key}:shimmer"), "Thinking").into_any_element()
+    };
     h_flex()
-        .h(px(22.))
+        .h(px(30.))
+        .items_center()
         .gap(SPACE[2])
         .text_role(TextRole::Meta, cx)
         .text_color(faint)
         .child(Icon::new(Glyph::Lightbulb).size(THINKING_ICON))
-        .child(if done { "Thought" } else { "Thinking" })
+        .child(label)
         .child(chevron(grown))
         .into_any_element()
 }
 
-/// What thinking shows open: its text in text-2, hanging from a 2px rule, as the look's `.th`.
-pub fn thinking_body(text: SharedString, cx: &App) -> AnyElement {
+/// What thinking shows open: selectable markdown in text-2 hanging from a 2px rule inside a capped scrollable box
+/// (8 × 30 px = 240 px on the 10 px grid) so long traces never bounce the timeline's scroll position.
+pub fn thinking_body(key: SharedString, text: SharedString, done: bool, cx: &App) -> AnyElement {
     let look = Look::of(cx);
     div()
         .ml(px(7.))
         .pl(px(13.))
+        .py(px(5.))
         .border_l_2()
         .border_color(look.hairline_strong)
         .text_role(TextRole::Body, cx)
         .text_color(look.text_2)
-        .child(text)
+        .child(
+            CappedScrollBox::new(
+                SharedString::from(format!("{key}:thinking-scroll")),
+                px(240.),
+            )
+            .child(
+                TextView::markdown(SharedString::from(format!("{key}:thinking-body")), text)
+                    .selectable(true)
+                    .stream_fade(!done),
+            ),
+        )
         .into_any_element()
 }
 

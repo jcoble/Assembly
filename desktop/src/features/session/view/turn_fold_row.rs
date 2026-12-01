@@ -1,31 +1,46 @@
-//! `TurnFoldRow` is a finished turn's heading: "Worked for 42s · ran 3 commands · edited 2 files" on a chip (the kit's
-//! Button through components/chip_button.rs), the chevron first, opening and closing the work it folds. Replaces chat/TurnFold.svelte.
+//! `TurnFoldRow` is a finished turn's collapsible tool-work group: a full-width subtle hairline above a pinned
+//! header ("Worked for 25s  Ran a command" left, rotating chevron right) and, when opened, a capped scrollable box
+//! holding all of the turn's tool calls together at uniform pitch so expanding work never bounces Chat's scrollbar.
+//! Replaces chat/TurnFold.svelte.
 
-use crate::components::chip_button::chip_button;
+use crate::core::theme::grow::faded;
 use crate::core::theme::look::Look;
-use crate::core::theme::metrics::SPACE;
 use crate::core::theme::text::{TextRole, TextRoleExt as _};
-use gpui_kit::component::h_flex;
+use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use std::time::Instant;
 
-use super::grow::{chevron, turn};
+use super::grow::{chevron, grow, turn};
+use super::scroll_box::CappedScrollBox;
 use super::session_action::{OnAction, SessionAction};
 use crate::features::session::model::fold::Fold;
 use crate::features::session::model::turn_line::worked_for;
 
-/// The heading's chip and its chevron, the look's `.wrow`.
-const FOLD_HEIGHT: Pixels = px(30.);
-const FOLD_ICON: Pixels = px(14.);
+/// The right-aligned chevron size on the flat fold bar.
+const FOLD_ICON: Pixels = px(13.);
+/// Maximum height of an expanded tool-work group before inner scrolling kicks in (9 × 30 px uniform step rows).
+const FOLD_BODY_MAX_HEIGHT: Pixels = px(270.);
 
 #[derive(IntoElement)]
 pub struct TurnFoldRow {
     pub fold: Fold,
     pub open: bool,
-    /// When it was last opened or shut: its chevron turns from then.
+    /// When it was last opened or shut: its chevron and inner tool box animate from then.
     pub toggled_at: Option<Instant>,
+    /// Folded tool/work rows rendered together inside the capped scrollable box while open or closing.
+    pub rows: Vec<AnyElement>,
     pub on_action: OnAction,
+}
+
+/// Capitalizes the leading character of a work summary phrase (e.g. "ran a command" -> "Ran a command").
+fn capitalize(text: &str) -> String {
+    let mut chars = text.chars();
+    (chars.next().into_iter())
+        .flat_map(char::to_uppercase)
+        .chain(chars)
+        .collect()
 }
 
 /// "Worked for 42s · edited 2 files", or either half alone; the summary leading starts with a capital.
@@ -37,13 +52,7 @@ pub fn heading(fold: &Fold) -> String {
     match (worked, summary) {
         (Some(worked), Some(summary)) => format!("{worked} · {summary}"),
         (Some(text), None) => text,
-        (None, Some(summary)) => {
-            let mut chars = summary.chars();
-            (chars.next().into_iter())
-                .flat_map(char::to_uppercase)
-                .chain(chars)
-                .collect()
-        }
+        (None, Some(summary)) => capitalize(&summary),
         (None, None) => "Worked".to_string(),
     }
 }
@@ -52,43 +61,74 @@ impl RenderOnce for TurnFoldRow {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = Look::of(cx);
         let run_id = self.fold.run_id.clone();
-        let chevron = chevron(turn(self.open, self.toggled_at, window, cx).0).size(FOLD_ICON);
+        let grown = turn(self.open, self.toggled_at, window, cx);
+        let chevron = chevron(grown.0).size(FOLD_ICON).text_color(look.text_3);
         let on_action = self.on_action.clone();
-        // The heading's first part ("Worked for 42s") in text-2 at medium weight, the rest of it in text-3.
+        // Split duration and summary so the row reads cleanly as "Worked for 25s  Ran a command" with no pill chrome.
         let heading = heading(&self.fold);
         let (lead, rest) = match heading.split_once(" · ") {
-            Some((lead, rest)) => (lead.to_string(), Some(format!(" · {rest}"))),
+            Some((lead, rest)) => (lead.to_string(), Some(capitalize(rest))),
             None => (heading, None),
         };
-        // The look's `.wrow`: a 30px chip at the start of the column, the chevron first. The row keeps it at its own
-        // width rather than the column's.
-        let chip = chip_button(SharedString::from(format!("fold:{run_id}")), false, cx)
-            .h(FOLD_HEIGHT)
-            .pl(SPACE[3])
-            .pr(SPACE[5])
-            .border_color(look.hairline_strong)
-            .text_color(look.text_3)
-            .on_click(move |_, window, cx| {
-                let run_id = run_id.clone();
-                on_action(SessionAction::ToggleFold { run_id }, window, cx)
-            })
+        let has_rows = !self.rows.is_empty();
+        let body = has_rows.then(|| {
+            let list = div()
+                .w_full()
+                .ml(px(6.))
+                .pl(px(12.))
+                .py(px(5.))
+                .border_l_1()
+                .border_color(look.hairline)
+                .child(
+                    CappedScrollBox::new(
+                        SharedString::from(format!("fold-list:{run_id}")),
+                        FOLD_BODY_MAX_HEIGHT,
+                    )
+                    .gap(px(0.))
+                    .children(self.rows),
+                );
+            grow(
+                SharedString::from(format!("fold-body:{run_id}")),
+                grown,
+                self.open,
+                faded(grown.0),
+                list,
+                window,
+                cx,
+            )
+        });
+        v_flex()
+            .w_full()
             .child(
                 h_flex()
-                    .gap(SPACE[3])
-                    .text_role(TextRole::Body, cx)
-                    .child(chevron)
+                    .id(SharedString::from(format!("fold:{run_id}")))
+                    .w_full()
+                    .h(px(40.))
+                    .border_t_1()
+                    .border_color(look.hairline)
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .cursor_pointer()
+                    .text_role(TextRole::Meta, cx)
+                    .text_color(look.text_3)
+                    .hover(|row| row.text_color(look.text_1))
+                    .on_click(move |_, window, cx| {
+                        let run_id = run_id.clone();
+                        on_action(SessionAction::ToggleFold { run_id }, window, cx)
+                    })
                     .child(
                         h_flex()
-                            .child(
-                                div()
-                                    .text_color(look.text_2)
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(lead),
-                            )
-                            .children(rest),
-                    ),
-            );
-        h_flex().child(chip)
+                            .min_w_0()
+                            .gap(px(8.))
+                            .child(div().flex_none().text_color(look.text_2).child(lead))
+                            .when_some(rest, |row, summary| {
+                                row.child(div().min_w_0().truncate().child(summary))
+                            }),
+                    )
+                    .child(div().flex_none().child(chevron)),
+            )
+            .children(body)
     }
 }
 

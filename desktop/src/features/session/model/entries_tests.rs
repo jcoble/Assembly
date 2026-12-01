@@ -83,7 +83,8 @@ fn a_closed_fold_shows_one_heading_where_its_first_hidden_item_was() {
         Entry::FoldHeading {
             run_id: "r1".into(),
             first: 1,
-            ends_reply: false
+            ends_reply: false,
+            open_items: Vec::new(),
         }
     );
 }
@@ -94,9 +95,15 @@ fn an_open_fold_keeps_its_heading_and_shows_its_work_under_it() {
     let items = items();
     let open = HashSet::from(["r1".to_string()]);
     let entries = Entry::all(&items, &folds(&["th", "before"]), &open, false, None);
+    assert_eq!(keys(&items, &entries), ["u", "fold:r1", "reply"]);
     assert_eq!(
-        keys(&items, &entries),
-        ["u", "fold:r1", "th", "before", "reply"]
+        entries[1],
+        Entry::FoldHeading {
+            run_id: "r1".into(),
+            first: 1,
+            ends_reply: false,
+            open_items: vec![1, 2],
+        }
     );
 }
 
@@ -116,19 +123,20 @@ fn a_closed_fold_that_hides_the_end_of_a_reply_says_so() {
         Entry::FoldHeading {
             run_id: "r1".into(),
             first: 1,
-            ends_reply: true
+            ends_reply: true,
+            open_items: Vec::new(),
         }
     );
 }
 
 // Pins: g0-session#2, g0-session#12
 #[test]
-fn the_loading_line_goes_first_and_the_working_line_last() {
+fn the_loading_line_goes_first_and_the_working_line_sits_ahead_of_live_thoughts_and_tail_reply() {
     let items = items();
     let entries = Entry::all(&items, &HashMap::new(), &HashSet::new(), true, Some("r1"));
     assert_eq!(
         keys(&items, &entries),
-        ["line:loading", "u", "th", "before", "reply", "line:working"]
+        ["line:loading", "u", "before", "line:working", "th", "reply"]
     );
 }
 
@@ -171,6 +179,38 @@ fn a_running_turns_tool_calls_draw_in_its_card_not_as_rows() {
     let entries = Entry::all(&items, &HashMap::new(), &HashSet::new(), false, Some("r1"));
     assert_eq!(
         keys(&items, &entries),
-        ["u", "th", "before", "reply", "old", "line:working"]
+        ["u", "before", "reply", "old", "line:working", "th"]
     );
+}
+
+#[test]
+fn consecutive_thoughts_in_the_same_run_group_into_one_entry_keyed_by_the_first() {
+    let thought = |key: &str, text: &str| {
+        item(
+            key,
+            ItemKind::Thinking {
+                text: text.into(),
+                done: true,
+            },
+        )
+    };
+    let items = vec![
+        thought("th1", "first"),
+        thought("th2", "second"),
+        thought("th3", "third"),
+        note("mid"),
+        thought("th4", "fourth"),
+    ];
+    let entries = Entry::all(&items, &HashMap::new(), &HashSet::new(), false, None);
+    assert_eq!(
+        entries,
+        vec![
+            Entry::ThoughtGroup(vec![0, 1, 2]),
+            Entry::Item(3),
+            Entry::Item(4),
+        ]
+    );
+    assert_eq!(keys(&items, &entries), ["th1", "mid", "th4"]);
+    assert!(entries[0].contains_item(1));
+    assert!(entries[0].contains_item(2));
 }

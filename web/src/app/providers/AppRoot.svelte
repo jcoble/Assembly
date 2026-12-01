@@ -9,6 +9,7 @@
     sessionInspectedTargetStore,
     sessionSelectionStore
   } from '@/entities/session';
+  import { githubRepositorySlug } from '@/pages/pull-requests';
   import { socketConnectionStore } from '@/shared/api';
   import { appSettingsStore, preferencesStore } from '@/shared/config';
   import { backendClockStore } from '@/shared/lib';
@@ -16,6 +17,7 @@
     createNativeChatSlotBridge,
     setNativeChatSlotBridge,
     subscribeHybridHostEvents,
+    syncNativeAppearance,
     type HybridHostEvent
   } from '@/shared/native-host';
   import {
@@ -39,7 +41,11 @@
         sessionInspectedTargetStore.target,
         sessionSelectionStore.selected
       );
-      workbenchNavigationStore.openFile({ target, path: event.path });
+      workbenchNavigationStore.openFile({
+        target,
+        path: event.path,
+        line: event.line ?? undefined
+      });
       return;
     }
     if (event.type === 'openGitHistory') {
@@ -57,6 +63,100 @@
     }
     if (event.type === 'filesMutated') {
       workbenchSignalsStore.bumpGitWorkingCopy();
+      return;
+    }
+    if (event.type === 'openDiff') {
+      const target = resolveHostFileTarget(
+        {
+          sessionId: event.sessionId,
+          machine: event.machine,
+          checkoutRoot: null
+        },
+        sessionInspectedTargetStore.target,
+        sessionSelectionStore.selected
+      );
+      workbenchNavigationStore.openDiff({
+        target,
+        path: event.path
+      });
+      return;
+    }
+    if (event.type === 'openNotionTask') {
+      workbenchNavigationStore.openNotionTask({
+        taskId: event.taskId,
+        url: event.url
+      });
+      return;
+    }
+    if (event.type === 'openBrowser') {
+      workbenchNavigationStore.openBrowser(event.url);
+      return;
+    }
+    if (event.type === 'openPullRequest') {
+      const selected = sessionSelectionStore.selected;
+      const activeTarget = selected
+        ? {
+            kind: 'session' as const,
+            machine: selected.machine ?? 'local',
+            sessionId: selected.id,
+            projectId: selected.projectId ?? null,
+            checkoutRoot: selected.checkoutRoot ?? selected.root ?? null
+          }
+        : null;
+      const targetRepo = event.repo.trim().toLowerCase();
+      const matchingProjects = projectDirectoryStore.list.filter(
+        (project) => githubRepositorySlug(project.repoKey)?.toLowerCase() === targetRepo
+      );
+      const matchedProject =
+        matchingProjects.find(
+          (project) =>
+            activeTarget?.projectId === project.id && activeTarget.machine === project.machine
+        ) ??
+        matchingProjects.find((project) => project.machine === 'local') ??
+        matchingProjects[0] ??
+        null;
+      if (matchedProject) {
+        const resolvedTarget =
+          activeTarget?.projectId === matchedProject.id &&
+          activeTarget.machine === matchedProject.machine
+            ? activeTarget
+            : {
+                kind: 'folder-view' as const,
+                machine: matchedProject.machine,
+                projectId: matchedProject.id,
+                folder: matchedProject.rootPath
+              };
+        workbenchNavigationStore.openPullRequest({
+          target: resolvedTarget,
+          number: event.number,
+          repo: event.repo,
+          url: event.url
+        });
+        return;
+      }
+      const activeProject = activeTarget?.projectId
+        ? projectDirectoryStore.list.find(
+            (project) =>
+              project.id === activeTarget.projectId && project.machine === activeTarget.machine
+          )
+        : null;
+      const activeSlug = activeProject
+        ? githubRepositorySlug(activeProject.repoKey)?.toLowerCase()
+        : null;
+      if (
+        !activeTarget ||
+        (activeSlug && activeSlug !== targetRepo) ||
+        (projectDirectoryStore.list.length > 0 && !activeTarget.projectId)
+      ) {
+        workbenchNavigationStore.openBrowser(event.url);
+        return;
+      }
+      workbenchNavigationStore.openPullRequest({
+        target: activeTarget,
+        number: event.number,
+        repo: event.repo,
+        url: event.url
+      });
     }
   }
 
@@ -107,13 +207,20 @@
   });
 
   $effect(() => {
-    applyTheme(appSettingsStore.settings.appearance.themeId);
-  });
-
-  $effect(() => {
-    applyUiFont(appSettingsStore.settings.appearance.uiFontId);
-    applyMonoFont(appSettingsStore.settings.appearance.monoFontId);
-    applyAppFontSize(appSettingsStore.settings.appearance.appFontSize);
+    const theme = applyTheme(appSettingsStore.settings.appearance.themeId);
+    const uiFontId = appSettingsStore.settings.appearance.uiFontId;
+    const monoFontId = appSettingsStore.settings.appearance.monoFontId;
+    const appFontSize = appSettingsStore.settings.appearance.appFontSize;
+    applyUiFont(uiFontId);
+    applyMonoFont(monoFontId);
+    applyAppFontSize(appFontSize);
+    syncNativeAppearance({
+      themeId: theme.id,
+      appFontSize,
+      uiFontId,
+      monoFontId,
+      canvasColor: theme.tokens['--color-canvas'] ?? null
+    });
   });
 
   $effect(() => {

@@ -21,7 +21,9 @@ export {
   setNativeFilesTarget,
   subscribeBrowserHostEvents,
   subscribeHybridHostEvents,
+  syncNativeAppearance,
   type HybridHostEvent,
+  type NativeAppearanceSync,
   type NativeBrowserHostEvent,
   type NativeFilesTargetPayload
 } from './nativeHostIpc';

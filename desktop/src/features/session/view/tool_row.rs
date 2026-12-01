@@ -6,15 +6,16 @@
 
 use crate::core::theme::text::{TextRole, TextRoleExt as _};
 use gpui_kit::assets::IconName as Glyph;
-use gpui_kit::component::{ActiveTheme as _, v_flex};
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use std::path::{Component, Path, PathBuf};
 
-use crate::core::intents::open_file::OpenFile;
+use crate::core::intents::open_file::{OpenFile, OpenFileDiff};
 use crate::core::socket::row_source::ExpectedRowSource;
 
+use super::scroll_box::CappedScrollBox;
 use super::session_action::{OnAction, SessionAction};
 use super::step_row::{StepRow, StepState};
 use crate::features::session::model::fold::Fold;
@@ -26,6 +27,8 @@ pub const DIFF_FOLD: usize = 20;
 pub const DIFF_SHOWN: usize = 12;
 /// The most output lines an open tool shows, from its end.
 pub const OUTPUT_TAIL: usize = 200;
+/// Maximum height of an expanded tool detail pane before inner scrolling kicks in (7 × 30 px on the 10 px grid).
+const DETAIL_MAX_HEIGHT: Pixels = px(210.);
 
 #[derive(Clone)]
 pub struct ToolRow {
@@ -90,15 +93,11 @@ pub fn line_summary(tool: &ToolPayload) -> Option<String> {
     }
 }
 
-/// The file a tool line's summary names, which opens as a link: a file call's summary that is its path, or the path as
-/// the call gave it before the backend joined it onto the call's folder and folded its `.` and `..` parts. A folder or a
-/// search pattern isn't one, nor a path that still holds a `.` or `..` part, which can't open.
+/// The file a tool line's summary names, which opens as a link: a file call with no custom summary (where the line
+/// displays the path directly), or a summary matching the path before the backend joined it onto the call's folder and
+/// folded `.` and `..`. A folder or search pattern isn't one, nor a path still holding `.` or `..`, which can't open.
 pub fn shown_path(tool: &ToolPayload) -> Option<&str> {
     let path = tool.path.as_deref()?;
-    let summary = tool
-        .summary
-        .as_deref()
-        .filter(|summary| !summary.is_empty())?;
     let file_kind = matches!(
         tool.kind.as_deref(),
         Some("read" | "edit" | "delete" | "move")
@@ -106,8 +105,20 @@ pub fn shown_path(tool: &ToolPayload) -> Option<&str> {
     let plain = Path::new(path)
         .components()
         .all(|part| !matches!(part, Component::CurDir | Component::ParentDir));
-    let joined = !Path::new(summary).has_root() && ends_in(path, summary);
-    (file_kind && plain && (summary == path || joined)).then_some(path)
+    if !file_kind || !plain {
+        return None;
+    }
+    match tool
+        .summary
+        .as_deref()
+        .filter(|summary| !summary.is_empty())
+    {
+        None => Some(path),
+        Some(summary) => {
+            let joined = !Path::new(summary).has_root() && ends_in(path, summary);
+            (summary == path || joined).then_some(path)
+        }
+    }
 }
 
 /// Whether `path` ends in the relative `summary` once that's folded as the backend folds a join: `.` dropped, each
@@ -159,6 +170,13 @@ pub fn output_tail(output: &str) -> &str {
 }
 
 impl ToolRow {
+    /// Non-failed file tools (Edited, Read, Created, Deleted, Moved) navigate straight to the file or diff via hover
+    /// buttons instead of expanding inline diffs in Chat; failed calls and non-file tools still expand inline.
+    pub fn opens_inline(&self) -> bool {
+        self.tool.has_detail
+            && !(shown_path(&self.tool).is_some() && self.tool.state != ToolState::Failed)
+    }
+
     /// Its step line: sign, title, summary, line counts and time, with a chevron turned `chevron` of the way for a call
     /// that opens.
     pub fn line(&self, chevron: Option<f32>, cx: &App) -> StepRow {
@@ -187,6 +205,7 @@ impl ToolRow {
         .map(IntoElement::into_any_element)
         .collect();
         let (title, summary) = line_words(&self.tool, self.denied);
+        let file_path = shown_path(&self.tool).map(SharedString::from);
         StepRow {
             id: SharedString::from(format!("{}:line", self.key)),
             state,
@@ -197,7 +216,9 @@ impl ToolRow {
                 .then(|| glyph(self.tool.kind.as_deref())),
             title: title.into(),
             summary: summary.map(Into::into),
+            file_path,
             summary_action: self.path_link(),
+            diff_action: self.diff_link(),
             tags,
             took_ms: self.took_ms,
             chevron,
@@ -209,6 +230,22 @@ impl ToolRow {
     fn path_link(&self) -> Option<Box<dyn Action>> {
         let session = self.session.as_deref().unwrap_or_default();
         let open = OpenFile::link(
+            session,
+            shown_path(&self.tool)?,
+            self.expected_source.clone(),
+        )?;
+        Some(Box::new(open))
+    }
+
+    /// Opening the file's diff in Changes when clicking its `+N -M` hover button.
+    fn diff_link(&self) -> Option<Box<dyn Action>> {
+        let has_counts =
+            self.tool.added.is_some_and(|n| n > 0) || self.tool.removed.is_some_and(|n| n > 0);
+        if !has_counts {
+            return None;
+        }
+        let session = self.session.as_deref().unwrap_or_default();
+        let open = OpenFileDiff::link(
             session,
             shown_path(&self.tool)?,
             self.expected_source.clone(),
@@ -241,14 +278,17 @@ impl ToolRow {
                 .text_color(theme.muted_foreground)
                 .overflow_x_hidden()
         };
-        let mut column = (v_flex().gap_2().ml(px(7.)).pl(px(15.)))
-            .border_l_1()
-            .border_color(theme.border);
+        // Cap expanded tool output/diff height with inner vertical scroll + scrollbar so opening a tool never bounces chat.
+        let mut inner = CappedScrollBox::new(
+            SharedString::from(format!("{}:detail", self.key)),
+            DETAIL_MAX_HEIGHT,
+        )
+        .gap(px(10.));
         if let Some(command) = detail.input.as_deref().and_then(command_of) {
-            column = column.child(block().child(command));
+            inner = inner.child(block().child(command));
         }
         if let Some(output) = detail.output.as_deref().filter(|output| !output.is_empty()) {
-            column = column.child(block().child(output_tail(output).to_string()));
+            inner = inner.child(block().child(output_tail(output).to_string()));
         }
         if let Some(diff) = detail.diff.as_deref().filter(|diff| !diff.is_empty()) {
             let (lines, hidden) = diff_lines(diff, self.kept.all_diff);
@@ -266,10 +306,10 @@ impl ToolRow {
                         .child(line.to_string()),
                 );
             }
-            column = column.child(shown);
+            inner = inner.child(shown);
             if hidden > 0 {
                 let (key, on_action) = (self.key.clone(), self.on_action.clone());
-                column = column.child(
+                inner = inner.child(
                     div()
                         .id(SharedString::from(format!("{}:all-diff", self.key)))
                         .text_role(TextRole::Meta, cx)
@@ -283,14 +323,20 @@ impl ToolRow {
             }
         }
         if detail.truncated {
-            column = column.child(
+            inner = inner.child(
                 div()
                     .text_role(TextRole::Meta, cx)
                     .text_color(theme.muted_foreground)
                     .child("The backend cut this output short."),
             );
         }
-        column
+        div()
+            .ml(px(7.))
+            .pl(px(15.))
+            .py(px(5.))
+            .border_l_1()
+            .border_color(theme.border)
+            .child(inner)
     }
 }
 

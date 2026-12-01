@@ -248,9 +248,15 @@ impl Render for ExpandRow {
         let heard = cx.entity().downgrade();
         let root = v_flex().on_prepaint(move |bounds, _, cx| {
             _ = heard.update(cx, |row, cx| {
-                if row.height != bounds.size.height {
+                if (row.height - bounds.size.height).abs() > px(0.5) {
+                    // The enclosing virtual list already measured the initial height on first paint; only notify
+                    // when a row actually grows or shrinks after that so scrolling new rows into view never wipes
+                    // their list measurements mid-scroll.
+                    let first_measure = row.height == px(0.);
                     row.height = bounds.size.height;
-                    cx.emit(ExpandRowEvent::Height(row.height));
+                    if !first_measure {
+                        cx.emit(ExpandRowEvent::Height(row.height));
+                    }
                 }
             });
         });
