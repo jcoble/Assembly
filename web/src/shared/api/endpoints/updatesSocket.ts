@@ -51,8 +51,11 @@ export async function fetchInstalledTools(options: { signal?: AbortSignal } = {}
   return await socketClient.call<InstalledToolsDto>('updates', 'installed', {}, options);
 }
 
-export async function startMachineUpdates(options: { signal?: AbortSignal } = {}): Promise<{ started: boolean }> {
-  return await socketClient.call('updates', 'start', {}, options);
+export async function startMachineUpdates(
+  options: { machine?: string; signal?: AbortSignal } = {}
+): Promise<{ started: boolean }> {
+  const payload = options.machine ? { machine: options.machine } : {};
+  return await socketClient.call('updates', 'start', payload, { signal: options.signal });
 }
 
 export async function cancelMachineUpdates(options: { signal?: AbortSignal } = {}): Promise<{ started: boolean }> {
