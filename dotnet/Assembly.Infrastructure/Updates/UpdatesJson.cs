@@ -20,6 +20,9 @@ internal sealed record CliUpdateResult(string MachineId, string ProviderId, stri
 internal sealed record InstalledArgs;
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+internal sealed record StartArgs(string? Machine = null);
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 internal sealed record InstallArgs([property: JsonRequired] string Machine);
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
@@ -37,6 +40,7 @@ internal sealed record UpdateChecked(bool Checked);
 [JsonSerializable(typeof(CliUpdateArgs))]
 [JsonSerializable(typeof(CliUpdateResult))]
 [JsonSerializable(typeof(InstalledArgs))]
+[JsonSerializable(typeof(StartArgs))]
 [JsonSerializable(typeof(InstallArgs))]
 [JsonSerializable(typeof(CheckArgs))]
 [JsonSerializable(typeof(InstalledTools))]
