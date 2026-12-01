@@ -6,7 +6,9 @@ namespace Assembly.Engine.Sessions;
 
 public enum StartTitlePartKind { Facts, Title }
 public sealed record StartTitleBeginArgs(int StageVersion, string TargetMachine, MachineStartAckArgs Start,
-    ForeignTitlePartManifest Facts, ForeignTitlePartManifest Title);
+    ForeignTitlePartManifest Facts, ForeignTitlePartManifest Title,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ParentVendorFamily = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ParentModel = null);
 public sealed record StartTitleBeginReply(MachineStartAck Evidence, string? Handle);
 public sealed record StartTitlePartArgs(string Handle, StartTitlePartKind Part, long Offset, byte[] Data);
 public sealed record StartTitleOffsets(long FactsNext, long TitleNext);

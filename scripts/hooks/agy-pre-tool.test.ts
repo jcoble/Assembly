@@ -95,6 +95,19 @@ test('blocks unauthorized merges, direct pushes to main, and --no-verify', () =>
   assert.match(agyHeadlessDenied.reason ?? '', /Antigravity/);
 });
 
+test('blocks headless agy invocations split across shell line continuations', () => {
+  const continuedDenied = evaluatePreToolUse({
+    toolCall: { name: 'run_command', args: { CommandLine: 'agy \\\n  -p "hello"' } }
+  });
+  assert.equal(continuedDenied.decision, 'deny');
+  assert.match(continuedDenied.reason ?? '', /Antigravity/);
+
+  const separateAllowed = evaluatePreToolUse({
+    toolCall: { name: 'run_command', args: { CommandLine: 'agy --version\necho -p' } }
+  });
+  assert.equal(separateAllowed.decision, 'allow');
+});
+
 test('defers safe BypassSandbox commands to ask and allows safe sandboxed commands', () => {
   const askBypass = evaluatePreToolUse({
     toolCall: { name: 'run_command', args: { CommandLine: 'pnpm --dir web check', BypassSandbox: true } }
