@@ -41,6 +41,63 @@ export interface NativeSubagentSource {
   provider?: string | null;
 }
 
+export interface EngineMirrorMachineHint {
+  name: string;
+  engine?: string | null;
+}
+
+/**
+ * Resolves a session or child machine identifier (typically a saved route name such as
+ * `"workbox-test"`) to a verified remote Engine mirror machine ID suitable for
+ * `engineStreamStore.watchScope` / Engine queries.
+ *
+ * Refuses to return raw unmapped route names (which cause `"Unknown mirror machine"` errors on
+ * `engine/sub` and reactive churn); returns `null` when local, empty, or not yet mapped.
+ */
+export function resolveEngineMirrorMachine(params: {
+  candidate: string | null | undefined;
+  localMachine: string | null | undefined;
+  resolvedByRoute: ReadonlyMap<string, string> | Readonly<Record<string, string>>;
+  machines?: readonly EngineMirrorMachineHint[];
+}): string | null {
+  const raw = (params.candidate ?? '').trim();
+  const local = (params.localMachine ?? '').trim();
+  if (!raw || raw === 'local' || (local && raw === local)) {
+    return null;
+  }
+
+  const readRoute = (route: string): string | undefined =>
+    params.resolvedByRoute instanceof Map
+      ? params.resolvedByRoute.get(route)
+      : (params.resolvedByRoute as Readonly<Record<string, string>>)[route];
+
+  const mapped = (readRoute(raw) ?? '').trim();
+  if (mapped && mapped !== 'local' && mapped !== local) {
+    return mapped;
+  }
+
+  const knownValues =
+    params.resolvedByRoute instanceof Map
+      ? params.resolvedByRoute.values()
+      : Object.values(params.resolvedByRoute);
+  for (const engineId of knownValues) {
+    const trimmed = (engineId ?? '').trim();
+    if (trimmed && trimmed === raw && trimmed !== 'local' && trimmed !== local) {
+      return trimmed;
+    }
+  }
+
+  for (const entry of params.machines ?? []) {
+    const engineId = (entry.engine ?? '').trim();
+    if (!engineId || engineId === 'local' || (local && engineId === local)) continue;
+    if (entry.name === raw || engineId === raw) {
+      return engineId;
+    }
+  }
+
+  return null;
+}
+
 export interface AgentActivityRow {
   childId: string;
   label: string;
@@ -160,6 +217,11 @@ export function agentActivityRowsFromSources(params: {
     });
   }
 
+  const normalizedParentMachine =
+    parentMachine && parentMachine !== localMachine && parentMachine !== 'local'
+      ? parentMachine
+      : null;
+
   for (const item of engineChildren) {
     const v = item.value;
     const childId = item.key.id;
@@ -180,10 +242,13 @@ export function agentActivityRowsFromSources(params: {
       typeof v.updatedMs === 'number' && Number.isFinite(v.updatedMs)
         ? v.updatedMs
         : existing?.updatedAtMs ?? 0;
-    const machine =
+    // Keep the stable route name (from SessionDirectory or parent) when known so targetMachine
+    // does not flip between route name and Engine machine UUID while AgentTranscriptView is open.
+    const fallbackEngineMachine =
       item.key.machine && item.key.machine !== localMachine && item.key.machine !== 'local'
         ? item.key.machine
-        : existing?.machine ?? null;
+        : null;
+    const machine = existing?.machine ?? normalizedParentMachine ?? fallbackEngineMachine;
 
     byId.set(childId, {
       childId,
@@ -199,11 +264,6 @@ export function agentActivityRowsFromSources(params: {
       isHelper: true
     });
   }
-
-  const normalizedParentMachine =
-    parentMachine && parentMachine !== localMachine && parentMachine !== 'local'
-      ? parentMachine
-      : null;
 
   for (const sub of nativeSubagents) {
     const childId = (sub.childId ?? '').trim();

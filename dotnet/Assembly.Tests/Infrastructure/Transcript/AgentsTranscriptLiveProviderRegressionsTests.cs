@@ -207,6 +207,28 @@ public sealed class AgentsTranscriptLiveProviderRegressionsTests : IAsyncLifetim
     }
 
     [Fact]
+    public async Task ReadChildTranscript_recovers_prior_idle_state_and_title_when_codex_clears_subagent_to_unknown()
+    {
+        const string parentId = "parent-codex-recover-state";
+        const string codexParentAcp = "01a23061-738b-7e53-bf73-4ce45c5dd48d";
+        const string codexChildId = "01a23061-9999-7670-b1ad-aa5477e336f5";
+        var codexItemId = $"subagent:{codexParentAcp}:subagent:{codexChildId}";
+        SeedParent(parentId, "codex", codexParentAcp);
+
+        CommitSubagentRow(parentId, codexItemId, new SubagentPayload(parentId, "Verify repo", "worker", "running", null, null, false, null), 10_000);
+        CommitSubagentRow(parentId, codexItemId, new SubagentPayload(parentId, "Verify repo", "worker", "idle", "end_turn", null, false, null), 11_000);
+        CommitSubagentRow(parentId, codexItemId, new SubagentPayload(parentId, "", null, "unknown", null, null, false, null), 12_000);
+
+        var ownerCall = new CallContext(CancellationToken.None, "conn-1", Peer: new OwnerPeer());
+        var snap = await _feature.ReadChildTranscriptAsync(new ReadChildTranscriptArgs(parentId, codexChildId), ownerCall);
+
+        Assert.Equal("idle", snap.State);
+        Assert.Equal("Verify repo", snap.Title);
+        Assert.Equal("subagent_summary", snap.Source);
+        Assert.Contains(snap.Entries, e => e.Role == "status" && e.Text == "worker");
+    }
+
+    [Fact]
     public async Task ReadChildTranscript_falls_back_to_cached_remote_rows_when_active_remote_socket_is_lost()
     {
         const string routeName = "workbox-test";

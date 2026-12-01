@@ -65,10 +65,21 @@
   let loadedAllOlder = false;
   let loadedOlderEntries: ChildTranscriptEntryDto[] = [];
 
+  // Extract primitive derived values so reactive updates to unrelated `row` fields never
+  // re-run the subscription/initial-load effect or cancel in-flight RPCs.
+  const childId = $derived(row.childId);
   const targetMachine = $derived(row.machine ?? machine);
+  const rowStatus = $derived(row.status);
+  const rowActivity = $derived(row.activity ?? '');
+  const rowLabel = $derived(row.label);
+  const rowSeq = $derived(row.seq ?? 0);
+  const rowUpdatedAtMs = $derived(row.updatedAtMs);
+  const rowRevision = $derived(
+    `${parentSessionId}:${childId}:${rowUpdatedAtMs}:${rowSeq}:${rowStatus}:${rowActivity}:${rowLabel}`
+  );
   const items = $derived(groupAgentTranscriptEntries(entries));
   const hasOlder = $derived(Boolean(snapshot?.truncated && entries.length > 0 && snapshot.source === 'session_rows'));
-  const isWorking = $derived(row.status === 'working');
+  const isWorking = $derived(rowStatus === 'working');
   const lastEntrySeq = $derived(entries.length > 0 ? entries[entries.length - 1].seq : 0);
   const lastEntryLen = $derived(entries.length > 0 ? entries[entries.length - 1].text.length : 0);
 
@@ -137,7 +148,7 @@
     const oldestSeq = entries[0].seq;
     const key = activeKey;
     const parentId = parentSessionId;
-    const childId = row.childId;
+    const activeChildId = childId;
     const childMachine = targetMachine;
     const previousHeight = viewportEl?.scrollHeight ?? 0;
     const previousTop = viewportEl?.scrollTop ?? 0;
@@ -148,12 +159,12 @@
       const older = await readChildAgentTranscript(
         {
           parentSessionId: parentId,
-          childId,
+          childId: activeChildId,
           machine: childMachine,
           limit: PAGE_LIMIT,
           beforeSeq: oldestSeq
         },
-        { signal, key: `agents:childTranscriptOlder:${parentId}:${childId}` }
+        { signal, key: `agents:childTranscriptOlder:${parentId}:${activeChildId}` }
       );
       if (signal.aborted || activeKey !== key) return;
       loadedOlderEntries = mergeTranscriptEntries(older.entries, loadedOlderEntries);
@@ -180,13 +191,14 @@
     }
   }
 
-  // Initial load + push subscription lifecycle (unsubscribes immediately on Back / unmount / hide).
+  // Initial load + push subscription lifecycle (tracks ONLY primitive identity values so
+  // status/activity updates on `row` never tear down the subscription or abort in-flight loads).
   $effect(() => {
     if (!visible) return;
     const parentId = parentSessionId;
-    const childId = row.childId;
+    const activeChildId = childId;
     const childMachine = targetMachine;
-    const key = `${parentId}:${childId}:${childMachine ?? ''}`;
+    const key = `${parentId}:${activeChildId}:${childMachine ?? ''}`;
 
     return untrack(() => {
       activeKey = key;
@@ -203,12 +215,12 @@
       loadedAllOlder = false;
       loadedOlderEntries = [];
 
-      void runRefresh(parentId, childId, childMachine);
+      void runRefresh(parentId, activeChildId, childMachine);
       const unsubscribe = subscribeChildTranscriptUpdates(
-        childId,
+        activeChildId,
         () => {
           if (activeKey === key) {
-            void runRefresh(parentId, childId, childMachine);
+            void runRefresh(parentId, activeChildId, childMachine);
           }
         },
         childMachine
@@ -223,7 +235,7 @@
     });
   });
 
-  // Refresh cleanly whenever row metadata transitions (status, activity, seq, timestamp).
+  // Refresh cleanly in place whenever primitive row metadata transitions (status, activity, seq, timestamp).
   $effect(() => {
     if (!visible) {
       untrack(() => {
@@ -231,18 +243,18 @@
       });
       return;
     }
-    const rev = `${parentSessionId}:${row.childId}:${row.updatedAtMs}:${row.seq ?? 0}:${row.status}:${row.activity ?? ''}:${row.label}`;
+    const rev = rowRevision;
     const parentId = parentSessionId;
-    const childId = row.childId;
+    const activeChildId = childId;
     const childMachine = targetMachine;
     untrack(() => {
-      if (!lastSeenRevision || !lastSeenRevision.startsWith(`${parentId}:${childId}:`)) {
+      if (!lastSeenRevision || !lastSeenRevision.startsWith(`${parentId}:${activeChildId}:`)) {
         lastSeenRevision = rev;
         return;
       }
       if (rev !== lastSeenRevision) {
         lastSeenRevision = rev;
-        void runRefresh(parentId, childId, childMachine);
+        void runRefresh(parentId, activeChildId, childMachine);
       }
     });
   });

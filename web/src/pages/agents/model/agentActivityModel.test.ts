@@ -4,7 +4,8 @@ import { describe, it } from 'node:test';
 import {
   agentActivityRowsFromSources,
   nativeSubagentLabel,
-  nativeSubagentStatus
+  nativeSubagentStatus,
+  resolveEngineMirrorMachine
 } from './agentActivityModel.ts';
 
 describe('agentActivityModel — provider-native sub-agent merging (Bug 1)', () => {
@@ -116,5 +117,108 @@ describe('agentActivityModel — provider-native sub-agent merging (Bug 1)', () 
 
     assert.equal(nativeSubagentLabel({ childId: 'abc123456789', title: '  ', description: 'Explore' }), 'Explore');
     assert.equal(nativeSubagentLabel({ childId: 'abc123456789', title: '', description: null }), 'Sub-agent (abc12345)');
+  });
+
+  it('preserves stable route machine name when engineChildren merges onto a remote helper session', () => {
+    const rows = agentActivityRowsFromSources({
+      parentSessionId: 'parent-1',
+      sessions: [
+        {
+          id: 'helper-1',
+          title: 'Remote Helper',
+          parentSessionId: 'parent-1',
+          machine: 'workbox-test',
+          provider: 'claude',
+          status: 'working',
+          updatedAt: 5_000
+        }
+      ],
+      engineChildren: [
+        {
+          key: { machine: 'd0599031-engine-uuid', kind: 'session', id: 'helper-1' },
+          version: 2,
+          value: {
+            title: 'Remote Helper',
+            provider: 'claude',
+            activityState: 'idle',
+            state: 'active',
+            updatedMs: 6_000
+          }
+        }
+      ],
+      parentMachine: 'workbox-test',
+      waitingSessionIds: new Set(),
+      localMachine: 'local-engine-1'
+    });
+
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].machine, 'workbox-test');
+    assert.equal(rows[0].status, 'working');
+  });
+});
+
+describe('resolveEngineMirrorMachine — route name to Engine machine ID guard', () => {
+  it('maps saved route names to verified Engine mirror IDs and refuses raw unmapped route names', () => {
+    const resolvedByRoute = new Map([['workbox-test', 'd0599031-remote-engine']]);
+
+    // Known route resolves to the real Engine machine ID.
+    assert.equal(
+      resolveEngineMirrorMachine({
+        candidate: 'workbox-test',
+        localMachine: 'local-engine-1',
+        resolvedByRoute
+      }),
+      'd0599031-remote-engine'
+    );
+
+    // Already-resolved Engine machine ID passes through cleanly.
+    assert.equal(
+      resolveEngineMirrorMachine({
+        candidate: 'd0599031-remote-engine',
+        localMachine: 'local-engine-1',
+        resolvedByRoute
+      }),
+      'd0599031-remote-engine'
+    );
+
+    // Raw unmapped route name MUST return null (never passed to engine/sub watchScope!).
+    assert.equal(
+      resolveEngineMirrorMachine({
+        candidate: 'workbox-test',
+        localMachine: 'local-engine-1',
+        resolvedByRoute: new Map(),
+        machines: [{ name: 'workbox-test', engine: null }]
+      }),
+      null
+    );
+
+    // Local machine, "local", and empty candidates return null.
+    assert.equal(
+      resolveEngineMirrorMachine({
+        candidate: 'local',
+        localMachine: 'local-engine-1',
+        resolvedByRoute
+      }),
+      null
+    );
+    assert.equal(
+      resolveEngineMirrorMachine({
+        candidate: 'local-engine-1',
+        localMachine: 'local-engine-1',
+        resolvedByRoute
+      }),
+      null
+    );
+
+    // Falls back to machine directory `.engine` when present.
+    assert.equal(
+      resolveEngineMirrorMachine({
+        candidate: 'other-box',
+        localMachine: 'local-engine-1',
+        resolvedByRoute: new Map(),
+        machines: [{ name: 'other-box', engine: 'e9999999-remote-engine' }]
+      }),
+      'e9999999-remote-engine'
+    );
   });
 });

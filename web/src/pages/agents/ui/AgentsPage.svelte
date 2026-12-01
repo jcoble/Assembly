@@ -11,6 +11,7 @@
   import MessageSquare from '@lucide/svelte/icons/message-square';
   import Workflow from '@lucide/svelte/icons/workflow';
 
+  import { isMachineConnected, machineDirectoryStore } from '@/entities/machine';
   import {
     childrenOfSession,
     needsForSession,
@@ -23,7 +24,12 @@
     countAgentMailUnread,
     createAgentMailUnreadTracker
   } from '@/features/agent-mail';
-  import { engineStreamStore, isSocketAbort, socketConnectionStore } from '@/shared/api';
+  import {
+    engineStreamStore,
+    isSocketAbort,
+    resolveSessionSource,
+    socketConnectionStore
+  } from '@/shared/api';
   import { createAbortScope, parseRemoteWorkspacePath } from '@/shared/lib';
   import { workbenchNavigationStore } from '@/shared/routing';
   import { Button } from '@/shared/ui/button';
@@ -40,7 +46,8 @@
   import {
     AGENT_STATUS_TONE,
     AGENT_STATUS_WORD,
-    agentActivityRowsFromSources
+    agentActivityRowsFromSources,
+    resolveEngineMirrorMachine
   } from '../model/agentActivityModel';
   import AgentRow from './AgentRow.svelte';
   import AgentTranscriptView from './AgentTranscriptView.svelte';
@@ -80,8 +87,10 @@
   let selectedChildId = $state<string | null>(null);
   let inboxStepCountOverride = $state<number | null>(null);
   let nativeSubagents = $state<SessionSubagentDto[]>([]);
+  let resolvedRouteEngines = $state<Record<string, string>>({});
 
   const subagentsScope = createAbortScope();
+  const routeResolveScope = createAbortScope();
   let activeSubagentsKey = '';
   let lastLoadedSubagentsKey = '';
   let subagentsInFlight = false;
@@ -122,14 +131,29 @@
   const root = $derived(selectedSession?.checkoutRoot ?? selectedSession?.root ?? '');
   const remoteRoot = $derived(parseRemoteWorkspacePath(root));
   const machine = $derived(selectedSession?.machine ?? remoteRoot?.machine ?? null);
+  const selectedSessionStatus = $derived(selectedSession?.status ?? '');
+  const selectedSessionUpdatedAt = $derived(String(selectedSession?.updatedAt ?? ''));
   const workflowRoot = $derived(remoteRoot?.path ?? root);
-  const resolvedSessionMachine = $derived(machine || localMachine || 'local');
+  const parentRouteMachine = $derived(
+    machine && machine !== 'local' && machine !== localMachine ? machine : null
+  );
+  const resolvedSessionEngineMachine = $derived(
+    parentRouteMachine
+      ? resolveEngineMirrorMachine({
+          candidate: parentRouteMachine,
+          localMachine,
+          resolvedByRoute: resolvedRouteEngines,
+          machines: machineDirectoryStore.list
+        })
+      : (localMachine || null)
+  );
+  const resolvedSessionMachine = $derived(resolvedSessionEngineMachine || localMachine || 'local');
 
   const unreadTracker = createAgentMailUnreadTracker(async (sessionRef, seenCuts, signal) => {
     return await countAgentMailUnread({ session: sessionRef, seenCuts }, { signal });
   });
 
-  // Watch Engine `sessions` stream while the Agents panel is open so live subagents stay current.
+  // Watch local Engine `sessions` stream while the Agents panel is open so live subagents stay current.
   $effect(() => {
     if (!visible || !localMachine) return;
     const targetMachine = localMachine;
@@ -141,12 +165,20 @@
     });
   });
 
-  // Track unread Agent Mail for the active session and reset child selection on session switch.
+  // Reset child selection ONLY on parent session switch (never when Engine mirror metadata resolves).
   $effect(() => {
-    const id = ownedId;
-    const mach = resolvedSessionMachine;
+    void ownedId;
+    void machine;
     untrack(() => {
       selectedChildId = null;
+    });
+  });
+
+  // Track unread Agent Mail for the active session using its verified Engine machine ID.
+  $effect(() => {
+    const id = ownedId;
+    const mach = resolvedSessionEngineMachine;
+    untrack(() => {
       unreadTracker.select(id && mach ? { machine: mach, id } : null);
     });
   });
@@ -156,6 +188,7 @@
       return () => {
         unreadTracker.dispose();
         subagentsScope.dispose();
+        routeResolveScope.dispose();
       };
     })
   );
@@ -209,7 +242,7 @@
     }
     const parentId = ownedId;
     const parentMachine = machine;
-    const rev = `${parentId}:${selectedSession?.status ?? ''}:${selectedSession?.updatedAt ?? ''}`;
+    const rev = `${parentId}:${selectedSessionStatus}:${selectedSessionUpdatedAt}`;
     untrack(() => {
       if (!lastParentMetaRev || !lastParentMetaRev.startsWith(`${parentId}:`)) {
         lastParentMetaRev = rev;
@@ -224,7 +257,7 @@
 
   let lastMailRev = -1;
   $effect(() => {
-    if (!visible || view === 'messages') return;
+    if (!visible || view === 'messages' || !ownedId || !resolvedSessionEngineMachine) return;
     const rev = engineStreamStore.revision;
     untrack(() => {
       if (lastMailRev === -1) {
@@ -278,8 +311,8 @@
   ]);
 
   const engineChildren = $derived(
-    ownedId && resolvedSessionMachine
-      ? childrenOfSession({ machine: resolvedSessionMachine, id: ownedId })
+    ownedId && resolvedSessionEngineMachine
+      ? childrenOfSession({ machine: resolvedSessionEngineMachine, id: ownedId })
       : []
   );
 
@@ -298,24 +331,111 @@
   );
 
   const selectedRow = $derived(rows.find((row) => row.childId === selectedChildId) ?? null);
+  const selectedRowChildId = $derived(selectedRow?.childId ?? null);
+  const selectedRowRouteMachine = $derived(
+    selectedRow?.machine && selectedRow.machine !== 'local' && selectedRow.machine !== localMachine
+      ? selectedRow.machine
+      : null
+  );
+  const selectedChildEngineMachine = $derived(
+    selectedRowRouteMachine
+      ? resolveEngineMirrorMachine({
+          candidate: selectedRowRouteMachine,
+          localMachine,
+          resolvedByRoute: resolvedRouteEngines,
+          machines: machineDirectoryStore.list
+        })
+      : resolvedSessionEngineMachine
+  );
   const selectedChildNeeds = $derived(
-    selectedRow
-      ? needsForSession({ machine: selectedRow.machine ?? resolvedSessionMachine, id: selectedRow.childId })
+    selectedRowChildId && selectedChildEngineMachine
+      ? needsForSession({ machine: selectedChildEngineMachine, id: selectedRowChildId })
       : []
   );
 
-  // Also watch remote Engine `sessions` streams for the parent's machine and any selected remote child.
-  $effect(() => {
-    if (!visible) return;
-    const remotes = new Set<string>();
-    for (const candidate of [machine, selectedRow?.machine ?? null]) {
-      if (candidate && candidate !== 'local' && candidate !== localMachine) {
-        remotes.add(candidate);
+  // Primitive keys so remote route resolution and Engine mirror watches NEVER track `selectedRow` objects.
+  const remoteRoutesKey = $derived(
+    [...new Set([parentRouteMachine, selectedRowRouteMachine].filter((m): m is string => Boolean(m)))]
+      .sort()
+      .join('\0')
+  );
+  const remoteRoutesReachableKey = $derived(
+    remoteRoutesKey
+      ? remoteRoutesKey
+          .split('\0')
+          .map((route) => {
+            const entry = machineDirectoryStore.getByName(route);
+            return `${route}:${entry ? (isMachineConnected(entry) ? '1' : '0') : '?'}`;
+          })
+          .join('\0')
+      : ''
+  );
+
+  async function resolveRemoteEngineRoutes(routes: readonly string[], signal: AbortSignal): Promise<void> {
+    for (const route of routes) {
+      if (signal.aborted) return;
+      const entry = machineDirectoryStore.getByName(route);
+      if (entry && !isMachineConnected(entry)) {
+        if (route in resolvedRouteEngines) {
+          const next = { ...resolvedRouteEngines };
+          delete next[route];
+          resolvedRouteEngines = next;
+        }
+        continue;
+      }
+      if (resolvedRouteEngines[route]) continue;
+      try {
+        const source = await resolveSessionSource(route, {
+          signal,
+          key: `agents:resolveSource:${route}`
+        });
+        if (signal.aborted) return;
+        const engineId = (source.machine ?? '').trim();
+        if (engineId && engineId !== 'local' && engineId !== localMachine && resolvedRouteEngines[route] !== engineId) {
+          resolvedRouteEngines = { ...resolvedRouteEngines, [route]: engineId };
+        }
+      } catch (cause) {
+        if (signal.aborted || isSocketAbort(cause)) return;
+        // Remote mirror is offline or not yet live: stay unmapped so watchScope never sends a route name.
       }
     }
-    if (remotes.size === 0) return;
+  }
+
+  $effect(() => {
+    if (!visible || !remoteRoutesKey) return;
+    void remoteRoutesReachableKey;
+    const routes = remoteRoutesKey.split('\0').filter(Boolean);
+    if (routes.length === 0) return;
     return untrack(() => {
-      const stops = [...remotes].map((targetMachine) =>
+      const signal = routeResolveScope.next();
+      void resolveRemoteEngineRoutes(routes, signal);
+      return () => {
+        routeResolveScope.next();
+      };
+    });
+  });
+
+  const remoteEngineMachinesKey = $derived.by(() => {
+    const ids = new Set<string>();
+    for (const candidate of [parentRouteMachine, selectedRowRouteMachine]) {
+      const engineId = resolveEngineMirrorMachine({
+        candidate,
+        localMachine,
+        resolvedByRoute: resolvedRouteEngines,
+        machines: machineDirectoryStore.list
+      });
+      if (engineId) ids.add(engineId);
+    }
+    return [...ids].sort().join('\0');
+  });
+
+  // Watch verified remote Engine mirror `sessions` streams (Engine machine IDs only, never raw route names).
+  $effect(() => {
+    if (!visible || !remoteEngineMachinesKey) return;
+    const targets = remoteEngineMachinesKey.split('\0').filter(Boolean);
+    if (targets.length === 0) return;
+    return untrack(() => {
+      const stops = targets.map((targetMachine) =>
         engineStreamStore.watchScope({ machine: targetMachine, topic: 'sessions', key: null })
       );
       return () => {

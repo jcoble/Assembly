@@ -186,26 +186,9 @@ internal sealed partial class AgentsTranscriptFeature
         }
 
         // Some adapters emit a final "unknown" state after reporting idle/end_turn; recover that terminal
-        // outcome (and any earlier title) from the most recent non-unknown row for the same sub-agent card.
-        if (string.Equals(state, "unknown", StringComparison.OrdinalIgnoreCase) &&
-            string.IsNullOrWhiteSpace(stopReason) &&
-            string.IsNullOrWhiteSpace(error))
-        {
-            var prior = ReadLastKnownSubagentPayload(scope, table, remoteMachine, parentId, itemId, seq);
-            if (prior is not null)
-            {
-                if (string.Equals(prior.State, "idle", StringComparison.OrdinalIgnoreCase))
-                {
-                    state = prior.State;
-                    stopReason = prior.StopReason;
-                    error = prior.Error;
-                }
-                if (string.IsNullOrWhiteSpace(title) && !string.IsNullOrWhiteSpace(prior.Title))
-                    title = prior.Title;
-                if (string.IsNullOrWhiteSpace(description) && !string.IsNullOrWhiteSpace(prior.Description))
-                    description = prior.Description;
-            }
-        }
+        // outcome (and any earlier title/description) from the most recent non-unknown row for the same card.
+        RecoverLastKnownSubagentState(scope, table, remoteMachine, parentId, itemId, seq,
+            ref title, ref description, ref state, ref stopReason, ref error);
 
         var childId = ProviderTranscriptRegistry.NormalizeChildSessionId(itemId);
         return new SessionSubagentSummary(
@@ -219,6 +202,39 @@ internal sealed partial class AgentsTranscriptFeature
             seq,
             createdAtMs,
             string.IsNullOrWhiteSpace(agent) ? provider : agent);
+    }
+
+    private static void RecoverLastKnownSubagentState(
+        IReadScope scope,
+        string table,
+        string? remoteMachine,
+        string parentId,
+        string itemId,
+        long seq,
+        ref string? title,
+        ref string? description,
+        ref string state,
+        ref string? stopReason,
+        ref string? error)
+    {
+        if (!string.Equals(state, "unknown", StringComparison.OrdinalIgnoreCase) ||
+            !string.IsNullOrWhiteSpace(stopReason) ||
+            !string.IsNullOrWhiteSpace(error))
+            return;
+
+        var prior = ReadLastKnownSubagentPayload(scope, table, remoteMachine, parentId, itemId, seq);
+        if (prior is null) return;
+
+        if (string.Equals(prior.State, "idle", StringComparison.OrdinalIgnoreCase))
+        {
+            state = prior.State;
+            stopReason = prior.StopReason;
+            error = prior.Error;
+        }
+        if (string.IsNullOrWhiteSpace(title) && !string.IsNullOrWhiteSpace(prior.Title))
+            title = prior.Title;
+        if (string.IsNullOrWhiteSpace(description) && !string.IsNullOrWhiteSpace(prior.Description))
+            description = prior.Description;
     }
 
     private static SubagentMetadata? ReadLastKnownSubagentPayload(
@@ -310,14 +326,21 @@ internal sealed partial class AgentsTranscriptFeature
         {
             using var doc = JsonDocument.Parse(row.Payload);
             var p = doc.RootElement;
+            var title = AgentsTranscriptRows.GetString(p, "title");
+            var description = AgentsTranscriptRows.GetString(p, "description");
+            var state = AgentsTranscriptRows.GetString(p, "state") ?? "idle";
+            var stopReason = AgentsTranscriptRows.GetString(p, "stopReason");
+            var error = AgentsTranscriptRows.GetString(p, "error");
+            RecoverLastKnownSubagentState(scope, table, remoteMachine, parentId, row.ItemId, row.Seq,
+                ref title, ref description, ref state, ref stopReason, ref error);
             return new SubagentMetadata(
                 row.Seq,
                 row.ItemId,
-                AgentsTranscriptRows.GetString(p, "title"),
-                AgentsTranscriptRows.GetString(p, "description"),
-                AgentsTranscriptRows.GetString(p, "state") ?? "idle",
-                AgentsTranscriptRows.GetString(p, "stopReason"),
-                AgentsTranscriptRows.GetString(p, "error"),
+                title,
+                description,
+                state,
+                stopReason,
+                error,
                 row.CreatedAt);
         }
         catch (JsonException)
