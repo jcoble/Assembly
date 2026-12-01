@@ -3,6 +3,7 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { ensureBuild, ensureDesktopBinary, type DesktopBuildProfile } from '../dev-build-cache.ts';
 
@@ -20,35 +21,44 @@ for (const arg of process.argv.slice(2)) {
   }
 }
 
+const defaultPathPrefix = `${join(homedir(), '.local/bin')}:${join(homedir(), '.cargo/bin')}`;
+
 async function run(tool: string, args: string[], env: NodeJS.ProcessEnv = {}): Promise<void> {
-  const child = spawn('nice', ['-n', '10', tool, ...args], { cwd: root, env: { ...process.env, ...env }, stdio: 'inherit' });
+  const currentPath = env.PATH ?? process.env.PATH ?? '';
+  const mergedPath = currentPath ? `${defaultPathPrefix}:${currentPath}` : defaultPathPrefix;
+  const child = spawn('nice', ['-n', '10', tool, ...args], {
+    cwd: root,
+    env: { ...process.env, ...env, PATH: mergedPath },
+    stdio: 'inherit',
+  });
   const [code, signal] = await once(child, 'exit');
   if (code !== 0) throw new Error(`${tool} ${args[0]} failed (${signal ?? code})`);
 }
 
 const profile: DesktopBuildProfile = releaseMode ? 'release' : 'debug';
-if (releaseMode) {
-  if (!existsSync(join(root, 'web/node_modules'))) {
-    await run('pnpm', ['--dir', 'web', 'install', '--frozen-lockfile', '--prefer-offline']);
-  }
-  await run('pnpm', ['--dir', 'web', 'build']);
-  console.log('web built');
-}
-
 const desktop = join(data, 'target', profile, 'assembly-desktop');
 const desktopResult = await ensureDesktopBinary({
   root,
   output: desktop,
   profile,
-  build: () => releaseMode
-    ? run('cargo', ['build', '--release', '--locked', '--manifest-path', 'desktop/Cargo.toml'], {
+  build: async () => {
+    if (releaseMode) {
+      if (!existsSync(join(root, 'web/node_modules'))) {
+        await run('pnpm', ['--dir', 'web', 'install', '--frozen-lockfile', '--prefer-offline']);
+      }
+      await run('pnpm', ['--dir', 'web', 'build']);
+      console.log('web built');
+      await run('cargo', ['build', '--release', '--locked', '--manifest-path', 'desktop/Cargo.toml'], {
         CARGO_TARGET_DIR: join(data, 'target'),
-      })
-    : run('cargo', ['build', '--locked', '--manifest-path', 'desktop/Cargo.toml'], {
+      });
+    } else {
+      await run('cargo', ['build', '--locked', '--manifest-path', 'desktop/Cargo.toml'], {
         CARGO_TARGET_DIR: join(data, 'target'),
         CARGO_PROFILE_DEV_DEBUG: '0',
         CARGO_INCREMENTAL: '0',
-      }),
+      });
+    }
+  },
 });
 if (desktopResult.status === 'cached') {
   console.log(`desktop restored from cache (${profile}, ${desktopResult.key.slice(0, 12)})`);

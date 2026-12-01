@@ -9,46 +9,55 @@ import { buildInputIdentity, ensureDesktopBinary } from './dev-build-cache.ts';
 function withRepo(run: (root: string) => Promise<void> | void) {
   const root = mkdtempSync(join(tmpdir(), 'assembly-build-cache-test-'));
   mkdirSync(join(root, 'desktop/src'), { recursive: true });
-  mkdirSync(join(root, 'web/build'), { recursive: true });
+  mkdirSync(join(root, 'web/src'), { recursive: true });
+  mkdirSync(join(root, 'web/build/_app'), { recursive: true });
   writeFileSync(join(root, 'desktop/Cargo.toml'), '[package]\nname = "assembly-desktop"\nversion = "0.1.48"\n');
   writeFileSync(join(root, 'desktop/src/main.rs'), 'fn main() {}\n');
-  writeFileSync(join(root, 'web/build/index.html'), '<html>v1</html>\n');
-  writeFileSync(join(root, '.gitignore'), 'web/build/\ndesktop/target/\n');
+  writeFileSync(join(root, 'web/src/app.ts'), 'export const version = 1;\n');
+  writeFileSync(join(root, 'web/build/_app/version.json'), '{"version":"1000"}\n');
+  writeFileSync(join(root, '.gitignore'), 'web/build/\nweb/.svelte-kit/\nweb/.vite/\nweb/node_modules/\ndesktop/target/\n');
   execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: root });
-  execFileSync('git', ['add', 'desktop/Cargo.toml', 'desktop/src/main.rs', '.gitignore'], { cwd: root });
+  execFileSync('git', ['add', 'desktop/Cargo.toml', 'desktop/src/main.rs', 'web/src/app.ts', '.gitignore'], { cwd: root });
   execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'base'], { cwd: root });
   return Promise.resolve().then(() => run(root)).finally(() => rmSync(root, { recursive: true, force: true }));
 }
 
-test('desktop cache key changes on desktop dirty/untracked edits, profile switch, and web/build under release', () => withRepo(async root => {
+test('desktop cache key changes on desktop/web dirty or untracked edits and ignores web/build timestamp churn', () => withRepo(async root => {
   const debugBase = await buildInputIdentity(root, 'desktop', { profile: 'debug' });
   const releaseBase = await buildInputIdentity(root, 'desktop', { profile: 'release' });
   assert.notEqual(debugBase, releaseBase, 'debug and release profiles must have distinct cache keys');
 
-  // Changing gitignored web/build must invalidate release key but leave debug key unchanged.
-  writeFileSync(join(root, 'web/build/index.html'), '<html>v2</html>\n');
+  // Generated SvelteKit timestamp churn in web/build/_app/version.json must NOT invalidate --release cache key.
+  writeFileSync(join(root, 'web/build/_app/version.json'), '{"version":"9999999999"}\n');
+  assert.equal(await buildInputIdentity(root, 'desktop', { profile: 'release' }), releaseBase);
   assert.equal(await buildInputIdentity(root, 'desktop', { profile: 'debug' }), debugBase);
-  const releaseWebChanged = await buildInputIdentity(root, 'desktop', { profile: 'release' });
-  assert.notEqual(releaseWebChanged, releaseBase, 'web/build edit must invalidate --release cache key');
+
+  // Dirty tracked web/ source edit must invalidate --release key while leaving debug key unchanged.
+  writeFileSync(join(root, 'web/src/app.ts'), 'export const version = 2;\n');
+  assert.equal(await buildInputIdentity(root, 'desktop', { profile: 'debug' }), debugBase);
+  const releaseWebDirty = await buildInputIdentity(root, 'desktop', { profile: 'release' });
+  assert.notEqual(releaseWebDirty, releaseBase, 'tracked web/ source edit must invalidate --release cache key');
+
+  // Untracked web/ source file must also invalidate --release key while leaving debug key unchanged.
+  writeFileSync(join(root, 'web/src/extra.ts'), 'export const extra = true;\n');
+  assert.equal(await buildInputIdentity(root, 'desktop', { profile: 'debug' }), debugBase);
+  const releaseWebUntracked = await buildInputIdentity(root, 'desktop', { profile: 'release' });
+  assert.notEqual(releaseWebUntracked, releaseWebDirty, 'untracked web/ source file must invalidate --release cache key');
 
   // Dirty tracked desktop edit changes both debug and release keys.
   writeFileSync(join(root, 'desktop/src/main.rs'), 'fn main() { println!("hi"); }\n');
   const debugDirty = await buildInputIdentity(root, 'desktop', { profile: 'debug' });
   const releaseDirty = await buildInputIdentity(root, 'desktop', { profile: 'release' });
   assert.notEqual(debugDirty, debugBase);
-  assert.notEqual(releaseDirty, releaseWebChanged);
+  assert.notEqual(releaseDirty, releaseWebUntracked);
 
   // Untracked desktop file also invalidates the cache key.
   writeFileSync(join(root, 'desktop/src/extra.rs'), 'pub const X: u8 = 1;\n');
   const debugUntracked = await buildInputIdentity(root, 'desktop', { profile: 'debug' });
   assert.notEqual(debugUntracked, debugDirty);
-
-  // Missing web/build under release must fail explicitly instead of silently hashing empty.
-  rmSync(join(root, 'web/build'), { recursive: true, force: true });
-  await assert.rejects(() => buildInputIdentity(root, 'desktop', { profile: 'release' }), /embedded web build directory is missing/);
 }));
 
-test('ensureDesktopBinary caches atomically, restores across lanes without hardlinking, and rebuilds on web/build edit', () => withRepo(async root => {
+test('ensureDesktopBinary caches atomically, restores across lanes despite web/build churn, and rebuilds on web/ source edit', () => withRepo(async root => {
   const cacheDir = join(root, 'shared-cache');
   const lane1Bin = join(root, 'lane1/target/release/assembly-desktop');
   const lane2Bin = join(root, 'lane2/target/release/assembly-desktop');
@@ -69,7 +78,8 @@ test('ensureDesktopBinary caches atomically, restores across lanes without hardl
   assert.equal(builds, 1);
   assert.equal(readFileSync(first.cachePath, 'utf8'), 'release-binary-v1');
 
-  // Second check on same lane output is unchanged without rebuilding.
+  // Simulated SvelteKit version.json timestamp churn does NOT cause a rebuild or cache miss.
+  writeFileSync(join(root, 'web/build/_app/version.json'), '{"version":"2000"}\n');
   const second = await ensureDesktopBinary({
     root,
     output: lane1Bin,
@@ -98,8 +108,8 @@ test('ensureDesktopBinary caches atomically, restores across lanes without hardl
   writeFileSync(lane2Bin, 'mutated-in-lane2');
   assert.equal(readFileSync(restored.cachePath, 'utf8'), 'release-binary-v1');
 
-  // Editing web/build under --release must miss the cache and rebuild instead of restoring stale embedded UI.
-  writeFileSync(join(root, 'web/build/app.js'), 'console.log("updated");\n');
+  // Editing a web/ source file under --release must miss the cache and rebuild instead of restoring stale embedded UI.
+  writeFileSync(join(root, 'web/src/app.ts'), 'export const version = 2;\n');
   const rebuilt = await ensureDesktopBinary({
     root,
     output: lane1Bin,

@@ -1,55 +1,28 @@
 import { promises as fs } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
-import { basename, dirname, join, posix, sep } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { command } from './dev-remote-process.ts';
 import { backendInput } from './dev-remote-identity.ts';
 
 export type DesktopBuildProfile = 'debug' | 'release';
 export type DesktopBuildOptions = {
   profile?: DesktopBuildProfile;
-  embeddedWebDir?: string;
 };
 
-async function collectDirectoryHashes(directory: string): Promise<string[]> {
-  let rootInfo;
-  try {
-    rootInfo = await fs.lstat(directory);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      throw new Error(`embedded web build directory is missing: ${directory}`);
-    }
-    throw error;
-  }
-  if (!rootInfo.isDirectory()) throw new Error(`embedded web build path must be a directory: ${directory}`);
-  const entries: string[] = [];
-  const walk = async (current: string, relPrefix: string): Promise<void> => {
-    const children = (await fs.readdir(current, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name));
-    for (const child of children) {
-      const full = join(current, child.name);
-      const rel = relPrefix ? `${relPrefix}/${child.name}` : child.name;
-      const info = await fs.lstat(full);
-      if (info.isDirectory()) {
-        await walk(full, rel);
-      } else if (info.isFile()) {
-        const digest = createHash('sha256').update(await fs.readFile(full)).digest('hex');
-        const normalized = rel.split(sep).join(posix.sep);
-        entries.push(`web-build ${digest}\t${normalized}`);
-      } else {
-        throw new Error(`embedded web build input must be a regular file: ${rel}`);
-      }
-    }
-  };
-  await walk(directory, '');
-  if (!entries.length) throw new Error(`embedded web build directory is empty: ${directory}`);
-  return entries.sort();
-}
+const isWebSource = (file: string) =>
+  file.startsWith('web/')
+  && !file.startsWith('web/node_modules/')
+  && !file.startsWith('web/build/')
+  && !file.startsWith('web/.svelte-kit/')
+  && !file.startsWith('web/.vite/');
 
 export async function buildInputIdentity(root: string, kind: 'backend' | 'desktop', options?: DesktopBuildOptions) {
   const profile: DesktopBuildProfile = kind === 'desktop' ? (options?.profile ?? 'debug') : 'debug';
   const selected = (file: string) => kind === 'backend'
     ? backendInput(file) || file.startsWith('dotnet/Assembly.Desktop/')
-    : file.startsWith('desktop/') && !file.startsWith('desktop/target/');
+    : (file.startsWith('desktop/') && !file.startsWith('desktop/target/'))
+      || (profile === 'release' && isWebSource(file));
   const [indexed, dirty, untracked] = await Promise.all([
     command('git', ['ls-files', '--stage', '-z'], { cwd: root, raw: true }),
     command('git', ['diff', '--name-only', '-z'], { cwd: root, raw: true }),
@@ -73,10 +46,6 @@ export async function buildInputIdentity(root: string, kind: 'backend' | 'deskto
   const flags = kind === 'desktop' && profile === 'release' ? 'release' : 'debug=0;incremental=0';
   const hash = createHash('sha256').update(JSON.stringify([kind, profile, process.platform, process.arch, flags]));
   for (const entry of [...entries.values()].sort()) hash.update(entry + '\0');
-  if (kind === 'desktop' && profile === 'release') {
-    const webDir = options?.embeddedWebDir ?? join(root, 'web/build');
-    for (const entry of await collectDirectoryHashes(webDir)) hash.update(entry + '\0');
-  }
   return hash.digest('hex');
 }
 
@@ -127,11 +96,10 @@ export async function ensureDesktopBinary(options: {
   output: string;
   profile?: DesktopBuildProfile;
   cacheDir?: string;
-  embeddedWebDir?: string;
   build: () => Promise<void>;
 }): Promise<{ status: 'unchanged' | 'cached' | 'built'; key: string; cachePath: string }> {
   const profile: DesktopBuildProfile = options.profile ?? 'debug';
-  const key = await buildInputIdentity(options.root, 'desktop', { profile, embeddedWebDir: options.embeddedWebDir });
+  const key = await buildInputIdentity(options.root, 'desktop', { profile });
   const receiptName = profile === 'debug' ? 'dev-desktop-build.json' : `dev-desktop-${profile}-build.json`;
   const receiptFile = join(dirname(dirname(options.output)), receiptName);
   const cacheRoot = options.cacheDir ?? defaultRustBinaryCacheDir();
