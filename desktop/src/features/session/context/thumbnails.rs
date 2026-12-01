@@ -181,7 +181,7 @@ async fn run(pane: WeakEntity<ContextPane>, cx: &mut AsyncApp) {
 
 /// Decodes an image within the limits above and scales it down so its longest edge is at most 120 px, as a picture
 /// GPUI draws directly. A smaller image keeps its size.
-pub(super) fn scale(image: &Image) -> image::ImageResult<RenderImage> {
+pub(crate) fn scale(image: &Image) -> image::ImageResult<RenderImage> {
     let mut reader =
         image::ImageReader::new(std::io::Cursor::new(image.bytes())).with_guessed_format()?;
     let mut limits = image::Limits::default();

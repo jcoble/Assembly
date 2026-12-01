@@ -1,7 +1,7 @@
 <script lang="ts">
   import { projectDirectoryStore } from '@/entities/project';
   import { sessionInspectedTargetStore } from '@/entities/session';
-  import type { WorkbenchTarget } from '@/shared/routing';
+  import { workbenchNavigationStore, type WorkbenchTarget } from '@/shared/routing';
   import NotionTasksPanel from './NotionTasksPanel.svelte';
 
   function resolveRoot(target: WorkbenchTarget | null): string {
@@ -17,4 +17,9 @@
   const root = $derived(resolveRoot(sessionInspectedTargetStore.target));
 </script>
 
-<NotionTasksPanel {root} />
+<NotionTasksPanel
+  {root}
+  openRequest={workbenchNavigationStore.notionTaskRequest}
+  onOpenFallbackUrl={(url) => workbenchNavigationStore.openBrowser(url)}
+  onRequestHandled={(seq) => workbenchNavigationStore.clearNotionTaskRequest(seq)}
+/>

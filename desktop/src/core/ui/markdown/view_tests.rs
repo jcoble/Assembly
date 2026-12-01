@@ -1,5 +1,5 @@
-use super::{LinkTarget, Marks, Runs};
-use crate::core::ui::markdown::payload::Inline;
+use super::{LinkTarget, MarkdownView, Marks, Runs};
+use crate::core::ui::markdown::payload::{Block, Inline};
 
 fn text(value: &str) -> Inline {
     Inline::Text {
@@ -256,4 +256,177 @@ fn a_file_link_s_line_suffix_opens_at_that_line() {
         let action = action.unwrap_or_else(|| panic!("{link} opens"));
         assert!(action.partial_eq(&at(link, path, line, None)), "{link}");
     }
+}
+
+/// Parses `MarkdownView::render_blocks` through `TextView::markdown`'s real parser so tests prove
+/// literal text never re-triggers Markdown, GFM, or math syntax on round-trip.
+fn roundtrip_blocks(
+    blocks: &[Block],
+    session: Option<&str>,
+) -> Vec<gpui_kit::base::text::editor_host::BlockNode> {
+    let md = MarkdownView::render_blocks(blocks, session);
+    gpui_kit::base::text::editor_host::parse_markdown(md.as_ref(), Default::default())
+        .expect("serialized markdown must parse cleanly")
+}
+
+/// Kind 2 bug test: literal punctuation already unescaped by `SafeMarkdown` (such as `\*literal\*`,
+/// `[not](a link)`, backslashes, HTML tags, entities, and `$` math delimiters) must stay literal
+/// plain text when re-serialized for `TextView::markdown`.
+#[test]
+fn literal_text_escapes_markdown_syntax_without_retriggering_formatting_or_links() {
+    use gpui_kit::base::text::editor_host::BlockNode;
+
+    for literal in [
+        "*literal*",
+        "_also literal_ and ~~not struck~~",
+        "[not](a link)",
+        r"path\to\*file* with \\ backslashes",
+        "$100 and $200",
+        "<script>alert(1)</script> &amp; `not code`",
+        "# not a heading",
+        "- not a list",
+        "> not a quote",
+        "1. not ordered",
+        "---",
+    ] {
+        let parsed = roundtrip_blocks(
+            &[Block::Paragraph {
+                parts: vec![text(literal)],
+            }],
+            Some("s1"),
+        );
+        assert_eq!(parsed.len(), 1, "expected one paragraph for {literal:?}");
+        let BlockNode::Paragraph(p) = &parsed[0] else {
+            panic!("expected Paragraph for {literal:?}, got {:?}", parsed[0]);
+        };
+        let rendered: String = p.children().iter().map(|node| node.text()).collect();
+        assert_eq!(rendered, literal, "literal text mismatch for {literal:?}");
+        for node in p.children() {
+            assert!(
+                node.mark_runs().is_empty(),
+                "literal text {literal:?} must produce zero marks, got {:?}",
+                node.mark_runs()
+            );
+        }
+    }
+}
+
+/// Kind 2 bug test: link labels containing brackets or emphasis characters keep their literal text
+/// inside one intact link, while inline code and fenced code blocks stay unescaped.
+#[test]
+fn link_labels_escape_brackets_and_code_blocks_stay_unescaped() {
+    use gpui_kit::base::text::editor_host::BlockNode;
+
+    let parsed = roundtrip_blocks(
+        &[
+            Block::Paragraph {
+                parts: vec![
+                    Inline::Link {
+                        href: "https://example.com/a".into(),
+                        parts: vec![text("label [with] *brackets*")],
+                    },
+                    text(" "),
+                    Inline::Code {
+                        value: r"*not italic* [not](link) `tick` \".into(),
+                    },
+                ],
+            },
+            Block::Code {
+                language: "rust".into(),
+                value: "let x = *a + _b_;\n".into(),
+                complete: true,
+            },
+        ],
+        Some("s1"),
+    );
+
+    let BlockNode::Paragraph(p) = &parsed[0] else {
+        panic!("expected Paragraph, got {:?}", parsed[0]);
+    };
+    let rendered: String = p.children().iter().map(|node| node.text()).collect();
+    assert_eq!(
+        rendered,
+        r"label [with] *brackets* *not italic* [not](link) `tick` \"
+    );
+    let marks: Vec<_> = p
+        .children()
+        .iter()
+        .flat_map(|node| node.mark_runs().iter())
+        .collect();
+    assert!(
+        marks.iter().any(|(_, m)| {
+            m.link
+                .as_ref()
+                .is_some_and(|l| l.url.as_ref() == "https://example.com/a")
+                && !m.italic
+                && !m.bold
+        }),
+        "link label must remain a single unformatted link: {marks:?}"
+    );
+    assert!(
+        marks.iter().any(|(_, m)| m.code && m.link.is_none()),
+        "inline code must remain marked as code: {marks:?}"
+    );
+
+    let BlockNode::CodeBlock(code) = &parsed[1] else {
+        panic!("expected CodeBlock, got {:?}", parsed[1]);
+    };
+    assert_eq!(code.code().as_ref(), "let x = *a + _b_;");
+}
+
+/// Kind 2 bug test: GFM table cells containing pipes in literal text or inline code stay intact,
+/// and `TSK-XXXX` tokens surrounded by literal Markdown punctuation still link cleanly.
+#[test]
+fn tables_with_pipes_and_notion_task_tokens_near_punctuation_roundtrip() {
+    use gpui_kit::base::text::editor_host::BlockNode;
+
+    let parsed = roundtrip_blocks(
+        &[
+            Block::Table {
+                headers: vec![vec![text("Text")], vec![text("Code")]],
+                rows: vec![vec![
+                    vec![text("a|b")],
+                    vec![Inline::Code {
+                        value: "c|d".into(),
+                    }],
+                ]],
+            },
+            Block::Paragraph {
+                parts: vec![text("*TSK-1734*")],
+            },
+        ],
+        Some("s1"),
+    );
+
+    let BlockNode::Table(table) = &parsed[0] else {
+        panic!("expected Table, got {:?}", parsed[0]);
+    };
+    let rows: Vec<Vec<String>> = table
+        .rows()
+        .map(|row| {
+            row.map(|cell| cell.children().iter().map(|n| n.text()).collect())
+                .collect()
+        })
+        .collect();
+    assert_eq!(rows, vec![vec!["Text", "Code"], vec!["a|b", "c|d"]]);
+
+    let BlockNode::Paragraph(p) = &parsed[1] else {
+        panic!("expected Paragraph, got {:?}", parsed[1]);
+    };
+    let rendered: String = p.children().iter().map(|node| node.text()).collect();
+    assert_eq!(rendered, "*TSK-1734*");
+    let marks: Vec<_> = p
+        .children()
+        .iter()
+        .flat_map(|node| node.mark_runs().iter())
+        .collect();
+    assert!(
+        marks.iter().any(|(_, m)| {
+            m.link
+                .as_ref()
+                .is_some_and(|l| l.url.as_ref() == "assembly-notion-task:TSK-1734")
+                && !m.italic
+        }),
+        "TSK-1734 must stay linked without turning surrounding asterisks into emphasis: {marks:?}"
+    );
 }

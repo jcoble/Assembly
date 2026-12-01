@@ -213,7 +213,8 @@
       <SessionHistoryPage visible={workbenchNavigationStore.rightPanelOpen} />
     {:else}
       <div class="empty-hint">
-        <strong>{workbenchNavigationStore.activeRightTab}</strong> — Wave 1 lane mounts here (1:1 port of old app).
+        <strong>{workbenchNavigationStore.activeRightTab}</strong>
+        — Wave 1/2 lane mounts here (1:1 port of old app).
       </div>
     {/if}
   </div>

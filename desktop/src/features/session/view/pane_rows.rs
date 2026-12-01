@@ -1,6 +1,7 @@
 //! The session pane's rows: each entry of the timeline drawn from the view, the folds and what each item keeps.
 
 use crate::core::theme::text::{TextRole, TextRoleExt as _};
+#[cfg(test)]
 use std::time::Instant;
 
 use gpui_kit::component::{ActiveTheme as _, v_flex};
@@ -63,24 +64,46 @@ impl SessionPane {
         changed
     }
 
-    /// For an item in an open fold's work: its key, whether the fold is opening (or shutting), and when it was toggled.
+    /// The timeline entry key that draws item `at`: its fold heading if folded, `"line:working"` if live, else its key.
+    pub(super) fn entry_key_of(&self, at: usize) -> String {
+        let item = &self.view.items[at];
+        if let Some(run) = item.run_id.as_deref()
+            && self
+                .folds
+                .get(run)
+                .is_some_and(|fold| fold.work.contains(&item.key))
+        {
+            return format!("fold:{run}");
+        }
+        crate::features::session::model::entries::entry_key(item, self.live_run())
+    }
+
+    /// For an open fold heading: its key, whether the fold is opening (or shutting), and when it was toggled.
+    #[cfg(test)]
     pub(super) fn open_fold_of(&self, entry: &Entry) -> Option<(String, bool, Option<Instant>)> {
-        let Entry::Item(at) = entry else { return None };
-        let key = &self.view.items.get(*at)?.key;
-        let run = self.open_folds.iter().find(|run| {
-            self.folds
-                .get(*run)
-                .is_some_and(|fold| fold.work.contains(key))
-        })?;
-        let kept = self.kept.get(&format!("fold:{run}"))?;
-        Some((key.clone(), kept.open, kept.toggled_at))
+        let Entry::FoldHeading {
+            run_id, open_items, ..
+        } = entry
+        else {
+            return None;
+        };
+        if open_items.is_empty() {
+            return None;
+        }
+        let key = format!("fold:{run_id}");
+        let kept = self.kept.get(&key)?;
+        Some((key, kept.open, kept.toggled_at))
     }
 
     /// An item row's key and its label in the accessibility tree; other entries (loading, a fold's heading, the
     /// working line) aren't exposed as rows.
     pub(super) fn row_access(&self, entry: &Entry) -> Option<(String, String)> {
-        let Entry::Item(at) = entry else { return None };
-        let item = self.view.items.get(*at)?;
+        let at = match entry {
+            Entry::Item(at) => *at,
+            Entry::ThoughtGroup(indices) => *indices.first()?,
+            _ => return None,
+        };
+        let item = self.view.items.get(at)?;
         Some((
             item.key.clone(),
             crate::features::session::view::item_row::row_label(item),
@@ -118,7 +141,10 @@ impl SessionPane {
                                 sender_label: None,
                                 images: attached
                                     .into_iter()
-                                    .map(|(path, name, _)| (path, name))
+                                    .map(|(path, name, _)| {
+                                        let thumb = self.thumbnail_state(&path);
+                                        (path, name, thumb)
+                                    })
                                     .collect(),
                                 open: self.kept.get(&item.key).is_some_and(|kept| kept.open),
                                 on_action: self.on_action.clone(),
@@ -171,33 +197,99 @@ impl SessionPane {
                     return div().into_any_element();
                 }
                 let mut shown = item.clone();
+                let mut clipped = false;
                 if let ItemKind::Message { blocks, .. } = &mut shown.kind
                     && let Some(cut) = self.shown_blocks(&item.key, blocks)
                 {
                     *blocks = cut;
+                    clipped = true;
                 }
+                let session_str = self.session.clone().unwrap_or_default();
+                let rendered_markdown =
+                    if !clipped && let ItemKind::Message { blocks, .. } = &shown.kind {
+                        let key = item.key.clone();
+                        Some(
+                            self.rendered_markdown
+                                .entry(key)
+                                .or_insert_with(|| {
+                                    crate::core::ui::markdown::view::MarkdownView::render_blocks(
+                                        blocks,
+                                        Some(session_str.as_str()),
+                                    )
+                                })
+                                .clone(),
+                        )
+                    } else {
+                        None
+                    };
+                let thumbnails = match &shown.kind {
+                    ItemKind::User { text, .. } => {
+                        let (_, attached) =
+                            crate::features::session::composer::attachment::Attachment::split_lines(
+                                text,
+                            );
+                        attached
+                            .into_iter()
+                            .map(|(path, _, _)| {
+                                let state = self.thumbnail_state(&path);
+                                (path, state)
+                            })
+                            .collect()
+                    }
+                    _ => std::collections::HashMap::new(),
+                };
+                let item = &self.view.items[*at];
                 ItemRow {
                     item: shown,
                     kept: self.kept.get(&item.key).cloned().unwrap_or_default(),
-                    session: self.session.clone().unwrap_or_default().into(),
+                    session: session_str.into(),
                     expected_source: self.row_source.clone(),
+                    rendered_markdown,
                     copy: self.copy_text(item),
                     turn: self.turn_of(item, now),
                     checkout: self.checkout(item),
                     expand,
+                    thumbnails,
                     now,
                     on_action: on_action.clone(),
                 }
                 .into_any_element()
             }
-            Entry::FoldHeading { run_id, .. } => match self.folds.get(run_id) {
-                Some(fold) => div()
+            Entry::ThoughtGroup(indices) => {
+                let expanded = self.expand_thought_group(indices, cx);
+                div()
+                    .w_full()
+                    .max_w(chat_column())
+                    .mx_auto()
+                    .px_4()
+                    .child(expanded)
+                    .into_any_element()
+            }
+            Entry::FoldHeading {
+                run_id, open_items, ..
+            } => {
+                let Some(fold) = self.folds.get(run_id).cloned() else {
+                    return div().into_any_element();
+                };
+                let rows: Vec<AnyElement> = open_items
+                    .iter()
+                    .filter_map(|at| {
+                        let item = self.view.items.get(*at)?.clone();
+                        match item.kind {
+                            ItemKind::Tool { .. }
+                            | ItemKind::Thinking { .. }
+                            | ItemKind::Ask { .. } => self.expand_of(&item, None, cx),
+                            _ => Some(self.row(&Entry::Item(*at), cx)),
+                        }
+                    })
+                    .collect();
+                div()
                     .w_full()
                     .max_w(chat_column())
                     .mx_auto()
                     .px_4()
                     .child(TurnFoldRow {
-                        fold: fold.clone(),
+                        fold,
                         // Where it's going: a fold shutting is still on the list until it's done.
                         open: self
                             .kept
@@ -207,11 +299,11 @@ impl SessionPane {
                             .kept
                             .get(&format!("fold:{run_id}"))
                             .and_then(|kept| kept.toggled_at),
+                        rows,
                         on_action: on_action.clone(),
                     })
-                    .into_any_element(),
-                None => div().into_any_element(),
-            },
+                    .into_any_element()
+            }
             Entry::Working => {
                 let Some((run, since)) = self.live_since.clone() else {
                     return div().into_any_element();
@@ -234,30 +326,24 @@ impl SessionPane {
         }
     }
 
-    /// The space under a row: 5 between a turn's steps and under a shut turn's line (the mock's 27 px `.tl` pitch; a
-    /// reply adds its own 9 over it), 14 after a reply or a card, 24 after a turn's stats line. A row with a meta line
-    /// (a prompt, a final reply) has that line, shown on hover, as its space.
+    /// The space under a row on a strict 10 px grid so virtual-list measurement transitions stay uniform:
+    /// 10 px between tools, thoughts, folds, and loading lines; 20 px after replies, prompts, stats, and cards.
     pub(super) fn space_under(&self, entry: &Entry) -> Pixels {
         let item = match entry {
             Entry::Item(at) => &self.view.items[*at],
-            Entry::FoldHeading { run_id, .. } => {
-                let open = self
-                    .kept
-                    .get(&format!("fold:{run_id}"))
-                    .is_some_and(|kept| kept.open);
-                return px(if open { 8. } else { 5. });
-            }
-            Entry::Loading => return px(8.),
-            Entry::Working => return px(14.),
+            Entry::ThoughtGroup(_) => return px(10.),
+            Entry::FoldHeading { .. } => return px(10.),
+            Entry::Loading => return px(10.),
+            Entry::Working => return px(20.),
         };
         if self.has_meta(item) || open_ask(item) {
             return px(0.);
         }
         px(match &item.kind {
-            ItemKind::Tool { .. } | ItemKind::Thinking { .. } | ItemKind::Other { .. } => 5.,
+            ItemKind::Tool { .. } | ItemKind::Thinking { .. } | ItemKind::Other { .. } => 10.,
             ItemKind::Stats { .. } if self.line_moved(item) => 0.,
-            ItemKind::Stats { .. } => 24.,
-            _ => 14.,
+            ItemKind::Stats { .. } => 20.,
+            _ => 20.,
         })
     }
 

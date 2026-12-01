@@ -17,6 +17,7 @@
   import { createAbortScope } from '@/shared/lib';
   import {
     folderViewId,
+    workbenchNavigationStore,
     workbenchTargetKey,
     workbenchTargetSessionField,
     type WorkbenchTarget
@@ -39,8 +40,16 @@
     showing?: boolean;
     target?: WorkbenchTarget | null;
     initialPrNumber?: number | null;
+    initialPrRepo?: string | null;
+    initialPrUrl?: string | null;
   }
-  let { showing = true, target = null, initialPrNumber = null }: Props = $props();
+  let {
+    showing = true,
+    target = null,
+    initialPrNumber = null,
+    initialPrRepo = null,
+    initialPrUrl = null
+  }: Props = $props();
 
   let stateFilter = $state<PullRequestState>('all');
   let scope = $state<PullRequestScope>('everyone');
@@ -96,6 +105,17 @@
   );
 
   function defaultProjectFilterFor(active: WorkbenchTarget | null): string {
+    if (initialPrRepo) {
+      const repoLower = initialPrRepo.trim().toLowerCase();
+      const repoMatch =
+        githubProjects.find(
+          (entry) =>
+            entry.slug.toLowerCase() === repoLower &&
+            (!active?.projectId ||
+              (entry.project.id === active.projectId && entry.project.machine === active.machine))
+        ) ?? githubProjects.find((entry) => entry.slug.toLowerCase() === repoLower);
+      if (repoMatch) return repoMatch.project.id;
+    }
     if (!active) return '';
     if (active.projectId) {
       const exact = githubProjects.find(
@@ -285,10 +305,27 @@
     });
   });
 
+  let fellBackPrKey = '';
+
   $effect(() => {
-    if (!initialPrNumber || items.length === 0) return;
-    const found = items.find((item) => item.number === initialPrNumber);
-    if (found) untrack(() => (pullRequestSelection.selected = found));
+    if (!initialPrNumber) return;
+    const repoLower = initialPrRepo?.trim().toLowerCase() || '';
+    const found = items.find(
+      (item) =>
+        item.number === initialPrNumber &&
+        (!repoLower || item.repository.toLowerCase() === repoLower)
+    );
+    if (found) {
+      untrack(() => (pullRequestSelection.selected = found));
+      return;
+    }
+    if (loaded && !loading && !needsGitHubSignIn && repoLower && initialPrUrl) {
+      const key = `${repoLower}#${initialPrNumber}`;
+      if (fellBackPrKey !== key) {
+        fellBackPrKey = key;
+        untrack(() => workbenchNavigationStore.openBrowser(initialPrUrl));
+      }
+    }
   });
 </script>
 

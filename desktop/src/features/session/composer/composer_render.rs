@@ -10,6 +10,7 @@ use crate::core::theme::text::{TextRole, TextRoleExt as _};
 use crate::core::ui::access::Control as _;
 use crate::core::ui::access::control_ids::composer as ids;
 use gpui_kit::assets::IconName as Glyph;
+use gpui_kit::component::attachment::AttachmentGroup;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Textarea;
 use gpui_kit::component::{
@@ -104,8 +105,12 @@ impl Render for Composer {
                 )
             })
             .collect();
-        let cards = (!self.attachments.is_empty())
-            .then(|| h_flex().flex_wrap().gap_2().pb(px(2.)).children(cards));
+        let cards = (!self.attachments.is_empty()).then(|| {
+            AttachmentGroup::new("composer-attachments")
+                .gap_2()
+                .pb(px(2.))
+                .children(cards)
+        });
         let composer = cx.weak_entity();
         let focus = self.draft.read(cx).focus_handle(cx);
         let prompt = div()
@@ -235,15 +240,6 @@ impl Render for Composer {
                 composer.dragging = false;
                 composer.dropped(paths.paths(), window, cx)
             }));
-        let hint_line = h_flex()
-            .justify_end()
-            .gap_2()
-            .pt(px(6.))
-            .px_1()
-            .text_role(TextRole::Meta, cx)
-            .text_color(theme.muted_foreground.opacity(0.78))
-            // What's left of the context window shows beside its ring (context_gauge.rs), not here.
-            .child("Paste or drop images · type / for commands");
         let column = v_flex()
             .relative()
             .w_full()
@@ -251,7 +247,7 @@ impl Render for Composer {
             .mx_auto()
             .px(GUTTER)
             .pt_2()
-            .pb(px(10.));
+            .pb(px(12.));
         let column = self
             .slash_keys(column, cx)
             .when_some(offline, |column, line| {
@@ -302,8 +298,7 @@ impl Render for Composer {
             .child(capsule)
             .when_some(sub_bar, |column, bar| {
                 column.child(h_flex().min_w_0().mt(px(4.)).px(px(20.)).gap_2().child(bar))
-            })
-            .child(hint_line);
+            });
         let measure = cx.weak_entity();
         div()
             .relative()

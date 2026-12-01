@@ -12,6 +12,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::json;
 
+use crate::components::scroll_box::CappedScrollBox;
 use crate::core::ui::ask::answer_words::{is_deny, option_words};
 use crate::core::ui::ask::ask_questionnaire::{AskQuestionnaire, OnAnswer};
 use crate::core::ui::ask::payload::AskPayload;
@@ -21,7 +22,7 @@ use crate::features::session::view::ask_row::one_line;
 pub struct AnswerPanel {
     pub ask_id: String,
     pub ask: AskPayload,
-    /// A question's form; `None` for a permission.
+    /// The kit's Questionnaire for a schema form or permission options; `None` when no options/fields exist.
     pub form: Option<Entity<AskQuestionnaire>>,
     /// How many asks of this kind are waiting, this one included.
     pub count: usize,
@@ -82,30 +83,35 @@ impl AnswerPanel {
     fn approval(&self, cx: &App) -> Div {
         let theme = cx.theme();
         let (tool, details) = approval_words(&self.ask);
-        let last = self.ask.options.len().saturating_sub(1);
-        let mut actions = h_flex().flex_wrap().justify_end().gap(px(7.)).mt(px(13.));
-        for (at, option) in self.ask.options.iter().enumerate() {
-            let deny = is_deny(option);
-            let solid = !deny && at == last;
-            let color = match (deny, solid) {
-                (true, _) => theme.danger,
-                (_, true) => theme.primary_foreground,
-                _ => theme.foreground,
-            };
-            let button = pill(
-                format!("answer:{}:{}", self.ask_id, option.option_id),
-                option_words(option),
-                color,
-                json!({ "optionId": option.option_id }),
-                &self.on_answer,
-                cx,
-            );
-            actions = actions.child(if solid {
-                button.primary()
-            } else {
-                button.outline()
-            });
-        }
+        let controls = if let Some(form) = &self.form {
+            div().mt(px(12.)).child(form.clone())
+        } else {
+            let last = self.ask.options.len().saturating_sub(1);
+            let mut actions = h_flex().flex_wrap().justify_end().gap(px(7.)).mt(px(13.));
+            for (at, option) in self.ask.options.iter().enumerate() {
+                let deny = is_deny(option);
+                let solid = !deny && at == last;
+                let color = match (deny, solid) {
+                    (true, _) => theme.danger,
+                    (_, true) => theme.primary_foreground,
+                    _ => theme.foreground,
+                };
+                let button = pill(
+                    format!("answer:{}:{}", self.ask_id, option.option_id),
+                    option_words(option),
+                    color,
+                    json!({ "optionId": option.option_id }),
+                    &self.on_answer,
+                    cx,
+                );
+                actions = actions.child(if solid {
+                    button.primary()
+                } else {
+                    button.outline()
+                });
+            }
+            actions
+        };
         v_flex()
             .child(
                 h_flex()
@@ -159,21 +165,22 @@ impl AnswerPanel {
                                 .child("Details"),
                         )
                         .child(
-                            div()
-                                .id(SharedString::from(format!(
-                                    "answer:{}:details",
-                                    self.ask_id
-                                )))
-                                .mt(px(6.))
-                                .max_h(px(150.))
-                                .overflow_y_scroll()
-                                .text_role(TextRole::Meta, cx)
-                                .font_family(theme.mono_font_family.clone())
-                                .child(details),
+                            div().mt(px(6.)).child(
+                                CappedScrollBox::new(
+                                    SharedString::from(format!("answer:{}:details", self.ask_id)),
+                                    px(150.),
+                                )
+                                .child(
+                                    div()
+                                        .text_role(TextRole::Meta, cx)
+                                        .font_family(theme.mono_font_family.clone())
+                                        .child(details),
+                                ),
+                            ),
                         ),
                 )
             })
-            .child(actions)
+            .child(controls)
     }
 
     fn input(&self, form: &Entity<AskQuestionnaire>, cx: &App) -> Div {
@@ -225,13 +232,19 @@ impl AnswerPanel {
 impl RenderOnce for AnswerPanel {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let tint = match self.form {
-            Some(_) => theme.primary.opacity(0.06),
-            None => theme.warning.opacity(0.08),
+        let permission = self.ask.kind == "permission";
+        let tint = if permission {
+            theme.warning.opacity(0.08)
+        } else {
+            theme.primary.opacity(0.06)
         };
-        let body = match &self.form {
-            Some(form) => self.input(form, cx),
-            None => self.approval(cx),
+        let body = if permission {
+            self.approval(cx)
+        } else {
+            match &self.form {
+                Some(form) => self.input(form, cx),
+                None => self.approval(cx),
+            }
         };
         div()
             .w_full()

@@ -409,3 +409,31 @@ async fn a_repeated_choice_in_a_schema_does_not_break_the_form(cx: &mut TestAppC
     let (form, _, cx) = opened(&ask, cx);
     assert_eq!(current(&form, cx), "zone");
 }
+
+#[gpui::test]
+async fn a_permission_ask_submits_its_picked_option_through_questionnaire(cx: &mut TestAppContext) {
+    let permission: AskPayload = serde_json::from_value(json!({
+        "kind": "permission",
+        "state": "open",
+        "title": "Run cargo test",
+        "options": [
+            { "optionId": "allow_1", "name": "Allow once", "kind": "allow_once" },
+            { "optionId": "allow_all", "name": "Always", "kind": "allow_always" },
+            { "optionId": "deny_1", "name": "Deny", "kind": "reject_once" }
+        ]
+    }))
+    .unwrap();
+    let (form, sent, cx) = opened(&permission, cx);
+    cx.update(|window, cx| {
+        let state = form.read(cx).state.clone();
+        state
+            .update(cx, |state, cx| {
+                state.choose("permission", "allow_all", window, cx)
+            })
+            .unwrap();
+    });
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(2));
+    cx.run_until_parked();
+    assert_eq!(*sent.borrow(), [json!({ "optionId": "allow_all" })]);
+}
