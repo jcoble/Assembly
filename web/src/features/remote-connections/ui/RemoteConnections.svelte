@@ -147,7 +147,7 @@
       `update:${machineName}`,
       machineName,
       async (signal) => {
-        await startMachineUpdates({ signal });
+        await startMachineUpdates({ machine: machineName, signal });
       },
       `Started updating ${machineName}.`,
       `Couldn't update ${machineName}`

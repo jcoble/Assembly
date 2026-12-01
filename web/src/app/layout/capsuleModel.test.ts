@@ -14,7 +14,9 @@ test('capsule signal priority orders downloading > update_ready > attention > on
     onboardingDismissed: false
   });
   assert.equal(downloading.signal, 'downloading');
+  assert.equal(downloading.update.updating, true);
   assert.equal(downloading.update.percent, 42);
+  assert.equal(downloading.update.restartReady, '0.2.0');
 
   const ready = deriveCapsuleState({
     machines: [
@@ -26,6 +28,13 @@ test('capsule signal priority orders downloading > update_ready > attention > on
           { kind: 'backend', name: 'backend', state: 'behind' },
           { kind: 'adapter', name: 'claude-agent-acp', state: 'behind' }
         ]
+      },
+      {
+        name: 'Locked box',
+        local: false,
+        kind: 'ssh',
+        cantUpdate: 'custom token file',
+        updates: [{ kind: 'backend', name: 'backend', state: 'behind' }]
       }
     ],
     signedInProviderCount: 1,
@@ -37,9 +46,22 @@ test('capsule signal priority orders downloading > update_ready > attention > on
     onboardingDismissed: true
   });
   assert.equal(ready.signal, 'update_ready');
-  assert.equal(ready.update.headline, 'Update available');
-  assert.equal(ready.update.detail, 'Workbox test (backend + Claude adapter)');
+  assert.equal(ready.update.actionable, true);
+  assert.equal(ready.update.behindCount, 2);
   assert.deepEqual(ready.update.behindRemoteNames, ['Workbox test']);
+
+  const attention = deriveCapsuleState({
+    machines: [{ name: 'local', local: true }],
+    signedInProviderCount: 0,
+    needsSignInCount: 2,
+    sessionCount: 0,
+    secondaryTabCount: 0,
+    githubConnected: false,
+    remoteMachineCount: 0,
+    onboardingDismissed: false
+  });
+  assert.equal(attention.signal, 'attention');
+  assert.equal(attention.showOnboarding, true);
 
   const onboarding = deriveCapsuleState({
     machines: [{ name: 'local', local: true }],
@@ -54,6 +76,7 @@ test('capsule signal priority orders downloading > update_ready > attention > on
   assert.equal(onboarding.signal, 'onboarding');
   assert.equal(onboarding.completedSteps, 2);
   assert.equal(onboarding.totalSteps, 5);
+  assert.equal(onboarding.showOnboarding, true);
 
   const calm = deriveCapsuleState({
     machines: [{ name: 'local', local: true }],

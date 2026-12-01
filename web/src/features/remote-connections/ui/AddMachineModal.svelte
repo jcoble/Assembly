@@ -46,6 +46,7 @@
   let saving = $state(false);
   let statusMessage = $state('');
   let errorMessage = $state('');
+  let sessionGeneration = 0;
 
   let draft = $state<RemoteMachineDraft>({
     name: '',
@@ -75,13 +76,33 @@
     return list.slice(0, 9);
   });
 
+  function cancelPendingOperations(): void {
+    sessionGeneration += 1;
+    listScope.next();
+    resolveScope.next();
+    saveScope.next();
+    loadingHosts = false;
+    resolvingHost = null;
+    saving = false;
+    statusMessage = '';
+    errorMessage = '';
+  }
+
+  function closeModal(): void {
+    cancelPendingOperations();
+    addMachineModalStore.close();
+  }
+
   $effect(() => {
-    if (!open) return;
+    const isOpen = open;
     const edit = editingName;
     untrack(() => {
-      statusMessage = '';
-      errorMessage = '';
+      cancelPendingOperations();
       resolvedTarget = null;
+      if (!isOpen) {
+        dropdownOpen = false;
+        return;
+      }
       showAdvanced = false;
       if (edit) {
         const existing = machineDirectoryStore.getByName(edit);
@@ -95,37 +116,38 @@
       } else {
         draft = { name: '', ssh: '', port: '', tokenFile: '' };
         dropdownOpen = true;
-        void loadSshHosts();
+        void loadSshHosts(sessionGeneration);
       }
     });
   });
 
   $effect(() =>
     untrack(() => () => {
+      sessionGeneration += 1;
       listScope.dispose();
       resolveScope.dispose();
       saveScope.dispose();
     })
   );
 
-  async function loadSshHosts(): Promise<void> {
+  async function loadSshHosts(generation: number): Promise<void> {
     const signal = listScope.next();
     loadingHosts = true;
     try {
       const res = await fetchSshHosts({ signal, key: 'sshHosts:list' });
-      if (!signal.aborted) {
-        sshHosts = res.hosts ?? [];
-      }
+      if (signal.aborted || generation !== sessionGeneration) return;
+      sshHosts = res.hosts ?? [];
     } catch (error) {
-      if (!signal.aborted && !isSocketAbort(error)) {
+      if (!signal.aborted && generation === sessionGeneration && !isSocketAbort(error)) {
         sshHosts = [];
       }
     } finally {
-      if (!signal.aborted) loadingHosts = false;
+      if (!signal.aborted && generation === sessionGeneration) loadingHosts = false;
     }
   }
 
   async function pickSshHost(entry: SshHostDto): Promise<void> {
+    if (saving || !open) return;
     draft.ssh = entry.host;
     if (!editingName && !draft.name.trim()) {
       draft.name = entry.host;
@@ -133,6 +155,7 @@
     dropdownOpen = false;
     errorMessage = '';
 
+    const generation = sessionGeneration;
     const signal = resolveScope.next();
     resolvingHost = entry.host;
     try {
@@ -140,20 +163,21 @@
         signal,
         key: `sshHosts:target:${entry.host}`
       });
-      if (!signal.aborted) {
-        resolvedTarget = target;
-      }
+      if (signal.aborted || generation !== sessionGeneration) return;
+      resolvedTarget = target;
     } catch {
-      if (!signal.aborted) {
+      if (!signal.aborted && generation === sessionGeneration) {
         resolvedTarget = null;
       }
     } finally {
-      if (resolvingHost === entry.host) resolvingHost = null;
+      if (!signal.aborted && generation === sessionGeneration && resolvingHost === entry.host) {
+        resolvingHost = null;
+      }
     }
   }
 
   async function handleSave(connectAfter: boolean): Promise<void> {
-    if (saving) return;
+    if (saving || !open) return;
     statusMessage = '';
     errorMessage = '';
     const effectiveDraft: RemoteMachineDraft = {
@@ -166,29 +190,32 @@
       return;
     }
 
+    const generation = sessionGeneration;
     const signal = saveScope.next();
     saving = true;
     const savedName = validated.args.name;
     try {
       await saveMachine(validated.args, { signal });
-      if (signal.aborted) return;
+      if (signal.aborted || generation !== sessionGeneration) return;
       if (connectAfter) {
         statusMessage = `Connecting to ${savedName}…`;
         const res = await connectMachine(savedName, { signal });
-        if (signal.aborted) return;
+        if (signal.aborted || generation !== sessionGeneration) return;
         if (!isMachineConnected(res) && res.reason) {
           errorMessage = `Saved ${savedName}, but couldn't connect yet: ${res.reason}`;
           statusMessage = '';
           return;
         }
       }
-      addMachineModalStore.close();
+      closeModal();
     } catch (error) {
-      if (!signal.aborted && !isSocketAbort(error)) {
+      if (!signal.aborted && generation === sessionGeneration && !isSocketAbort(error)) {
         errorMessage = presentError(error).summary;
       }
     } finally {
-      saving = false;
+      if (!signal.aborted && generation === sessionGeneration) {
+        saving = false;
+      }
     }
   }
 
@@ -207,7 +234,7 @@
   }
 
   function handleOpenChange(next: boolean): void {
-    if (!next) addMachineModalStore.close();
+    if (!next) closeModal();
   }
 </script>
 
@@ -261,6 +288,8 @@
               if (!editingName && sshHosts.length > 0) dropdownOpen = true;
             }}
             oninput={() => {
+              resolveScope.next();
+              resolvingHost = null;
               resolvedTarget = null;
               if (!editingName && sshHosts.length > 0) dropdownOpen = true;
             }}
@@ -386,8 +415,7 @@
           type="button"
           variant="ghost"
           size="sm"
-          disabled={saving}
-          onclick={() => addMachineModalStore.close()}
+          onclick={closeModal}
         >
           Cancel
         </Button>
