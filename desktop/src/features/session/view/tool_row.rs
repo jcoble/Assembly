@@ -15,9 +15,9 @@ use std::path::{Component, Path, PathBuf};
 use crate::core::intents::open_file::{OpenFile, OpenFileDiff};
 use crate::core::socket::row_source::ExpectedRowSource;
 
-use super::scroll_box::CappedScrollBox;
 use super::session_action::{OnAction, SessionAction};
 use super::step_row::{StepRow, StepState};
+use crate::components::scroll_box::CappedScrollBox;
 use crate::features::session::model::fold::Fold;
 use crate::features::session::model::kept::Kept;
 use crate::features::session::rows::tool::{ToolDetail, ToolPayload, ToolState};

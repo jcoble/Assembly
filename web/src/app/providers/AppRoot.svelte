@@ -82,6 +82,10 @@
       return;
     }
     if (event.type === 'openNotionTask') {
+      if (!event.taskId && event.url) {
+        workbenchNavigationStore.openBrowser(event.url);
+        return;
+      }
       workbenchNavigationStore.openNotionTask({
         taskId: event.taskId,
         url: event.url

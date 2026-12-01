@@ -14,6 +14,7 @@ use crate::features::session::composer::attachment::Attachment;
 use crate::features::session::context::thumbnails::scale;
 use crate::features::session::model::item::ItemKind;
 use crate::features::session::view::lightbox::{last_part, read_image};
+use crate::features::session::view::sent_message::ThumbnailState;
 
 /// One attached image waiting to be fetched and scaled for Chat.
 struct ThumbJob {
@@ -27,9 +28,20 @@ struct ThumbJob {
 }
 
 impl SessionPane {
-    /// Returns the cached `RenderImage` thumbnail for a sent attachment path, if already loaded.
-    pub(super) fn thumbnail(&self, path: &str) -> Option<Arc<RenderImage>> {
-        self.thumb_images.get(path).cloned()
+    /// Returns whether a sent attachment thumbnail is ready, actively loading, or terminally failed.
+    /// Returning `Failed` whenever a path was skipped or no read is active ensures idle transcripts never spin.
+    pub(super) fn thumbnail_state(&self, path: &str) -> ThumbnailState {
+        if let Some(image) = self.thumb_images.get(path) {
+            return ThumbnailState::Ready(image.clone());
+        }
+        if self.thumb_skipped.contains(path) {
+            return ThumbnailState::Failed;
+        }
+        if self.thumb_reading && self.thumb_wanted.iter().any(|(key, _)| key == path) {
+            ThumbnailState::Loading
+        } else {
+            ThumbnailState::Failed
+        }
     }
 
     /// Scans loaded user rows for attached images and starts the sequential thumbnail reader for any missing ones.
@@ -119,10 +131,16 @@ impl SessionPane {
             }
             Err(error) if error.is_source_changed() => {
                 self.thumb_reading = false;
+                // Repaint so any queued tiles stop showing `WorkingSpinner` once the queue halts.
+                self.timeline.update(cx, |_, cx| cx.notify());
+                cx.notify();
                 false
             }
             Err(_) => {
                 self.thumb_skipped.insert(key_path);
+                // Repaint the timeline immediately so the failed tile switches from `WorkingSpinner` to a static fallback.
+                self.timeline.update(cx, |_, cx| cx.notify());
+                cx.notify();
                 true
             }
         }

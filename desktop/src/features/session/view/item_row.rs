@@ -3,7 +3,6 @@
 //! Replaces TimelineItem.svelte and the spike's item_view.rs.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use crate::core::theme::text::{TextRole, TextRoleExt as _};
 use crate::core::ui::access::ExposedElement as _;
@@ -22,11 +21,11 @@ use crate::core::theme::metrics::{CORNER_TILE, SPACE, TEXT_COLUMN_WIDTH};
 
 use super::grow::chevron;
 use super::message_meta::MessageMeta;
-use super::scroll_box::CappedScrollBox;
-use super::sent_message::SentMessage;
+use super::sent_message::{SentMessage, ThumbnailState};
 use super::session_action::OnAction;
 use super::subagent_card::SubagentCard;
 use super::task_card::TaskCard;
+use crate::components::scroll_box::CappedScrollBox;
 use crate::core::ui::markdown::view::MarkdownView;
 use crate::features::session::composer::attachment::Attachment;
 use crate::features::session::model::item::{Item, ItemKind};
@@ -63,8 +62,8 @@ pub struct ItemRow {
     pub checkout: Option<String>,
     /// What the pane drew for a tool call, thinking or a question: the `ExpandRow` it keeps for it (pane_expand.rs).
     pub expand: Option<AnyElement>,
-    /// Loaded thumbnails for images attached to this row's user prompt, keyed by attachment path.
-    pub thumbnails: HashMap<String, Arc<RenderImage>>,
+    /// Thumbnail loading state for images attached to this row's user prompt, keyed by attachment path.
+    pub thumbnails: HashMap<String, ThumbnailState>,
     pub now: i64,
     pub on_action: OnAction,
 }
@@ -101,7 +100,11 @@ impl RenderOnce for ItemRow {
                 let images = attached
                     .into_iter()
                     .map(|(path, name, _)| {
-                        let thumb = self.thumbnails.get(&path).cloned();
+                        let thumb = self
+                            .thumbnails
+                            .get(&path)
+                            .cloned()
+                            .unwrap_or(ThumbnailState::Failed);
                         (path, name, thumb)
                     })
                     .collect();

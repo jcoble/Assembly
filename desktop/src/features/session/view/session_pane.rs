@@ -484,6 +484,9 @@ mod reveal;
 mod rows;
 #[path = "navigation/pane_thumbs.rs"]
 mod thumbs;
+#[cfg(test)]
+#[path = "navigation/pane_thumbs_tests.rs"]
+mod thumbs_tests;
 
 /// How long after it arrives a live row still fades in when it's drawn; drawn later, after scrolling back, it doesn't.
 const FADE_FOR: Duration = Duration::from_millis(400);

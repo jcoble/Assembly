@@ -223,10 +223,11 @@ fn render_block(block: &Block, indent: &str, session: Option<&str>) -> String {
             complete,
         } => {
             let body = value.strip_suffix('\n').unwrap_or(value);
+            let fence = "`".repeat(longest_backtick_run(body).max(2) + 1);
             if *complete {
-                format!("{indent}```{language}\n{body}\n{indent}```")
+                format!("{indent}{fence}{language}\n{body}\n{indent}{fence}")
             } else {
-                format!("{indent}```{language}\n{body}")
+                format!("{indent}{fence}{language}\n{body}")
             }
         }
         Block::Quote { blocks } => render_markdown(blocks, session)
@@ -267,7 +268,8 @@ fn render_block(block: &Block, indent: &str, session: Option<&str>) -> String {
                     "| {} |",
                     cells
                         .iter()
-                        .map(|cell| render_inlines(cell, session).replace('|', "\\|"))
+                        .map(|cell| render_inlines_inner(cell, session, false, true)
+                            .replace('\n', " "))
                         .collect::<Vec<_>>()
                         .join(" | ")
                 )
@@ -294,16 +296,21 @@ fn render_block(block: &Block, indent: &str, session: Option<&str>) -> String {
 }
 
 fn render_inlines(parts: &[Inline], session: Option<&str>) -> String {
-    render_inlines_inner(parts, session, false)
+    render_inlines_inner(parts, session, false, false)
 }
 
-fn render_inlines_inner(parts: &[Inline], session: Option<&str>, in_link: bool) -> String {
+fn render_inlines_inner(
+    parts: &[Inline],
+    session: Option<&str>,
+    in_link: bool,
+    in_table: bool,
+) -> String {
     parts
         .iter()
         .map(|part| match part {
             Inline::Text { value } => {
                 if in_link {
-                    value.clone()
+                    escape_markdown_text(value)
                 } else {
                     link_notion_tasks(value)
                 }
@@ -312,39 +319,122 @@ fn render_inlines_inner(parts: &[Inline], session: Option<&str>, in_link: bool) 
                 if !in_link && is_notion_task_id(value.trim()) {
                     let id = value.trim();
                     format!("[`{id}`](<{NOTION_TASK_SCHEME}{id}>)")
+                } else if in_table {
+                    render_code_span(&value.replace('|', "\\|"))
                 } else {
-                    format!("`{value}`")
+                    render_code_span(value)
                 }
             }
             Inline::Strong { parts } => {
-                format!("**{}**", render_inlines_inner(parts, session, in_link))
+                format!(
+                    "**{}**",
+                    render_inlines_inner(parts, session, in_link, in_table)
+                )
             }
             Inline::Emphasis { parts } => {
-                format!("*{}*", render_inlines_inner(parts, session, in_link))
+                format!(
+                    "*{}*",
+                    render_inlines_inner(parts, session, in_link, in_table)
+                )
             }
             Inline::Strike { parts } => {
-                format!("~~{}~~", render_inlines_inner(parts, session, in_link))
+                format!(
+                    "~~{}~~",
+                    render_inlines_inner(parts, session, in_link, in_table)
+                )
             }
             Inline::Link { href, parts } => {
-                let label = render_inlines_inner(parts, session, true);
+                let label = render_inlines_inner(parts, session, true, in_table);
                 if label.is_empty() {
                     String::new()
                 } else {
-                    format!("[{label}](<{href}>)")
+                    let dest = escape_link_destination(href, in_table);
+                    format!("[{label}](<{dest}>)")
                 }
             }
             Inline::FileLink { path, parts } => {
-                let label = render_inlines_inner(parts, session, true);
+                let label = render_inlines_inner(parts, session, true, in_table);
                 if label.is_empty() {
                     String::new()
                 } else if LinkTarget::File(path.clone()).opens(session) {
-                    format!("[{label}](<{FILE_LINK_SCHEME}{path}>)")
+                    let dest =
+                        escape_link_destination(&format!("{FILE_LINK_SCHEME}{path}"), in_table);
+                    format!("[{label}](<{dest}>)")
                 } else {
                     label
                 }
             }
         })
         .collect()
+}
+
+/// Escapes CommonMark, GFM, and math syntax characters in literal text so `TextView::markdown`
+/// does not re-parse content the backend's `SafeMarkdown` parser already decoded as plain text.
+fn escape_markdown_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 16);
+    push_escaped_markdown_text(text, &mut out);
+    out
+}
+
+fn push_escaped_markdown_text(text: &str, out: &mut String) {
+    for ch in text.chars() {
+        match ch {
+            '\\' | '`' | '*' | '_' | '{' | '}' | '[' | ']' | '(' | ')' | '#' | '+' | '-' | '.'
+            | '!' | '|' | '<' | '>' | '~' | '=' | '$' | '&' | ':' | '@' | '^' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            _ => out.push(ch),
+        }
+    }
+}
+
+/// Escapes characters that would break an angle-bracketed Markdown link destination (`<...>`).
+fn escape_link_destination(dest: &str, in_table: bool) -> String {
+    let mut out = String::with_capacity(dest.len() + 8);
+    for ch in dest.chars() {
+        match ch {
+            '\\' | '<' | '>' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            '|' if in_table => {
+                out.push('\\');
+                out.push('|');
+            }
+            '\n' | '\r' => {}
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Wraps literal inline code in a backtick fence wider than any backtick run it contains.
+fn render_code_span(value: &str) -> String {
+    let fence = "`".repeat(longest_backtick_run(value) + 1);
+    let pad = value.starts_with('`')
+        || value.ends_with('`')
+        || (value.starts_with(' ') && value.ends_with(' ') && value.chars().any(|c| c != ' '));
+    if pad {
+        format!("{fence} {value} {fence}")
+    } else {
+        format!("{fence}{value}{fence}")
+    }
+}
+
+/// Returns the length of the longest consecutive run of backticks in `text`.
+fn longest_backtick_run(text: &str) -> usize {
+    let mut max_run = 0;
+    let mut run = 0;
+    for byte in text.bytes() {
+        if byte == b'`' {
+            run += 1;
+            max_run = max_run.max(run);
+        } else {
+            run = 0;
+        }
+    }
+    max_run
 }
 
 /// True when `token` is a standalone Notion task id like `TSK-1734`.
@@ -355,14 +445,16 @@ fn is_notion_task_id(token: &str) -> bool {
     !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// Converts standalone `TSK-<digits>` tokens in plain text into clickable Notion-task links.
+/// Converts standalone `TSK-<digits>` tokens in plain text into clickable Notion-task links
+/// while escaping all surrounding literal text so it cannot trigger unintended Markdown markup.
 fn link_notion_tasks(text: &str) -> String {
     if !text.contains("TSK-") {
-        return text.to_string();
+        return escape_markdown_text(text);
     }
     let bytes = text.as_bytes();
     let mut out = String::with_capacity(text.len() + 32);
     let mut i = 0;
+    let mut literal_start = 0;
     while i < bytes.len() {
         let word_start = i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
         if word_start && text[i..].starts_with("TSK-") {
@@ -375,16 +467,18 @@ fn link_notion_tasks(text: &str) -> String {
                     || bytes[end] == b'_'
                     || bytes[end] == b'-');
             if end > i + 4 && word_end {
+                push_escaped_markdown_text(&text[literal_start..i], &mut out);
                 let id = &text[i..end];
                 out.push_str(&format!("[{id}](<{NOTION_TASK_SCHEME}{id}>)"));
                 i = end;
+                literal_start = end;
                 continue;
             }
         }
         let ch = text[i..].chars().next().unwrap();
-        out.push(ch);
         i += ch.len_utf8();
     }
+    push_escaped_markdown_text(&text[literal_start..], &mut out);
     out
 }
 

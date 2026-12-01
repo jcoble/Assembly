@@ -7,12 +7,13 @@ use std::sync::Arc;
 
 use crate::core::theme::text::{TextRole, TextRoleExt as _};
 use crate::core::ui::spinner::WorkingSpinner;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::attachment::{Attachment as KitAttachment, AttachmentMedia};
 use gpui_kit::component::bubble::{Bubble, BubbleContent, BubbleVariant};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::message::MessageAlignment;
 use gpui_kit::component::text::TextView;
-use gpui_kit::component::{Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -32,6 +33,17 @@ const THUMB_TILE: Pixels = px(80.);
 /// A prompt folds past this many lines.
 pub const FOLD_LINES: usize = 10;
 
+/// Loading state of a sent image thumbnail tile in Chat.
+#[derive(Clone)]
+pub enum ThumbnailState {
+    /// The attachment thumbnail is actively queued or decoding on a background worker.
+    Loading,
+    /// The scaled `RenderImage` is cached and ready to paint.
+    Ready(Arc<RenderImage>),
+    /// Reading or decoding failed (or no load is active); show a static fallback with zero animation.
+    Failed,
+}
+
 #[derive(IntoElement)]
 pub struct SentMessage {
     /// The item's key, which its fold toggle sends.
@@ -41,8 +53,8 @@ pub struct SentMessage {
     pub sender: Option<String>,
     pub sender_machine: Option<String>,
     pub sender_label: Option<String>,
-    /// The attached images its lines name, as (path, name, loaded thumbnail); a click opens the image full size.
-    pub images: Vec<(String, String, Option<Arc<RenderImage>>)>,
+    /// The attached images its lines name, as (path, name, thumbnail state); a click opens the image full size.
+    pub images: Vec<(String, String, ThumbnailState)>,
     pub open: bool,
     pub on_action: OnAction,
 }
@@ -141,9 +153,10 @@ impl RenderOnce for SentMessage {
                         .into_any_element(),
                 }
             });
-        // Each attached image uses GPUIKit's Attachment control at a uniform 76x76 tile size: our neon WorkingSpinner
-        // while its thumbnail loads (preventing row-height jumps on decode) and the flush thumbnail once ready;
-        // clicking opens the full-size lightbox.
+        // Each attached image uses GPUIKit's Attachment control at a uniform 80x80 tile size: our neon WorkingSpinner
+        // only while its thumbnail is actively loading (preventing row-height jumps on decode), the flush thumbnail
+        // once ready, and a static image icon fallback with zero idle animation when reading or decoding fails.
+        // Clicking opens the full-size lightbox.
         let images = self
             .images
             .iter()
@@ -153,9 +166,22 @@ impl RenderOnce for SentMessage {
                 let file = super::lightbox::last_part(path).to_string();
                 let id = SharedString::from(format!("{}:image:{at}", self.key));
                 let media = match thumb {
-                    Some(image) => AttachmentMedia::new().src(image.clone()),
-                    None => AttachmentMedia::new()
+                    ThumbnailState::Ready(image) => AttachmentMedia::new().src(image.clone()),
+                    ThumbnailState::Loading => AttachmentMedia::new()
                         .child(WorkingSpinner::new(id.clone(), px(22.)).seed(path.clone())),
+                    ThumbnailState::Failed => AttachmentMedia::new().child(
+                        div()
+                            .debug_selector(|| "sent-message-image-fallback".into())
+                            .size_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                Icon::new(IconName::Image)
+                                    .size(px(22.))
+                                    .text_color(look.text_3),
+                            ),
+                    ),
                 };
                 KitAttachment::new()
                     .id(id)

@@ -13,8 +13,8 @@ use gpui_kit::*;
 use std::time::Instant;
 
 use super::grow::{chevron, grow, turn};
-use super::scroll_box::CappedScrollBox;
 use super::session_action::{OnAction, SessionAction};
+use crate::components::scroll_box::CappedScrollBox;
 use crate::features::session::model::fold::Fold;
 use crate::features::session::model::turn_line::worked_for;
 

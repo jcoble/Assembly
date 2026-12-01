@@ -10,8 +10,6 @@ pub mod item_row;
 pub mod lightbox;
 pub mod message_meta;
 pub mod plan_card;
-#[path = "navigation/scroll_box.rs"]
-pub mod scroll_box;
 pub mod sent_message;
 pub mod session_action;
 pub mod session_pane;

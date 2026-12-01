@@ -12,11 +12,11 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::json;
 
+use crate::components::scroll_box::CappedScrollBox;
 use crate::core::ui::ask::answer_words::{is_deny, option_words};
 use crate::core::ui::ask::ask_questionnaire::{AskQuestionnaire, OnAnswer};
 use crate::core::ui::ask::payload::AskPayload;
 use crate::features::session::view::ask_row::one_line;
-use crate::features::session::view::scroll_box::CappedScrollBox;
 
 #[derive(Clone, IntoElement)]
 pub struct AnswerPanel {

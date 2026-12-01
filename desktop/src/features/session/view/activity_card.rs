@@ -2,7 +2,7 @@
 //! "Working for 12s · 3 steps" status line with its active steps directly beneath. When the turn ends this card
 //! unmounts (stopping the shimmer cleanly so idle CPU stays at zero) and its tool work folds under "Worked for…".
 
-use super::scroll_box::CappedScrollBox;
+use crate::components::scroll_box::CappedScrollBox;
 use crate::core::theme::text::{TextRole, TextRoleExt as _};
 use crate::core::ui::shimmer::Shimmer;
 use crate::core::ui::spinner::Spinner;

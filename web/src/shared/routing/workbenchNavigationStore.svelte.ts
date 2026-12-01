@@ -116,6 +116,12 @@ class WorkbenchNavigationStore {
     this.notionTaskRequest = { seq: ++this.#notionSeq, taskId: args.taskId ?? null, url: args.url ?? null };
   }
 
+  clearNotionTaskRequest(seq: number): void {
+    if (this.notionTaskRequest?.seq === seq) {
+      this.notionTaskRequest = null;
+    }
+  }
+
   selectSecondaryTab(id: string): void {
     this.fullFrameScreen = null;
     this.activeSecondaryTabId = id;

@@ -142,7 +142,7 @@ impl SessionPane {
                                 images: attached
                                     .into_iter()
                                     .map(|(path, name, _)| {
-                                        let thumb = self.thumbnail(&path);
+                                        let thumb = self.thumbnail_state(&path);
                                         (path, name, thumb)
                                     })
                                     .collect(),
@@ -230,7 +230,10 @@ impl SessionPane {
                             );
                         attached
                             .into_iter()
-                            .filter_map(|(path, _, _)| self.thumbnail(&path).map(|img| (path, img)))
+                            .map(|(path, _, _)| {
+                                let state = self.thumbnail_state(&path);
+                                (path, state)
+                            })
                             .collect()
                     }
                     _ => std::collections::HashMap::new(),
