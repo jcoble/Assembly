@@ -43,7 +43,12 @@ export function latestProviderTag(target: string): string | undefined {
     typeof release.tag_name === "string" && /^assembly-providers-\d+-\d+$/.test(release.tag_name) &&
     release.draft !== true && release.prerelease !== true)
     .sort((a: any, b: any) => Date.parse(b.published_at) - Date.parse(a.published_at));
-  const required = ["assembly-adapters-" + target + ".tar.gz", "assembly-adapters-" + target + ".json"];
+  // Match RemoteReleaseFeed and publishBundles: only signed ACP v2 releases with .json.sig qualify.
+  const required = [
+    "assembly-adapters-" + target + ".tar.gz",
+    "assembly-adapters-" + target + ".json",
+    "assembly-adapters-" + target + ".json.sig",
+  ];
   for (const release of candidates) {
     const assets = new Set((release.assets ?? []).map((asset: any) => asset.name));
     if (required.every(name => assets.has(name))) return release.tag_name;

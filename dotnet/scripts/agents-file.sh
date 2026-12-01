@@ -160,20 +160,20 @@ else
   stage="$work/bundle"
   mkdir "$download" "$stage"
   if [[ -n "$local_assets" ]]; then
-    if ! cp "$local_assets/$asset" "$local_assets/$manifest_file" "$download/" 2>"$work/provider-download.err"; then
+    if ! cp "$local_assets/$manifest_file" "$download/" 2>"$work/provider-download.err"; then
       cached_fallback "$(tail -1 "$work/provider-download.err")"
     fi
   else
     release_url="https://github.com/jcoble/Assembly/releases/download/$tag"
-    if ! curl -fsSL --connect-timeout 10 -o "$download/$asset" "$release_url/$asset" 2>"$work/provider-download.err" ||
-      ! curl -fsSL --connect-timeout 10 -o "$download/$manifest_file" "$release_url/$manifest_file" 2>"$work/provider-download.err"; then
+    if ! curl -fsSL --connect-timeout 10 -o "$download/$manifest_file" "$release_url/$manifest_file" 2>"$work/provider-download.err"; then
       cached_fallback "$(first_error "$work/provider-download.err")"
     fi
   fi
   require_signed_manifest "$download/$manifest_file"
-  if ! python3 -I - "$download/$manifest_file" "$download/$asset" "$target" "$tag" <<'PY' 2>"$work/manifest.err"
-import hashlib, json, re, sys
-manifest_path, archive_path, target, tag = sys.argv[1:]
+  # Validate manifest metadata, versions and ACP v2 smoke proof BEFORE downloading the large archive.
+  if ! expected_sha=$(python3 -I - "$download/$manifest_file" "$target" "$tag" <<'PY' 2>"$work/manifest.err"
+import json, re, sys
+manifest_path, target, tag = sys.argv[1:]
 manifest = json.load(open(manifest_path, encoding="utf-8"))
 expected_archive = "assembly-adapters-" + target + ".tar.gz"
 if manifest.get("schemaVersion") != 1 or manifest.get("target") != target or manifest.get("archive", {}).get("file") != expected_archive:
@@ -187,9 +187,33 @@ for name in ("claude-agent-acp", "codex-acp"):
         raise ValueError("provider manifest has invalid version: " + name)
     smoke = manifest.get("smoke", {}).get(name, {})
     if smoke.get("protocolVersion") != 2 or smoke.get("info", {}).get("version") != versions[name] or smoke.get("canSteer") is not True:
-        raise ValueError("provider manifest has invalid smoke proof: " + name)
+        raise ValueError(
+            f"provider manifest has invalid smoke proof: {name} "
+            f"(protocolVersion={smoke.get('protocolVersion')!r}, version={smoke.get('info', {}).get('version')!r}, "
+            f"expectedVersion={versions[name]!r}, canSteer={smoke.get('canSteer')!r})"
+        )
+sha = manifest.get("archive", {}).get("sha256")
+if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sha):
+    raise ValueError("provider manifest has invalid archive checksum")
+print(sha)
+PY
+  ); then
+    cached_fallback "$(tail -1 "$work/manifest.err")"
+  fi
+  if [[ -n "$local_assets" ]]; then
+    if ! cp "$local_assets/$asset" "$download/" 2>"$work/provider-download.err"; then
+      cached_fallback "$(tail -1 "$work/provider-download.err")"
+    fi
+  else
+    if ! curl -fsSL --connect-timeout 10 -o "$download/$asset" "$release_url/$asset" 2>"$work/provider-download.err"; then
+      cached_fallback "$(first_error "$work/provider-download.err")"
+    fi
+  fi
+  if ! python3 -I - "$download/$asset" "$expected_sha" "$tag" <<'PY' 2>"$work/manifest.err"
+import hashlib, sys
+archive_path, expected_sha, tag = sys.argv[1:]
 checksum = hashlib.sha256(open(archive_path, "rb").read()).hexdigest()
-if manifest.get("archive", {}).get("sha256") != checksum:
+if expected_sha != checksum:
     raise ValueError("provider archive checksum mismatch")
 if tag.startswith("local-sha256-") and tag != "local-sha256-" + checksum:
     raise ValueError("local provider archive changed during staging")

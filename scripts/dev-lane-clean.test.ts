@@ -111,3 +111,73 @@ test('remote host cleanup falls back to ss when lsof is not installed', async ()
     rmSync(fixture, { recursive: true, force: true });
   }
 });
+
+test('lane cleanup refuses while sibling -fresh profile is locked and removes -fresh once stopped', async () => {
+  const fixture = mkdtempSync(join(realpathSync(tmpdir()), 'lane-clean-fresh-'));
+  const home = join(fixture, 'local'), remoteHome = join(fixture, 'remote'), bin = join(fixture, 'bin');
+  const root = join(home, 'dev/work/worktrees/Assembly/freshlane');
+  const write = (file: string, text: string, mode = 0o600) => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, text, { mode }); };
+  const priorPath = process.env.PATH, priorRemote = process.env.CLEAN_TEST_REMOTE;
+  const owner: LaneOwner = { version: 1, name: 'freshlane', number: 4, owner: randomUUID(), host: hostname(), worktree: root };
+  try {
+    write(join(root, 'desktop/Cargo.toml'), '');
+    write(join(root, 'dotnet/Assembly.Desktop/Assembly.Desktop.csproj'), '<Project/>');
+    write(join(root, '.lane'), `LANE_NAME=freshlane\nLANE_NUMBER=4\nLANE_OWNER=${owner.owner}\n`);
+    execFileSync('git', ['init', '-q'], { cwd: root });
+    write(join(home, 'assembly-dev/lanes/freshlane.json'), JSON.stringify(owner));
+    const profile = profileFor(root, home).home;
+    const freshProfile = `${profile}-fresh`;
+    write(join(profile, 'assembly.db'), 'seeded');
+    write(join(freshProfile, 'assembly.db'), 'fresh-data');
+    write(join(freshProfile, 'backend.lock.pid'), `${process.pid}\n`);
+    write(join(bin, 'lsof'), '#!/bin/sh\nexit 0\n', 0o755);
+    write(join(bin, 'ssh'), '#!/bin/bash\nexec env HOME="$CLEAN_TEST_REMOTE" bash -c "${@: -1}"\n', 0o755);
+    write(join(remoteHome, '.local/bin/node'), `#!/bin/sh\nexec '${process.execPath}' "$@"\n`, 0o755);
+    mkdirSync(remoteHome, { recursive: true });
+    process.env.PATH = bin + ':' + priorPath;
+    process.env.CLEAN_TEST_REMOTE = remoteHome;
+
+    await assert.rejects(cleanLane(root, false, home), /busy/);
+    assert.equal(existsSync(freshProfile), true);
+    assert.equal(existsSync(profile), true);
+
+    rmSync(join(freshProfile, 'backend.lock.pid'));
+    await cleanLane(root, false, home);
+    assert.equal(existsSync(profile), false, 'seeded profile should be removed');
+    assert.equal(existsSync(freshProfile), false, 'sibling -fresh profile should be removed');
+  } finally {
+    process.env.PATH = priorPath;
+    if (priorRemote === undefined) delete process.env.CLEAN_TEST_REMOTE; else process.env.CLEAN_TEST_REMOTE = priorRemote;
+    rmSync(fixture, { recursive: true, force: true });
+  }
+});
+
+test('adopted local cleanup refuses on -fresh lock and removes -fresh profile once unlocked', () => {
+  const fixture = mkdtempSync(join(realpathSync(tmpdir()), 'lane-clean-local-fresh-'));
+  const home = join(fixture, 'local');
+  const root = join(home, 'dev/work/worktrees/Assembly/adoptedfresh');
+  const write = (file: string, text: string, mode = 0o600) => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, text, { mode }); };
+  const owner: LaneOwner = { version: 1, name: 'adoptedfresh', number: 5, owner: randomUUID(), host: 'other-host', worktree: root };
+  try {
+    write(join(root, 'desktop/Cargo.toml'), '');
+    write(join(root, 'dotnet/Assembly.Desktop/Assembly.Desktop.csproj'), '<Project/>');
+    write(join(root, '.lane'), `LANE_NAME=adoptedfresh\nLANE_NUMBER=5\nLANE_OWNER=${owner.owner}\nLANE_ADOPTED=1\n`);
+    write(join(home, 'assembly-dev/lanes/adoptedfresh.json'), JSON.stringify(owner));
+    const profile = profileFor(root, home).home;
+    const freshProfile = `${profile}-fresh`;
+    write(join(profile, 'assembly.db'), 'seeded');
+    write(join(freshProfile, 'assembly.db'), 'fresh');
+    write(join(freshProfile, 'launcher.lock'), JSON.stringify({ launcher: process.pid }));
+
+    const script = new URL('./dev-lane-clean.ts', import.meta.url).pathname;
+    assert.throws(() => execFileSync(process.execPath, [script, 'local', root], { env: { ...process.env, HOME: home }, stdio: 'pipe' }));
+    assert.equal(existsSync(freshProfile), true);
+
+    rmSync(join(freshProfile, 'launcher.lock'));
+    execFileSync(process.execPath, [script, 'local', root], { env: { ...process.env, HOME: home }, stdio: 'pipe' });
+    assert.equal(existsSync(profile), false);
+    assert.equal(existsSync(freshProfile), false);
+  } finally {
+    rmSync(fixture, { recursive: true, force: true });
+  }
+});

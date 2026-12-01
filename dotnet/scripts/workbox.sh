@@ -26,7 +26,7 @@ echo "lane ${LANE_NAME:-main}: box port $BOX_PORT, unit $BOX_UNIT, box data ~/$B
 case "$mode" in
   record|serve) ;;
   stop)
-    ssh workbox-test "systemctl --user stop $BOX_UNIT && echo '$BOX_UNIT stopped'"
+    ssh workbox-test bash -s -- "$BOX_UNIT" < scripts/cgroup-stop-unit.sh
     exit ;;
   remove)
     [ -n "$LANE_NAME" ] || { echo "remove is for a lane's host; main's stays" >&2; exit 1; }

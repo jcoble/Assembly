@@ -57,6 +57,10 @@ export function profileFor(input: string, userHome = homedir()): { root: string;
   const name = basename(root).replace(/[^a-zA-Z0-9-]/g, '-');
   return { root, home: safePath(join(userHome, 'assembly-dev', 'worktrees', `${name}-${key}`), false) };
 }
+export function freshProfileFor(input: string, userHome = homedir()): { root: string; home: string } {
+  const { root, home } = profileFor(input, userHome);
+  return { root, home: safePath(`${home}-fresh`, false) };
+}
 export function takeLauncherLock(home: string): () => void {
   safePath(home, false); mkdirSync(home, { recursive: true, mode: 0o700 });
   const path = join(home, 'launcher.lock');

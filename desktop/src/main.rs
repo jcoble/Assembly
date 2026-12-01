@@ -34,6 +34,7 @@ mod open_project_component;
 mod section_card;
 
 use std::cell::{Cell, OnceCell};
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -107,9 +108,9 @@ fn main() {
         // The window opens once the theme files have loaded, already in its theme. The kit calls this once, so
         // the layout's read and write are taken out on that call.
         let layout = Cell::new(Some((read_layout, write_layout)));
-        let themes = packaged_resources().map_or_else(
-            || theme::THEMES_DIR.into(),
-            |resources| resources.join("themes"),
+        let themes = resolve_themes_dir(
+            std::env::var_os("ASSEMBLY_THEMES_DIR"),
+            packaged_resources(),
         );
         theme::init(themes, cx, move |cx| {
             let Some((read_layout, write_layout)) = layout.take() else {
@@ -139,6 +140,17 @@ fn main() {
 /// The packaged app's `Contents/Resources`; none when running from a checkout.
 fn packaged_resources() -> Option<PathBuf> {
     backend_config::packaged_resources(&std::env::current_exe().ok()?)
+}
+
+/// Chooses the themes directory: `ASSEMBLY_THEMES_DIR` when set and non-empty (so a cached binary
+/// reads themes from the current worktree), else the packaged app's bundled themes, else the
+/// compile-time checkout path.
+fn resolve_themes_dir(override_dir: Option<OsString>, packaged: Option<PathBuf>) -> PathBuf {
+    override_dir
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| packaged.map(|resources| resources.join("themes")))
+        .unwrap_or_else(|| theme::THEMES_DIR.into())
 }
 
 /// Starts the backend from `ASSEMBLY_BACKEND_DIR`, the packaged app's backend, or the `backend` folder beside the
@@ -240,4 +252,39 @@ fn start_backend(cx: &mut App) -> (Task<Option<Value>>, WriteLayout) {
         })
     });
     (read, write)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+
+    use super::resolve_themes_dir;
+    use crate::core::theme;
+
+    #[test]
+    fn resolve_themes_dir_prefers_env_override_then_packaged_then_compile_time_default() {
+        assert_eq!(
+            resolve_themes_dir(
+                Some(OsString::from("/worktree/desktop/themes")),
+                Some(PathBuf::from(
+                    "/Applications/Assembly.app/Contents/Resources"
+                )),
+            ),
+            PathBuf::from("/worktree/desktop/themes")
+        );
+        assert_eq!(
+            resolve_themes_dir(
+                Some(OsString::new()),
+                Some(PathBuf::from(
+                    "/Applications/Assembly.app/Contents/Resources"
+                )),
+            ),
+            PathBuf::from("/Applications/Assembly.app/Contents/Resources/themes")
+        );
+        assert_eq!(
+            resolve_themes_dir(None, None),
+            PathBuf::from(theme::THEMES_DIR)
+        );
+    }
 }

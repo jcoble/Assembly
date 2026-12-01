@@ -162,15 +162,19 @@ export async function cleanLane(root: string, staleStart = false, home = homedir
     }
   }
   const profile = staleStart ? join(home, 'assembly-dev/worktrees', name + '-' + (await import('node:crypto')).createHash('sha256').update(root).digest('hex').slice(0, 16)) : profileFor(root, home).home;
+  const freshProfile = `${profile}-fresh`;
+  const profiles = [profile, freshProfile];
   const data = laneDataDir(root, target.data, name, home), token = join(home, '.config', target.data);
-  for (const file of ['launcher.lock', 'backend.lock.pid']) {
-    try {
-      const text = await fs.readFile(join(profile, file), 'utf8');
-      const pid = file === 'launcher.lock' ? JSON.parse(text).launcher : Number(text.trim());
-      if (!Number.isInteger(pid) || pid < 1) throw Error('cannot prove lane lock owner is stopped');
-      try { process.kill(pid, 0); throw Error('lane is busy; no cleanup performed'); }
-      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error; }
-    } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+  for (const profileDir of profiles) {
+    for (const file of ['launcher.lock', 'backend.lock.pid']) {
+      try {
+        const text = await fs.readFile(join(profileDir, file), 'utf8');
+        const pid = file === 'launcher.lock' ? JSON.parse(text).launcher : Number(text.trim());
+        if (!Number.isInteger(pid) || pid < 1) throw Error('cannot prove lane lock owner is stopped');
+        try { process.kill(pid, 0); throw Error('lane is busy; no cleanup performed'); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error; }
+      } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+    }
   }
   const exec = (await import('node:util')).promisify((await import('node:child_process')).execFile);
   for (const port of [18797 + target.number * 10, 1430 + target.number, target.port + 10000]) {
@@ -183,12 +187,12 @@ export async function cleanLane(root: string, staleStart = false, home = homedir
   const cwdFiles = await command('lsof', ['-a', '-u', String(process.getuid!()), '-d', 'cwd', '-Fn']);
   for (const line of cwdFiles.split('\n')) if (line.startsWith('n')) {
     const held = line.slice(1);
-    if ([profile, data].some(path => held === path || held.startsWith(path + '/'))) throw Error('lane is busy; no cleanup performed');
+    if ([...profiles, data].some(path => held === path || held.startsWith(path + '/'))) throw Error('lane is busy; no cleanup performed');
   }
-  for (const path of [profile, data, token, join(root, 'desktop/target')]) safePath(path, false);
+  for (const path of [...profiles, data, token, join(root, 'desktop/target')]) safePath(path, false);
   await remote(owner, 'inspect');
   await remote(owner, 'clean');
-  await removeLocalOutputs(root, [profile, data, token]);
+  await removeLocalOutputs(root, [...profiles, data, token]);
   await fs.rm(recordPath(name, home));
   console.log(`lane ${name} resources cleaned; source worktree preserved`);
 }
@@ -214,9 +218,21 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       validateOwner(binding, resolve(root), home);
       if (!(await fs.readFile(join(root, '.lane'), 'utf8')).includes('LANE_ADOPTED=1')) throw Error('local-only cleanup is for an adopted checkout');
       const profile = profileFor(root, home).home;
-      try { await fs.access(join(profile, 'launcher.lock')); throw Error('adopted lane is busy or has an unresolved launcher lock'); }
-      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
-      await removeLocalOutputs(root, [profile]); await fs.rm(recordPath(name, home));
+      const freshProfile = `${profile}-fresh`;
+      const profiles = [profile, freshProfile];
+      for (const profileDir of profiles) {
+        safePath(profileDir, false);
+        try { await fs.access(join(profileDir, 'launcher.lock')); throw Error('adopted lane is busy or has an unresolved launcher lock'); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+        try {
+          const text = await fs.readFile(join(profileDir, 'backend.lock.pid'), 'utf8');
+          const pid = Number(text.trim());
+          if (!Number.isInteger(pid) || pid < 1) throw Error('cannot prove adopted lane backend lock owner is stopped');
+          try { process.kill(pid, 0); throw Error('adopted lane is busy or has a running backend'); }
+          catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error; }
+        } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+      }
+      await removeLocalOutputs(root, profiles); await fs.rm(recordPath(name, home));
       console.log('adopted checkout cleaned locally; creator-owned remote and shared data preserved');
     } else if (mode === 'stale') {
       const name = root.split('/').at(-1)!;
