@@ -26,6 +26,54 @@ public static class AccountContext
         _ => null
     };
 
+    public static bool IsAntigravity(string? vendorFamilyOrId)
+    {
+        var value = vendorFamilyOrId?.Trim();
+        return string.Equals(value, "antigravity", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(value, "agy", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static bool IsGeminiModel(string? model, bool allowDefault = false)
+    {
+        if (string.IsNullOrWhiteSpace(model)) return allowDefault;
+        var trimmed = model.Trim();
+        return string.Equals(trimmed, "default", StringComparison.OrdinalIgnoreCase)
+            || trimmed.Contains("gemini", StringComparison.OrdinalIgnoreCase)
+            || trimmed.Contains("orchestrator", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Temporary TOS safety guard (until Dec 2): Antigravity sub-agents may only be started by Gemini models
+    /// running Gemini models via ACP (never by Claude Code, Codex, or non-Gemini models on Antigravity).
+    /// Resolves both provider IDs and configured <c>VendorFamily</c> values so custom-named Antigravity
+    /// descriptors (e.g. <c>id: "work-agy", vendorFamily: "antigravity"</c>) cannot bypass the guard.
+    /// </summary>
+    public static bool AllowsSubAgent(
+        string? targetProviderId,
+        string? targetVendorFamily,
+        string? targetModel,
+        string? callerProviderId,
+        string? callerVendorFamily,
+        string? callerModel) =>
+        !(IsAntigravity(targetProviderId) || IsAntigravity(targetVendorFamily))
+        || ((IsAntigravity(callerProviderId) || IsAntigravity(callerVendorFamily))
+            && IsGeminiModel(callerModel, allowDefault: true)
+            && IsGeminiModel(targetModel, allowDefault: true));
+
+    /// <inheritdoc cref="AllowsSubAgent(string?, string?, string?, string?, string?, string?)"/>
+    public static bool AllowsSubAgent(string? targetProvider, string? targetModel, string? callerProvider, string? callerModel) =>
+        AllowsSubAgent(targetProvider, null, targetModel, callerProvider, null, callerModel);
+
+    /// <summary>
+    /// Temporary TOS safety guard (until Dec 2): Antigravity cannot be used for automated background utility helpers.
+    /// </summary>
+    public static bool AllowsUtilityHelper(string? vendorFamilyOrId) =>
+        !IsAntigravity(vendorFamilyOrId);
+
+    /// <summary>Returns false when a descriptor belongs to a provider blocked from automated utility helper use.</summary>
+    public static bool AllowsUtilityHelper(AgentDescriptor agent) =>
+        AllowsUtilityHelper(agent.VendorFamily) && AllowsUtilityHelper(agent.Id);
+
     /// <summary>Settings files that a read-only composer probe does not rewrite.</summary>
     public static (string Profile, string[] Project) CatalogueFiles(string vendorFamily) => vendorFamily switch
     {
