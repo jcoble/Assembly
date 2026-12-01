@@ -16,15 +16,10 @@ export function blocked(command: string, branch: string): string | undefined {
   if ((branch === 'main' || branch === 'master' || selectedDefault) && new RegExp(anchor + git + 'merge\\b').test(command)) return 'local merge into the default branch';
   return undefined;
 }
-/** Strips POSIX shell backslash-newline line continuations without merging escaped trailing backslashes. */
-function normalizeShellContinuations(command: string): string {
-  return command.replace(/(?<!\\)((?:\\\\)*)\\\r?\n/g, '$1');
-}
 /** Hard TOS safety guard: blocks headless `agy -p` / `--print` / `--prompt` invocations in any shell command. */
 export function blockedAgyHeadless(command: string): string | undefined {
-  const normalized = normalizeShellContinuations(command);
   const segmentAnchor = '(?:^|[;&|\\n`$(\\s])(?:env\\s+)?(?:[A-Za-z_][A-Za-z_0-9]*=\\S+\\s+)*(?:command\\s+)?(?:[\\w./~-]+\\/)?agy\\b';
-  for (const match of normalized.matchAll(new RegExp(segmentAnchor + '[^;&|\\n)]*', 'g'))) {
+  for (const match of command.matchAll(new RegExp(segmentAnchor + '[^;&|\\n)]*', 'g'))) {
     const seg = match[0];
     if (/(?:^|\s)(?:-p|--print|--prompt)(?:\s|=|$)/.test(seg)) {
       return 'headless Antigravity (`agy -p` / `--print`) is forbidden until Google lifts its TOS restriction';

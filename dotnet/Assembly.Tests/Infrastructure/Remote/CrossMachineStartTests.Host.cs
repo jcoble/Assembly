@@ -1,6 +1,5 @@
 using System.Net;
 using System.Net.WebSockets;
-using Assembly.Application.Common.Agents;
 using Assembly.Engine;
 using Assembly.Engine.Contracts;
 using Assembly.Engine.Hosting;
@@ -24,30 +23,23 @@ public sealed partial class CrossMachineStartTests
         internal string Root { get; } = Path.Combine(Path.GetTempPath(), "assembly-start-" + Guid.NewGuid().ToString("N"));
         internal string Parent { get; } = Guid.NewGuid().ToString();
         internal string? ForeignRoot { get; private set; }
-        internal RelayTestLauncher Launcher { get; }
+        internal RelayTestLauncher Launcher { get; } = new();
         internal TwoHosts H { get; private set; } = null!;
         internal MachineStarts Starts { get; private set; } = null!;
         private WebApplication _window = null!;
         private Uri _windowAddress = null!;
         internal string DirectFolder => Path.Combine(Root, "remote");
         internal SessionLimits Limits { get; }
-        private StartHosts(int children, IReadOnlyList<AgentDescriptor>? remoteAgents)
-        {
-            Limits = new(() => 3, () => children);
-            Launcher = new(remoteAgents);
-        }
+        private StartHosts(int children) => Limits = new(() => 3, () => children);
 
-        internal static async Task<StartHosts> Open(int children = 3, string title = "Parent", string? foreignRootTitle = null,
-            string parentProvider = "codex", string? parentModel = "source-model",
-            Func<string, string?>? resolveVendorFamily = null, IReadOnlyList<AgentDescriptor>? remoteAgents = null)
+        internal static async Task<StartHosts> Open(int children = 3, string title = "Parent", string? foreignRootTitle = null)
         {
-            var fixture = new StartHosts(children, remoteAgents);
-            try { await fixture.Start(title, foreignRootTitle, parentProvider, parentModel, resolveVendorFamily); return fixture; }
+            var fixture = new StartHosts(children);
+            try { await fixture.Start(title, foreignRootTitle); return fixture; }
             catch { await fixture.DisposeAsync(); throw; }
         }
 
-        private async Task Start(string title, string? foreignRootTitle, string parentProvider, string? parentModel,
-            Func<string, string?>? resolveVendorFamily)
+        private async Task Start(string title, string? foreignRootTitle)
         {
             Directory.CreateDirectory(Path.Combine(Root, "mac")); Directory.CreateDirectory(DirectFolder);
             H = new(windowCalls: true, forwardCommands: true, machineLauncher: Launcher, checkouts: Root, macLimits: Limits, remoteLimits: Limits);
@@ -62,7 +54,7 @@ public sealed partial class CrossMachineStartTests
                     [new(ForeignRoot, H.Remote.Runtime.Machine, "codex", foreignRootTitle, null)]));
                 ((IEngineRuntime)H.Mac.Runtime).Write(scope => H.Mac.Runtime.Commands.ApplyForeignAncestryBatch(scope, foreign));
             }
-            var start = new StartSession(parentProvider, parentModel, Path.Combine(Root, "mac"), title, ForeignRoot, null, null);
+            var start = new StartSession("codex", "source-model", Path.Combine(Root, "mac"), title, ForeignRoot, null, null);
             var prepared = EngineCommands.PrepareSessionTitle(start);
             var actor = ForeignRoot is null ? new EngineActor(ActorKind.Window, "owner") : new EngineActor(ActorKind.System, "machine:" + H.Remote.Runtime.Machine);
             Assert.True(((IEngineRuntime)H.Mac.Runtime).Write(scope => H.Mac.Runtime.Commands.ApplyPreparedSessionTitle(scope,
@@ -78,7 +70,7 @@ public sealed partial class CrossMachineStartTests
             }
             finally { mirror.CaughtUp -= CaughtUp; }
             var forward = new MachineForward(machine => H.Connections.ByEngineMachine(H.Mac.Fixture.Db, machine));
-            Starts = new(H.Mac.Runtime, forward, H.Connections, Limits, H.Mac.Fixture.Time, resolveVendorFamily);
+            Starts = new(H.Mac.Runtime, forward, H.Connections, Limits, H.Mac.Fixture.Time);
             var calls = new SocketDispatcher(H.Mac.Fixture.Db.Writer, H.Mac.Topics, H.Mac.Fixture.Time, NullLogger.Instance, new EngineSocketStream(H.Mac.Runtime));
             new EngineCalls(H.Mac.Runtime, H.Mac.Fixture.Time, H.Mac.Needs, forward, Starts).Register(calls);
             var builder = WebApplication.CreateSlimBuilder(); builder.Logging.ClearProviders();

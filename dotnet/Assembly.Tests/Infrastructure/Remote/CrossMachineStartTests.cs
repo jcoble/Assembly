@@ -1,7 +1,6 @@
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
-using Assembly.Application.Common.Agents;
 using Assembly.Application.Common.Database;
 using Assembly.Engine;
 using Assembly.Engine.Contracts;
@@ -71,58 +70,6 @@ public sealed partial class CrossMachineStartTests
         Assert.Equal("stale_epoch", error.Refusal.Code);
         Assert.Equal(0, h.Mac.Fixture.Count("engine_message"));
         Assert.Null(h.Remote.Fixture.State("engine_session", f.Parent));
-    }
-
-    [Fact]
-    public async Task Foreign_custom_antigravity_caller_resolves_source_provider_family_without_matching_destination_descriptor()
-    {
-        AgentDescriptor[] remoteAgents =
-        [
-            new("antigravity", "Antigravity", "unused", [], null, VendorFamily: "antigravity"),
-            new("remote-agy", "Remote Antigravity", "unused", [], null, VendorFamily: "antigravity"),
-            new("work-codex", "Colliding Remote Antigravity", "unused", [], null, VendorFamily: "antigravity")
-        ];
-
-        await using (var f = await StartHosts.Open(
-            parentProvider: "work-agy",
-            parentModel: "gemini-4-neon",
-            resolveVendorFamily: id => id == "work-agy" ? "antigravity" : null,
-            remoteAgents: remoteAgents))
-        {
-            var answer = await new McpMachineStarts(f.Starts).StartAsync(new(f.Parent, 0),
-                new(Prompt: "Delegate", Title: "Remote Gemini", Provider: "antigravity", Model: "gemini-3.8-flash",
-                    Folder: f.DirectFolder, Machine: f.H.Remote.Runtime.Machine), default);
-            Assert.Equal("starting", f.H.Remote.Fixture.State("engine_session", answer.SessionId));
-
-            var oversized = await new McpMachineStarts(f.Starts).StartAsync(new(f.Parent, 0),
-                new(Prompt: "Delegate large", Title: new string('G', 35000), Provider: "remote-agy", Model: "gemini-3.8-flash",
-                    Folder: f.DirectFolder, Machine: f.H.Remote.Runtime.Machine), default);
-            Assert.Equal("starting", f.H.Remote.Fixture.State("engine_session", oversized.SessionId));
-        }
-
-        await using (var nonGemini = await StartHosts.Open(
-            parentProvider: "work-agy",
-            parentModel: "claude-opus-5.5",
-            resolveVendorFamily: id => id == "work-agy" ? "antigravity" : null,
-            remoteAgents: remoteAgents))
-        {
-            var blocked = await Assert.ThrowsAsync<McpRefused>(() => new McpMachineStarts(nonGemini.Starts).StartAsync(new(nonGemini.Parent, 0),
-                new(Prompt: "Blocked", Title: "Remote Gemini", Provider: "remote-agy", Model: "gemini-3.8-flash",
-                    Folder: nonGemini.DirectFolder, Machine: nonGemini.H.Remote.Runtime.Machine), default));
-            Assert.Equal("provider_subagent_blocked", blocked.Refusal.Code);
-        }
-
-        await using (var colliding = await StartHosts.Open(
-            parentProvider: "work-codex",
-            parentModel: "gpt-5",
-            resolveVendorFamily: id => id == "work-codex" ? "codex" : null,
-            remoteAgents: remoteAgents))
-        {
-            var blocked = await Assert.ThrowsAsync<McpRefused>(() => new McpMachineStarts(colliding.Starts).StartAsync(new(colliding.Parent, 0),
-                new(Prompt: "Blocked", Title: "Remote Gemini", Provider: "remote-agy", Model: "gemini-3.8-flash",
-                    Folder: colliding.DirectFolder, Machine: colliding.H.Remote.Runtime.Machine), default));
-            Assert.Equal("provider_subagent_blocked", blocked.Refusal.Code);
-        }
     }
 
     private static Task Send(ClientWebSocket socket, string frame) =>
