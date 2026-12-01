@@ -1,0 +1,29 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { parseHybridHostEvent } from './nativeHostIpc.ts';
+
+test('parseHybridHostEvent parses openNeed with non-empty machine and id and rejects invalid payloads', () => {
+  assert.deepEqual(
+    parseHybridHostEvent({
+      type: 'openNeed',
+      machine: 'workbox-test',
+      id: 'need-42'
+    }),
+    {
+      type: 'openNeed',
+      machine: 'workbox-test',
+      id: 'need-42'
+    }
+  );
+
+  for (const invalid of [
+    { type: 'openNeed', machine: '', id: 'need-42' },
+    { type: 'openNeed', machine: 'workbox-test', id: '' },
+    { type: 'openNeed', machine: null, id: 'need-42' },
+    { type: 'openNeed', machine: 'workbox-test', id: 42 },
+    { type: 'openNeed', machine: 'workbox-test' },
+    { type: 'openNeed', id: 'need-42' }
+  ]) {
+    assert.equal(parseHybridHostEvent(invalid), null);
+  }
+});

@@ -105,6 +105,7 @@ fn main() {
                 cx.new(|cx| WindowRoot::new(content, window, cx))
             })
             .expect("open the window");
+            features::remote_install::updates::acknowledge_app_started(cx);
             Launcher::tell_if_update_finishing(cx);
             cx.activate(true);
             external_urls.start(core::navigation::deep_links::handle_route, cx);
@@ -172,6 +173,7 @@ fn start_backend(cx: &mut App) {
                         _ = socket.set(client);
                         Sessions::start(cx);
                         Machines::start(cx);
+                        features::remote_install::updates::watch_app_lifecycle(cx);
                         Preferences::start(cx);
                     }
                 }

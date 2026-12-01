@@ -35,6 +35,9 @@ pub struct SharedWebView {
     linux_shape: Option<super::linux_passthrough::LinuxShapeState>,
     /// Last initialization error when a native WebView could not be built (for example in headless tests).
     last_error: Option<SharedString>,
+    /// Records pushed hybrid events in headless unit tests where no native WebView exists.
+    #[cfg(test)]
+    test_events: std::cell::RefCell<Vec<serde_json::Value>>,
 }
 
 impl Global for SharedWebView {}
@@ -52,6 +55,13 @@ impl SharedWebView {
         }
     }
 
+    /// Drains recorded hybrid events in headless unit tests.
+    #[cfg(test)]
+    pub fn take_test_events(cx: &mut App) -> Vec<serde_json::Value> {
+        let state = cx.default_global::<Self>();
+        std::mem::take(&mut *state.test_events.borrow_mut())
+    }
+
     /// Re-injects the latest known `.NET` backend endpoint into the live WebView (used after SvelteKit mounts or
     /// reloads via Vite HMR so `window.__BACKEND__` is never lost).
     pub fn push_backend(cx: &App) {
@@ -66,6 +76,10 @@ impl SharedWebView {
 
     /// Pushes a typed JSON event from GPUIKit into the hosted SvelteKit workbench (`window.__assemblyHybridSync`).
     pub fn push_hybrid_event(payload: &serde_json::Value, cx: &App) {
+        #[cfg(test)]
+        if let Some(state) = cx.try_global::<Self>() {
+            state.test_events.borrow_mut().push(payload.clone());
+        }
         let Some(webview) = cx
             .try_global::<Self>()
             .and_then(|state| state.webview.as_ref())

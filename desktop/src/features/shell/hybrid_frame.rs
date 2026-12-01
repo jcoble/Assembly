@@ -25,6 +25,7 @@ use crate::core::state::preferences::Preferences;
 use crate::core::state::selected_session::SelectedSession;
 use crate::core::theme::look::Look;
 use crate::core::theme::metrics::TOP_BAR_HEIGHT;
+use crate::features::board::owner_notify::{OpenNeed, OwnerNotify};
 use crate::features::files::hybrid::{FilesTarget, HybridFilesPane};
 use crate::features::projects::projects::Projects;
 use crate::features::session::client::socket_session_client::SocketSessionClient;
@@ -34,7 +35,7 @@ use crate::features::sessions::new_session_form::{Created, DraftEvent, NewSessio
 #[path = "hybrid_frame_links.rs"]
 mod links;
 use links::{
-    dispatch_open_external_url, push_open_diff, push_open_file, push_open_url,
+    dispatch_open_external_url, push_open_diff, push_open_file, push_open_need, push_open_url,
     push_selected_session,
 };
 
@@ -111,6 +112,8 @@ pub struct HybridFrame {
     _open_results: Subscription,
     /// Forwards committed GPUI selection changes (new sessions, deep links, live reconnect upgrades) to SvelteKit.
     _selected: Subscription,
+    /// Forwards OS notification clicks for owner questions (`OwnerNotify` `OpenNeed`) to SvelteKit's Build Board.
+    _owner_notifications: Option<Subscription>,
 }
 
 impl HybridFrame {
@@ -144,6 +147,11 @@ impl HybridFrame {
             });
         let _selected = cx.observe(&selected_entity, |_, selected, cx| {
             push_selected_session(selected.read(cx), cx);
+        });
+        let _owner_notifications = OwnerNotify::try_global(cx).map(|notify| {
+            cx.subscribe(&notify, |_, _, OpenNeed(key): &OpenNeed, cx| {
+                push_open_need(key, cx);
+            })
         });
         let _release = cx.on_release(|frame, cx| {
             frame.files.update(cx, |pane, cx| pane.shutdown(cx));
@@ -313,6 +321,7 @@ impl HybridFrame {
             _release,
             _open_results,
             _selected,
+            _owner_notifications,
         }
     }
 

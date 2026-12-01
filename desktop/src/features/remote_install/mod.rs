@@ -3,5 +3,4 @@
 
 #[cfg_attr(not(test), allow(dead_code))]
 pub mod restart_button;
-#[cfg_attr(not(test), allow(dead_code))]
 pub mod updates;
