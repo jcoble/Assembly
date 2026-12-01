@@ -12,7 +12,20 @@
   import { sessionWaitsOnOwner } from '../model/buildBoardRecords';
   import BuildBoardContent from './BuildBoardContent.svelte';
 
-  let open = $state(false);
+  interface Props {
+    open?: boolean;
+    hideTrigger?: boolean;
+    align?: 'left' | 'right';
+    onBadgeChange?: (count: number) => void;
+  }
+
+  let {
+    open = $bindable(false),
+    hideTrigger = false,
+    align = 'right',
+    onBadgeChange
+  }: Props = $props();
+
   let boardNeedsCount = $state(0);
   let version = $state(0);
 
@@ -40,6 +53,10 @@
   );
 
   const badge = $derived(boardNeedsCount + waitingWorkflowSteps + waitingSessions.length);
+
+  $effect(() => {
+    onBadgeChange?.(badge);
+  });
 
   const connectedSignature = $derived(
     machineDirectoryStore.list
@@ -110,24 +127,26 @@
   }}
 />
 
-<button
-  type="button"
-  class={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), 'flex-none gap-1.5 rounded-full px-2.5', open && 'bg-accent')}
-  aria-label={badge > 0 ? `Board, ${badge} need you` : 'Board'}
-  aria-expanded={open}
-  aria-haspopup="dialog"
-  data-testid="board-button"
-  onclick={() => (open = !open)}
->
-  <Columns2 aria-hidden="true" />
-  Board
-  {#if badge > 0}
-    <span
-      class="inline-flex h-5 min-w-6 items-center justify-center gap-1 rounded-(--radius-sm) border border-[color-mix(in_srgb,var(--color-attention)_34%,transparent)] bg-(--color-attention-bg) px-1.5 text-xs font-semibold text-(--color-attention) tabular-nums"
-      aria-hidden="true"
-    ><span class="size-1.5 rounded-full bg-(--color-attention)"></span>{badge > 99 ? '99+' : badge}</span>
-  {/if}
-</button>
+{#if !hideTrigger}
+  <button
+    type="button"
+    class={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), 'flex-none gap-1.5 rounded-full px-2.5', open && 'bg-accent')}
+    aria-label={badge > 0 ? `Board, ${badge} need you` : 'Board'}
+    aria-expanded={open}
+    aria-haspopup="dialog"
+    data-testid="board-button"
+    onclick={() => (open = !open)}
+  >
+    <Columns2 aria-hidden="true" />
+    Board
+    {#if badge > 0}
+      <span
+        class="inline-flex h-5 min-w-6 items-center justify-center gap-1 rounded-(--radius-sm) border border-[color-mix(in_srgb,var(--color-attention)_34%,transparent)] bg-(--color-attention-bg) px-1.5 text-xs font-semibold text-(--color-attention) tabular-nums"
+        aria-hidden="true"
+      ><span class="size-1.5 rounded-full bg-(--color-attention)"></span>{badge > 99 ? '99+' : badge}</span>
+    {/if}
+  </button>
+{/if}
 
 {#if open}
   <div
@@ -144,6 +163,7 @@
     aria-label="Board"
     tabindex="-1"
     class="board-popover"
+    class:align-left={align === 'left'}
     data-testid="board"
     data-occludes-chat
     onpointerdown={(event) => event.stopPropagation()}
@@ -174,5 +194,10 @@
     background: var(--color-surface);
     color: var(--color-text);
     box-shadow: var(--shadow-lg);
+  }
+
+  .board-popover.align-left {
+    left: 12px;
+    right: auto;
   }
 </style>
