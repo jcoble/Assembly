@@ -233,11 +233,7 @@ impl HybridFilesPane {
 
     /// Drops dead connection-owned leases/cursors/source on socket disconnect, and recovers cleanly on reconnect
     /// without blanking an already-loaded visible tree.
-    pub(super) fn on_connection_state(
-        &mut self,
-        state: &ConnectionState,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn on_connection_state(&mut self, state: &ConnectionState, cx: &mut Context<Self>) {
         if !matches!(state, ConnectionState::Connected { .. }) {
             // Connection-scoped resources died with the socket; drop them without sending RPCs on a closed socket.
             self.lease = None;
@@ -565,7 +561,11 @@ impl HybridFilesPane {
     }
 
     /// Guard checked by async search callbacks: independent of `generation` so tree refreshes never strand `"Searching…"`.
-    pub(super) fn accepts_search_reply(&self, target_generation: u64, search_generation: u64) -> bool {
+    pub(super) fn accepts_search_reply(
+        &self,
+        target_generation: u64,
+        search_generation: u64,
+    ) -> bool {
         self.visible
             && self.target_generation == target_generation
             && self.search.generation == search_generation

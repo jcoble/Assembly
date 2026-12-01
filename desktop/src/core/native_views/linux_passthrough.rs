@@ -269,13 +269,12 @@ impl LinuxShapeState {
     }
 
     pub(super) fn set_parent_xid(&self, xid: Option<c_ulong>) {
-        self.parent_xid
-            .store(xid.map_or(0, |id| id as u64), Ordering::Release);
+        self.parent_xid.store(xid.unwrap_or(0), Ordering::Release);
     }
 
     pub(super) fn parent_xid(&self) -> Option<c_ulong> {
         let raw = self.parent_xid.load(Ordering::Acquire);
-        (raw != 0).then_some(raw as c_ulong)
+        (raw != 0).then_some(raw)
     }
 
     /// Suppresses WebKitGTK's key-event masks and moves X11 input focus to GPUI's parent window.

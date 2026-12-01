@@ -31,7 +31,14 @@ fn listing(entries: Vec<FileEntry>, truncated: bool) -> FileListing {
     }
 }
 
-fn with_pane(cx: &mut TestAppContext, body: impl FnOnce(&mut HybridFilesPane, &mut gpui_kit::Window, &mut gpui_kit::Context<HybridFilesPane>)) {
+fn with_pane(
+    cx: &mut TestAppContext,
+    body: impl FnOnce(
+        &mut HybridFilesPane,
+        &mut gpui_kit::Window,
+        &mut gpui_kit::Context<HybridFilesPane>,
+    ),
+) {
     cx.update(|cx| {
         gpui_kit::init(cx);
         SelectedSession::init(cx);
@@ -119,10 +126,7 @@ fn truncated_parent_preserves_loaded_expanded_subfolder_across_restore_and_merge
     let mut tree = FileTree::default();
     let mut dirs = HashMap::new();
     // Root has >500 entries (truncated); page 1 only contains `a-first`, NOT `z-past-500`.
-    dirs.insert(
-        "".to_string(),
-        listing(vec![entry("a-first", true)], true),
-    );
+    dirs.insert("".to_string(), listing(vec![entry("a-first", true)], true));
     // `files/listBatch` still returned listings for `z-past-500` and its nested subfolder.
     dirs.insert(
         "z-past-500".to_string(),
@@ -155,7 +159,10 @@ fn truncated_parent_preserves_loaded_expanded_subfolder_across_restore_and_merge
         listing(vec![entry("z-past-500/nested", true)], false),
     );
     tree.merge_listings(refresh, &[]);
-    assert_eq!(tree.expanded_paths(), vec!["z-past-500", "z-past-500/nested"]);
+    assert_eq!(
+        tree.expanded_paths(),
+        vec!["z-past-500", "z-past-500/nested"]
+    );
 
     // Once backend reports `z-past-500` in `missing`, both it and its descendant are pruned.
     tree.merge_listings(HashMap::new(), &["z-past-500".to_string()]);

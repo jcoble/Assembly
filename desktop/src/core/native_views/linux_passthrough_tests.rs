@@ -234,7 +234,10 @@ fn shell_key_mask_strip_and_restore_preserves_pointer_masks_and_handles_repeated
         .find(|(xid, _)| *xid == 0xa00002)
         .map(|(_, bits)| *bits);
     assert_eq!(saved_root, Some(X11_KEY_EVENT_MASK));
-    assert_eq!(restore_x11_key_mask(stripped, saved_root.unwrap()), ORIGINAL_X11);
+    assert_eq!(
+        restore_x11_key_mask(stripped, saved_root.unwrap()),
+        ORIGINAL_X11
+    );
     assert!(tracker.drain_x11().is_empty());
     assert_eq!(
         tracker.drain_dont_propagate(),
@@ -250,5 +253,8 @@ fn shell_key_mask_strip_and_restore_preserves_pointer_masks_and_handles_repeated
     assert!(!gdk_stripped.intersects(GDK_KEY_EVENT_MASK));
     assert!(gdk_stripped.contains(gdk::EventMask::BUTTON_PRESS_MASK));
     assert!(gdk_stripped.contains(gdk::EventMask::POINTER_MOTION_MASK));
-    assert_eq!(restore_gdk_key_mask(gdk_stripped, gdk_cleared), gdk_original);
+    assert_eq!(
+        restore_gdk_key_mask(gdk_stripped, gdk_cleared),
+        gdk_original
+    );
 }

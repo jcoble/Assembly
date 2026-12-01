@@ -16,7 +16,7 @@ use std::ffi::{c_int, c_long, c_uint, c_ulong, c_void};
 use std::ptr;
 use std::sync::{Arc, Mutex};
 
-use gdk::prelude::{Cast as _, ObjectExt as _, ObjectType as _};
+use gdk::prelude::{Cast as _, ObjectType as _};
 use gtk::prelude::WidgetExt as _;
 use wry::WebViewExtUnix as _;
 
@@ -140,7 +140,7 @@ pub(super) fn restore_gdk_key_mask(
 /// OR-merges saved bits on repeated disables so back-to-back `focus_parent` calls never lose the original mask.
 #[derive(Default)]
 pub(super) struct ShellKeyMaskState {
-    gdk: HashMap<usize, (gdk::glib::WeakRef<gdk::Window>, gdk::EventMask)>,
+    gdk: HashMap<usize, gdk::EventMask>,
     x11: HashMap<c_ulong, c_long>,
     dont_propagate: HashMap<c_ulong, c_long>,
 }
@@ -168,8 +168,8 @@ impl ShellKeyMaskState {
         let key = gdk_win.as_ptr() as usize;
         self.gdk
             .entry(key)
-            .and_modify(|(_, saved)| *saved = saved.union(bits))
-            .or_insert_with(|| (gdk_win.downgrade(), bits));
+            .and_modify(|saved| *saved = saved.union(bits))
+            .or_insert(bits);
     }
 
     pub(super) fn drain_x11(&mut self) -> Vec<(c_ulong, c_long)> {
@@ -180,8 +180,8 @@ impl ShellKeyMaskState {
         self.dont_propagate.drain().collect()
     }
 
-    fn drain_gdk(&mut self) -> Vec<(gdk::glib::WeakRef<gdk::Window>, gdk::EventMask)> {
-        self.gdk.drain().map(|(_, entry)| entry).collect()
+    fn drain_gdk(&mut self) -> HashMap<usize, gdk::EventMask> {
+        std::mem::take(&mut self.gdk)
     }
 }
 
@@ -300,15 +300,20 @@ pub(super) fn set_shell_key_events_enabled(
     }
 
     // Re-enabling WebKitGTK keyboard input: restore exact saved GDK and X11 key bits.
-    for (weak_win, saved_bits) in state.drain_gdk() {
-        if let Some(gdk_win) = weak_win.upgrade() {
-            let restored = restore_gdk_key_mask(gdk_win.events(), saved_bits);
-            gdk_win.set_events(restored);
-        }
-    }
+    let saved_gdk = state.drain_gdk();
     let saved_x11 = state.drain_x11();
     let saved_dnp = state.drain_dont_propagate();
     drop(state);
+
+    if !saved_gdk.is_empty() {
+        for gdk_win in collect_gdk_windows(webview) {
+            let key = gdk_win.as_ptr() as usize;
+            if let Some(saved_bits) = saved_gdk.get(&key).copied() {
+                let restored = restore_gdk_key_mask(gdk_win.events(), saved_bits);
+                gdk_win.set_events(restored);
+            }
+        }
+    }
 
     if (!saved_x11.is_empty() || !saved_dnp.is_empty())
         && let Some((x11_display, xdisplay, _, _)) = x11_shell_handles(webview)
