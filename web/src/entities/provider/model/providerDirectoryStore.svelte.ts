@@ -36,6 +36,7 @@ class ProviderDirectoryStore {
   agentsByMachine = $state<Record<string, ProviderCatalogAgent[]>>({});
   error = $state<string | null>(null);
   #readScopes = new Map<string, AbortScope>();
+  #checkScopes = new Map<string, AbortScope>();
   #commandScope = createAbortScope();
   #autoCheckedTargets = new Set<string>();
 
@@ -183,7 +184,16 @@ class ProviderDirectoryStore {
     expectedVersion?: number;
     signal?: AbortSignal;
   }): Promise<EngineCommandResultDto> {
-    const signal = args.signal ?? this.#commandScope.next();
+    let signal = args.signal;
+    if (!signal) {
+      const key = `${args.machine}::${args.entityId}`;
+      let scope = this.#checkScopes.get(key);
+      if (!scope) {
+        scope = createAbortScope();
+        this.#checkScopes.set(key, scope);
+      }
+      signal = scope.next();
+    }
     return await sendEngineCommand(
       {
         commandId: nextCommandId('check'),
@@ -251,6 +261,10 @@ class ProviderDirectoryStore {
       scope.dispose();
     }
     this.#readScopes.clear();
+    for (const scope of this.#checkScopes.values()) {
+      scope.dispose();
+    }
+    this.#checkScopes.clear();
     this.#commandScope.dispose();
   }
 }

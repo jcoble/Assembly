@@ -22,7 +22,8 @@
     disconnectMachine,
     installMachineUpdate,
     isSocketAbort,
-    removeMachine
+    removeMachine,
+    startMachineUpdates
   } from '@/shared/api';
   import { createAbortScope, presentError } from '@/shared/lib';
   import { Button } from '@/shared/ui/button';
@@ -34,7 +35,8 @@
   import {
     canInstallRemoteBackend,
     hasRemoteUpdatesBehind,
-    presentMachineStatus
+    presentMachineStatus,
+    remoteUpdateButtonLabel
   } from '../model/remoteMachineEdits';
   import type { PhoneTarget } from '../model/phonePairing';
   import PairPhonePanel from './PairPhonePanel.svelte';
@@ -54,6 +56,12 @@
       (machine) => !machine.local && machine.kind !== 'local' && Boolean(machine.name)
     )
   );
+  const connectedRemotes = $derived(remoteMachines.filter(isMachineConnected));
+  const phoneTargets = $derived<PhoneTarget[]>([
+    ...connectedRemotes.map((machine) => ({ name: machine.name, machine: machine.name })),
+    { name: 'This Mac' }
+  ]);
+  const defaultPhoneTarget = $derived<PhoneTarget>(phoneTargets[0] ?? { name: 'This Mac' });
   const isBusy = $derived(busyKey !== null);
 
   async function runRowAction(
@@ -128,7 +136,20 @@
       async (signal) => {
         await installMachineUpdate(machineName, { signal });
       },
-      `Started update on ${machineName}.`,
+      `Started installing Assembly on ${machineName}.`,
+      `Couldn't install Assembly on ${machineName}`
+    );
+  }
+
+  async function handleUpdateBehind(machineName: string): Promise<void> {
+    openMenuFor = null;
+    await runRowAction(
+      `update:${machineName}`,
+      machineName,
+      async (signal) => {
+        await startMachineUpdates({ signal });
+      },
+      `Started updating ${machineName}.`,
       `Couldn't update ${machineName}`
     );
   }
@@ -171,8 +192,8 @@
 />
 
 <div class="flex flex-col divide-y divide-border/70" data-testid="remote-connections-panel">
-  <!-- This Mac + Phone pairing -->
-  <div class="flex flex-wrap items-center justify-between gap-2 p-4" data-testid="local-machine-phone">
+  <!-- This Mac -->
+  <div class="flex flex-wrap items-center justify-between gap-2 p-4" data-testid="local-machine-row">
     <div class="flex min-w-0 flex-1 items-center gap-3">
       <span class="bg-secondary inline-flex size-8 shrink-0 items-center justify-center rounded-lg">
         <Laptop class="size-4 text-[var(--color-text-2)]" aria-hidden="true" />
@@ -183,7 +204,27 @@
           <Chip tone="good">Local</Chip>
         </div>
         <p class="text-muted-foreground text-[12px]">
-          Pair a phone to check in on builds and answer prompts away from your desk.
+          Local projects, terminals, and AI sessions run directly on this computer.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <!-- Standalone Phone connection -->
+  <div class="flex flex-wrap items-center justify-between gap-2 p-4" data-testid="phone-connection-row">
+    <div class="flex min-w-0 flex-1 items-center gap-3">
+      <span class="bg-secondary inline-flex size-8 shrink-0 items-center justify-center rounded-lg">
+        <Smartphone class="size-4 text-[var(--color-text-2)]" aria-hidden="true" />
+      </span>
+      <div class="flex min-w-0 flex-col gap-0.5">
+        <div class="flex items-center gap-2">
+          <h4 class="text-[13.5px] font-semibold">Phone</h4>
+          <Chip tone="neutral">
+            {connectedRemotes.length > 0 ? `Routes via ${defaultPhoneTarget.name}` : 'Routes via This Mac'}
+          </Chip>
+        </div>
+        <p class="text-muted-foreground text-[12px]">
+          Stay connected to builds and answer prompts on mobile. Pairs with your remote host when available so remote sessions keep running even if your Mac sleeps.
         </p>
       </div>
     </div>
@@ -192,7 +233,7 @@
       size="sm"
       disabled={isBusy}
       data-testid="pair-phone-local"
-      onclick={() => (pairingTarget = { name: 'This Mac' })}
+      onclick={() => (pairingTarget = defaultPhoneTarget)}
     >
       <Smartphone class="size-3.5" aria-hidden="true" />Pair phone
     </Button>
@@ -266,10 +307,10 @@
                     variant="default"
                     size="xs"
                     disabled={isBusy || machine.updating}
-                    onclick={() => void handleInstall(machine.name)}
+                    onclick={() => void handleUpdateBehind(machine.name)}
                   >
                     <ArrowDownToLine class="size-3" aria-hidden="true" />
-                    {machine.updating ? 'Updating…' : 'Update'}
+                    {machine.updating ? 'Updating…' : remoteUpdateButtonLabel(machine)}
                   </Button>
                 {/if}
 
@@ -409,4 +450,9 @@
   </div>
 </div>
 
-<PairPhonePanel target={pairingTarget} onClose={() => (pairingTarget = null)} />
+<PairPhonePanel
+  target={pairingTarget}
+  targets={phoneTargets}
+  onSelectTarget={(next) => (pairingTarget = next)}
+  onClose={() => (pairingTarget = null)}
+/>

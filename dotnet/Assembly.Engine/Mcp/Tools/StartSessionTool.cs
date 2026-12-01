@@ -1,3 +1,4 @@
+using Assembly.Application.Common.Agents;
 using Assembly.Application.Common.Database;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -51,10 +52,12 @@ public sealed class StartSessionTool(McpGate gate, Func<IReadOnlyList<string>> c
         var answer = gate.Write(caller, write =>
         {
             var provider = args.Provider ?? write.Caller.Provider;
+            var model = args.Model ?? (provider == write.Caller.Provider ? write.Caller.Model : null);
+            if (!AccountContext.AllowsSubAgent(provider, model, write.Caller.Provider, write.Caller.Model))
+                throw Bad("provider", "Antigravity sub-agents can only be started by Gemini models running Gemini models (TOS restriction until Dec 2); choose another provider");
             var configured = configuredProviders();
             if (!configured.Contains(provider, StringComparer.Ordinal))
                 throw Bad("provider", $"must be one of the configured providers: {string.Join(", ", configured)}");
-            var model = args.Model ?? (provider == write.Caller.Provider ? write.Caller.Model : null);
             if (args.Model is not null && string.IsNullOrWhiteSpace(args.Model)) throw Bad("model", "must name a model");
             var folder = args.Folder ?? write.Caller.Folder;
             if (!Path.IsPathFullyQualified(folder) || !folderExists(folder))

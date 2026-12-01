@@ -38,6 +38,8 @@ internal sealed class HelperCliRunner
         var descriptor = _agents.FirstOrDefault(agent => agent.Id == agentId);
         if (descriptor is null || descriptor.Invalid() is not null)
             return new(UtilityStatus.Unavailable, null, "utility_unconfigured");
+        if (!AccountContext.AllowsUtilityHelper(descriptor))
+            return new(UtilityStatus.Unavailable, null, "utility_provider_blocked");
         var temp = Directory.CreateTempSubdirectory("assembly-utility-").FullName;
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(120), _time);
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);

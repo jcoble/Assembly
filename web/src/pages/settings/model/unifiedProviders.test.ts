@@ -74,3 +74,68 @@ test('disabling a provider reflects cleanly in summary without deleting hosts', 
   assert.equal(entries[0].summaryText, 'Off · hidden from chat');
   assert.equal(entries[0].hosts.length, 1);
 });
+
+test('reachable remote resolves engine via remoteEngineIds and shows both hosts signed in cleanly', () => {
+  const entries = buildUnifiedProviders({
+    localEngineMachine: 'local-engine',
+    machines: [
+      { name: 'local', local: true, kind: 'local', reachable: true },
+      { name: 'Workbox test', local: false, kind: 'remote', reachable: true }
+    ],
+    remoteEngineIds: { 'Workbox test': 'remote-engine-42' },
+    records: [
+      {
+        id: 'antigravity',
+        entityId: 'antigravity/',
+        machine: 'local-engine',
+        displayName: 'Antigravity',
+        authState: 'signed_in',
+        installation: 'installed',
+        installed: true,
+        adapter: 'Antigravity ACP Server',
+        adapterVersion: '1.5.14',
+        models: [],
+        methods: [],
+        reason: null,
+        checkedMs: 100,
+        icon: 'icons/antigravity.svg',
+        accountContext: '',
+        version: 1,
+        facts: null,
+        raw: {}
+      },
+      {
+        id: 'antigravity',
+        entityId: 'antigravity/',
+        machine: 'remote-engine-42',
+        displayName: 'Antigravity',
+        authState: 'signed_in',
+        installation: 'installed',
+        installed: true,
+        adapter: 'Antigravity ACP Server',
+        adapterVersion: '1.5.20',
+        models: [],
+        methods: [],
+        reason: null,
+        checkedMs: 200,
+        icon: 'icons/antigravity.svg',
+        accountContext: '',
+        version: 1,
+        facts: null,
+        raw: {}
+      }
+    ],
+    agentsByMachine: {
+      local: [{ id: 'antigravity', name: 'Antigravity', accountContext: '', providerTargetId: 'antigravity/' }],
+      'Workbox test': [{ id: 'antigravity', name: 'Antigravity', accountContext: '', providerTargetId: 'antigravity/' }]
+    },
+    localInstalledAdapters: {},
+    disabledIds: new Set()
+  });
+
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].hosts[1].connected, true);
+  assert.equal(entries[0].hosts[1].engineMachine, 'remote-engine-42');
+  assert.equal(entries[0].hosts[1].state, 'signed_in');
+  assert.equal(entries[0].summaryText, 'Signed in · This Mac & Workbox test');
+});

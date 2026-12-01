@@ -38,7 +38,7 @@ test('capsule signal priority orders downloading > update_ready > attention > on
   });
   assert.equal(ready.signal, 'update_ready');
   assert.equal(ready.update.headline, 'Update available');
-  assert.equal(ready.update.detail, 'Workbox test (backend + 1 provider runtime)');
+  assert.equal(ready.update.detail, 'Workbox test (backend + Claude adapter)');
   assert.deepEqual(ready.update.behindRemoteNames, ['Workbox test']);
 
   const onboarding = deriveCapsuleState({

@@ -5,7 +5,7 @@
 -->
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { machineDirectoryStore } from '@/entities/machine';
+  import { isMachineConnected, machineDirectoryStore } from '@/entities/machine';
   import { providerDirectoryStore } from '@/entities/provider';
   import { fetchInstalledTools, isSocketAbort, socketConnectionStore } from '@/shared/api';
   import { createAbortScope } from '@/shared/lib';
@@ -24,7 +24,10 @@
   const watchKey = $derived(
     [
       socketConnectionStore.localEngineMachine ?? '',
-      ...remoteMachines.map((m) => `${m.name}:${m.connected ? '1' : '0'}:${m.engine ?? ''}`)
+      ...remoteMachines.map(
+        (m) =>
+          `${m.name}:${isMachineConnected(m) ? '1' : '0'}:${machineDirectoryStore.engineIdFor(m.name) ?? ''}`
+      )
     ].join('|')
   );
 
@@ -32,6 +35,7 @@
     buildUnifiedProviders({
       localEngineMachine: socketConnectionStore.localEngineMachine,
       machines: machineDirectoryStore.list,
+      remoteEngineIds: machineDirectoryStore.engineByName,
       records: providerDirectoryStore.list,
       agentsByMachine: providerDirectoryStore.agentsByMachine,
       localInstalledAdapters,
@@ -43,16 +47,17 @@
   $effect(() => {
     void watchKey;
     const localEngine = socketConnectionStore.localEngineMachine;
-    const connectedRemotes = remoteMachines.filter((m) => m.connected);
+    const connectedRemotes = remoteMachines.filter(isMachineConnected);
+    const engineIds = connectedRemotes
+      .map((remote) => machineDirectoryStore.engineIdFor(remote.name))
+      .filter((id): id is string => Boolean(id));
     return untrack(() => {
       const stops: (() => void)[] = [];
       if (localEngine) {
         stops.push(providerDirectoryStore.watchMachine(localEngine));
       }
-      for (const remote of connectedRemotes) {
-        if (remote.engine) {
-          stops.push(providerDirectoryStore.watchMachine(remote.engine));
-        }
+      for (const engineId of engineIds) {
+        stops.push(providerDirectoryStore.watchMachine(engineId));
       }
       void refreshAll(connectedRemotes.map((m) => m.name));
       return () => {
@@ -106,8 +111,9 @@
 <div class="flex flex-col gap-3 p-4" data-testid="provider-list">
   <div class="flex flex-col gap-0.5 px-0.5">
     <p class="text-[12.5px] leading-[1.45] text-[var(--color-text-2)]">
-      Use the AI subscriptions you already pay for—no API keys. Turn a provider on once and
-      Assembly keeps it ready across This Mac and your connected machines.
+      Use the AI subscriptions you already pay for—or connect OpenAI-compatible API keys
+      (OpenRouter, OpenScale, etc.; Anthropic and Google stay subscription sign-in only). Turn a
+      provider on once and Assembly keeps it ready across This Mac and your connected machines.
     </p>
   </div>
 

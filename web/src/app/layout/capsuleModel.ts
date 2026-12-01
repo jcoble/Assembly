@@ -59,14 +59,32 @@ export interface CapsuleState {
   showOnboarding: boolean;
 }
 
+function formatToolName(raw: string): string {
+  return raw
+    .replace(/-agent-acp$/i, '')
+    .replace(/-acp$/i, '')
+    .split(/[-_\s]+/)
+    .filter(Boolean)
+    .map((part) => `${part[0]?.toUpperCase() ?? ''}${part.slice(1)}`)
+    .join(' ');
+}
+
 function describeBehindItems(items: readonly { kind: string; name: string }[]): string {
   const parts: string[] = [];
-  if (items.some((i) => i.kind === 'desktop')) parts.push('app');
+  if (items.some((i) => i.kind === 'desktop')) parts.push('Assembly app');
   if (items.some((i) => i.kind === 'backend')) parts.push('backend');
-  const adapters = items.filter((i) => i.kind === 'adapter').length;
-  const clis = items.filter((i) => i.kind === 'cli').length;
-  const tools = adapters + clis;
-  if (tools > 0) parts.push(`${tools} provider ${tools === 1 ? 'runtime' : 'runtimes'}`);
+  const adapters = items.filter((i) => i.kind === 'adapter');
+  if (adapters.length === 1) {
+    parts.push(`${formatToolName(adapters[0].name)} adapter`);
+  } else if (adapters.length > 1) {
+    parts.push(`${adapters.length} adapters`);
+  }
+  const clis = items.filter((i) => i.kind === 'cli');
+  if (clis.length === 1) {
+    parts.push(`${formatToolName(clis[0].name)} CLI`);
+  } else if (clis.length > 1) {
+    parts.push(`${clis.length} CLIs`);
+  }
   return parts.join(' + ') || 'update';
 }
 
@@ -145,8 +163,8 @@ export function deriveCapsuleState(input: CapsuleStateInput): CapsuleState {
     {
       id: 'provider',
       index: 1,
-      title: 'Turn on an AI subscription',
-      description: 'Sign in once with your existing subscription—no API keys.',
+      title: 'Turn on an AI provider',
+      description: 'Sign in once with your existing subscription or API key.',
       done: input.signedInProviderCount > 0,
       action: 'providers'
     },

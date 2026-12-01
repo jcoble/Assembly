@@ -17,7 +17,7 @@
   import Plug from '@lucide/svelte/icons/plug';
   import Settings from '@lucide/svelte/icons/settings';
   import Workflow from '@lucide/svelte/icons/workflow';
-  import { machineDirectoryStore } from '@/entities/machine';
+  import { isMachineConnected, machineDirectoryStore } from '@/entities/machine';
   import { providerDirectoryStore } from '@/entities/provider';
   import { sessionDirectoryStore } from '@/entities/session';
   import { githubAuthStore, isGitHubConnected } from '@/features/github-auth';
@@ -43,7 +43,10 @@
   const watchKey = $derived(
     [
       socketConnectionStore.localEngineMachine ?? '',
-      ...remoteMachines.map((m) => `${m.name}:${m.connected ? '1' : '0'}:${m.engine ?? ''}`)
+      ...remoteMachines.map(
+        (m) =>
+          `${m.name}:${isMachineConnected(m) ? '1' : '0'}:${machineDirectoryStore.engineIdFor(m.name) ?? ''}`
+      )
     ].join('|')
   );
 
@@ -51,17 +54,20 @@
   $effect(() => {
     void watchKey;
     const localEngine = socketConnectionStore.localEngineMachine;
-    const connectedRemotes = remoteMachines.filter((m) => m.connected);
+    const connectedRemotes = remoteMachines.filter(isMachineConnected);
+    const engineIds = connectedRemotes
+      .map((remote) => machineDirectoryStore.engineIdFor(remote.name))
+      .filter((id): id is string => Boolean(id));
     return untrack(() => {
       const stops: (() => void)[] = [];
       if (localEngine) {
         stops.push(providerDirectoryStore.watchMachine(localEngine));
         void providerDirectoryStore.refreshAgents('');
       }
+      for (const engineId of engineIds) {
+        stops.push(providerDirectoryStore.watchMachine(engineId));
+      }
       for (const remote of connectedRemotes) {
-        if (remote.engine) {
-          stops.push(providerDirectoryStore.watchMachine(remote.engine));
-        }
         void providerDirectoryStore.refreshAgents(remote.name);
       }
       return () => {
@@ -77,12 +83,32 @@
     buildUnifiedProviders({
       localEngineMachine: socketConnectionStore.localEngineMachine,
       machines: machineDirectoryStore.list,
+      remoteEngineIds: machineDirectoryStore.engineByName,
       records: providerDirectoryStore.list,
       agentsByMachine: providerDirectoryStore.agentsByMachine,
       localInstalledAdapters: {},
       disabledIds: providerDirectoryStore.disabledIds
     })
   );
+
+  // Zero-CPU lazy auto-check for any unverified enabled provider host (local or remote).
+  $effect(() => {
+    for (const entry of providers) {
+      if (!entry.enabled) continue;
+      for (const host of entry.hosts) {
+        if (!host.engineMachine || !host.entityId) continue;
+        if (host.record && (host.record.checkedMs !== null || host.record.authState === 'checking')) {
+          continue;
+        }
+        const machine = host.engineMachine;
+        const entityId = host.entityId;
+        const record = host.record;
+        untrack(() => {
+          void providerDirectoryStore.ensureChecked({ entityId, machine, record });
+        });
+      }
+    }
+  });
 
   const signedInProviderCount = $derived(
     providers.filter((p) => p.enabled && p.hosts.some((h) => h.state === 'signed_in')).length

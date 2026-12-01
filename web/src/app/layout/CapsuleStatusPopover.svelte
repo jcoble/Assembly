@@ -291,27 +291,29 @@
 
   <!-- Tab switcher while Getting Started is active -->
   {#if capsule.showOnboarding}
-    <div class="border-border/60 flex items-center gap-1 border-b px-2.5 py-2">
-      <button
-        type="button"
-        class="flex-1 rounded-md px-2.5 py-1 text-[12px] font-medium transition-colors {activeTab ===
-        'setup'
-          ? 'bg-secondary text-foreground'
-          : 'text-muted-foreground hover:text-foreground'}"
-        onclick={() => (activeTab = 'setup')}
-      >
-        Getting started · {capsule.completedSteps}/{capsule.totalSteps}
-      </button>
-      <button
-        type="button"
-        class="flex-1 rounded-md px-2.5 py-1 text-[12px] font-medium transition-colors {activeTab ===
-        'status'
-          ? 'bg-secondary text-foreground'
-          : 'text-muted-foreground hover:text-foreground'}"
-        onclick={() => (activeTab = 'status')}
-      >
-        Agents &amp; Machines
-      </button>
+    <div class="border-border/60 border-b px-2.5 py-2">
+      <div class="border-border/50 flex items-center gap-1 rounded-lg border bg-black/30 p-0.5">
+        <button
+          type="button"
+          class="flex-1 rounded-md px-2.5 py-1.5 text-[12px] transition-colors {activeTab ===
+          'setup'
+            ? 'border border-white/15 bg-white/15 font-semibold text-[var(--color-text)] shadow-xs'
+            : 'font-medium text-[var(--color-text-2)] hover:text-[var(--color-text)]'}"
+          onclick={() => (activeTab = 'setup')}
+        >
+          Getting started · {capsule.completedSteps}/{capsule.totalSteps}
+        </button>
+        <button
+          type="button"
+          class="flex-1 rounded-md px-2.5 py-1.5 text-[12px] transition-colors {activeTab ===
+          'status'
+            ? 'border border-white/15 bg-white/15 font-semibold text-[var(--color-text)] shadow-xs'
+            : 'font-medium text-[var(--color-text-2)] hover:text-[var(--color-text)]'}"
+          onclick={() => (activeTab = 'status')}
+        >
+          Agents &amp; Machines
+        </button>
+      </div>
     </div>
   {/if}
 

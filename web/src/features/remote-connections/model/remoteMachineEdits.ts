@@ -106,12 +106,28 @@ export function presentMachineStatus(machine: MachineSummary): MachineStatusPres
     parts.push(`port ${machine.port}`);
   }
 
-  if (connected && machine.backend?.commit) {
-    const shortRemote = machine.backend.commit.slice(0, 7);
-    if (machine.backend.differs && machine.backend.localCommit) {
-      parts.push(`Backend ${shortRemote}, differs from this app’s ${machine.backend.localCommit.slice(0, 7)}`);
-    } else {
-      parts.push(`Backend ${shortRemote}, same as this app`);
+  const behindItems = (machine.updates ?? []).filter((item) => item.state === 'behind');
+  const backendBehind = behindItems.find((item) => item.kind === 'backend');
+  const toolBehind = behindItems.filter((item) => item.kind !== 'backend');
+
+  if (connected && machine.backend) {
+    const remoteVersion = machine.backend.version?.trim();
+    const localVersion = machine.backend.localVersion?.trim();
+    if (remoteVersion) {
+      if (backendBehind?.wanted) {
+        parts.push(`Backend ${remoteVersion} → ${backendBehind.wanted}`);
+      } else if (localVersion && remoteVersion !== localVersion) {
+        parts.push(`Backend ${remoteVersion} (this app is ${localVersion})`);
+      } else {
+        parts.push(`Backend ${remoteVersion}`);
+      }
+    } else if (machine.backend.commit) {
+      const shortRemote = machine.backend.commit.slice(0, 7);
+      if (machine.backend.differs && machine.backend.localCommit) {
+        parts.push(`Backend ${shortRemote} (differs from ${machine.backend.localCommit.slice(0, 7)})`);
+      } else {
+        parts.push(`Backend ${shortRemote}`);
+      }
     }
   }
 
@@ -119,17 +135,23 @@ export function presentMachineStatus(machine: MachineSummary): MachineStatusPres
     parts.push(machine.cantUpdate);
   }
 
-  const behind = (machine.updates ?? []).filter((item) => item.state === 'behind').map((item) => item.name);
-
   if (machine.updating) {
     const pct = typeof machine.updatePercent === 'number' ? ` (${machine.updatePercent}%)` : '';
     parts.push(`${machine.updateNote || 'Updating…'}${pct}`);
   } else if (machine.updateNote) {
     parts.push(machine.updateNote);
   } else if (connected) {
-    if (behind.length > 0) {
-      parts.push(`${behind.join(', ')} behind`);
-    } else if ((machine.updates ?? []).length > 0) {
+    if (toolBehind.length > 0) {
+      const labels = toolBehind.map((item) => {
+        const clean = item.name
+          .replace(/-agent-acp$/i, '')
+          .replace(/-acp$/i, '')
+          .replace(/[-_]+/g, ' ')
+          .replace(/\b\w/g, (c) => c.toUpperCase());
+        return item.kind === 'cli' ? `${clean} CLI` : `${clean} adapter`;
+      });
+      parts.push(`Update available: ${labels.join(', ')}`);
+    } else if (!backendBehind && (machine.updates ?? []).length > 0) {
       const unread = (machine.updates ?? [])
         .filter((item) => item.state === 'unknown')
         .map((item) => item.name);
@@ -156,4 +178,14 @@ export function hasRemoteUpdatesBehind(machine: MachineSummary): boolean {
       !machine.cantUpdate &&
       (machine.updates ?? []).some((item) => item.state === 'behind')
   );
+}
+
+/** Crisp action label matching what is actually behind on a connected remote. */
+export function remoteUpdateButtonLabel(machine: MachineSummary): string {
+  const behind = (machine.updates ?? []).filter((item) => item.state === 'behind');
+  const hasBackend = behind.some((item) => item.kind === 'backend');
+  const hasTools = behind.some((item) => item.kind !== 'backend');
+  if (hasBackend && hasTools) return 'Update all';
+  if (hasBackend) return 'Update backend';
+  return 'Update tools';
 }

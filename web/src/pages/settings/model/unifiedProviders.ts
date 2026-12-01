@@ -54,10 +54,21 @@ export interface UnifiedProviderEntry {
 export interface UnifiedProvidersInput {
   localEngineMachine: string | null;
   machines: readonly MachineSummary[];
+  remoteEngineIds?: Readonly<Record<string, string>>;
   records: readonly ProviderRecord[];
   agentsByMachine: Readonly<Record<string, readonly ProviderCatalogAgent[]>>;
   localInstalledAdapters: Readonly<Record<string, string>>;
   disabledIds: ReadonlySet<string>;
+}
+
+function machineConnected(machine: MachineSummary): boolean {
+  return Boolean(
+    machine.reachable ||
+      machine.connected ||
+      machine.local ||
+      machine.kind === 'local' ||
+      machine.status === 'connected'
+  );
 }
 
 function fallbackDisplayName(id: string): string {
@@ -120,6 +131,13 @@ function classifyHostState(
     case 'unsupported':
       return { state: 'error', label: 'Needs attention' };
     case 'unverified':
+      // .NET `ProviderFactsClassifier` reports `unverified` when a probe starts a real
+      // authenticated session without an auth prompt (existing CLI login). Treat a clean
+      // verified probe as signed in so existing CLI logins aren't falsely flagged unauthenticated.
+      if (record.checkedMs !== null && !record.reason && record.installation === 'installed') {
+        return { state: 'signed_in', label: 'Signed in' };
+      }
+      return { state: 'ready', label: 'Ready' };
     default:
       return { state: 'ready', label: 'Ready' };
   }
@@ -164,26 +182,34 @@ function summarizeProvider(
   const errorHosts = hosts.filter((h) => h.state === 'error');
   const checkingHosts = hosts.filter((h) => h.state === 'checking' || h.state === 'syncing');
 
-  const parts: string[] = [];
-  if (readyHosts.length > 0) {
-    const names = readyHosts.map((h) => h.label).join(' & ');
-    const allSigned = readyHosts.every((h) => h.state === 'signed_in');
-    parts.push(`${allSigned ? 'Signed in' : 'Ready'} on ${names}`);
-  }
+  const allSigned = readyHosts.length > 0 && readyHosts.every((h) => h.state === 'signed_in');
+  const statusVerb = allSigned ? 'Signed in' : 'Ready';
+
+  let text = 'Ready';
   if (signInHosts.length > 0) {
-    parts.push(`Sign in on ${signInHosts.map((h) => h.label).join(', ')}`);
-  }
-  if (missingHosts.length > 0) {
-    parts.push(`Not on ${missingHosts.map((h) => h.label).join(', ')}`);
-  }
-  if (offlineHosts.length > 0) {
-    parts.push(`${offlineHosts.map((h) => h.label).join(', ')} offline`);
-  }
-  if (checkingHosts.length > 0 && parts.length === 0) {
-    parts.push('Checking…');
-  }
-  if (errorHosts.length > 0 && parts.length === 0) {
-    parts.push(`Needs attention on ${errorHosts.map((h) => h.label).join(', ')}`);
+    text = `Sign in on ${signInHosts.map((h) => h.label).join(', ')}`;
+  } else if (readyHosts.length === hosts.length) {
+    text =
+      readyHosts.length <= 2
+        ? `${statusVerb} · ${readyHosts.map((h) => h.label).join(' & ')}`
+        : `${statusVerb} · ${readyHosts.length} machines`;
+  } else if (readyHosts.length > 0 && offlineHosts.length > 0) {
+    text =
+      offlineHosts.length === 1
+        ? `${statusVerb} · ${offlineHosts[0].label} offline`
+        : `${statusVerb} · ${offlineHosts.length} offline`;
+  } else if (readyHosts.length > 0 && checkingHosts.length > 0) {
+    text = `${statusVerb} · checking ${checkingHosts[0].label}…`;
+  } else if (readyHosts.length > 0 && missingHosts.length > 0) {
+    text = `${statusVerb} · not on ${missingHosts.map((h) => h.label).join(', ')}`;
+  } else if (readyHosts.length > 0) {
+    text = `${statusVerb} · ${readyHosts.map((h) => h.label).join(' & ')}`;
+  } else if (checkingHosts.length > 0) {
+    text = 'Checking…';
+  } else if (errorHosts.length > 0) {
+    text = `Needs attention on ${errorHosts.map((h) => h.label).join(', ')}`;
+  } else if (offlineHosts.length > 0) {
+    text = `${offlineHosts.map((h) => h.label).join(', ')} offline`;
   }
 
   const tone: UnifiedProviderTone =
@@ -195,7 +221,7 @@ function summarizeProvider(
           ? 'good'
           : 'neutral';
 
-  return { text: parts.join(' · ') || 'Ready', tone };
+  return { text, tone };
 }
 
 export function buildUnifiedProviders(input: UnifiedProvidersInput): UnifiedProviderEntry[] {
@@ -234,15 +260,16 @@ export function buildUnifiedProviders(input: UnifiedProvidersInput): UnifiedProv
       for (const item of machine.updates ?? []) {
         if (item.kind === 'adapter' && item.current) remoteAdapters[item.name] = item.current;
       }
-      const connected = Boolean(machine.connected);
+      const connected = machineConnected(machine);
+      const resolvedEngine = machine.engine || input.remoteEngineIds?.[machine.name] || null;
       return {
         catalogKey: machine.name,
         machineName: machine.name,
         label: machine.name,
         isLocal: false,
         connected,
-        // Hard invariant: NEVER fall back to `machine.name`; Engine only knows mirrored `machine.engine`.
-        engineMachine: connected && machine.engine ? machine.engine : null,
+        // Hard invariant: NEVER fall back to `machine.name`; Engine only knows mirrored `engine`.
+        engineMachine: connected && resolvedEngine ? resolvedEngine : null,
         adapters: remoteAdapters
       };
     })

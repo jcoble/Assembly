@@ -42,7 +42,6 @@
   const originalConfigHome = $derived(runtime?.settings.configHome ?? '');
   const shadowHome = $derived(runtime?.settings.shadowHome ?? '');
   const originalLaunchArgs = $derived((runtime?.settings.launchArguments ?? []).join(' '));
-  const hasCustomBinary = $derived(Boolean(originalBinary.trim()));
 
   const dirty = $derived(
     runtime !== null &&
@@ -171,14 +170,7 @@
     <div class="border-border/60 divide-border/50 flex flex-col divide-y rounded-lg border">
       <div class="flex flex-col gap-2 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between">
         <div class="flex min-w-0 flex-col gap-0.5">
-          <div class="flex items-center gap-2">
-            <label for={`binary-${provider}`} class="text-[12.5px] font-medium">Binary path</label>
-            {#if hasCustomBinary}
-              <span class="rounded bg-secondary px-1.5 py-0.5 text-[10.5px] text-[var(--color-text-2)]">
-                Custom binary · manual updates
-              </span>
-            {/if}
-          </div>
+          <label for={`binary-${provider}`} class="text-[12.5px] font-medium">Binary path</label>
           <span class="text-[11.5px] text-[var(--color-text-3)]">
             Executable used for {providerName} on this machine.
           </span>

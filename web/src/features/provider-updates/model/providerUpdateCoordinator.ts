@@ -159,6 +159,9 @@ export function providerVersionLine(
   const current = provider.currentVersion;
   const available = provider.availableVersion;
   if (provider.updateAvailable && available) {
+    if (current && current === available) {
+      return `${name}: ${current} (bundle refresh available)`;
+    }
     return `${name}: ${current ?? 'Not installed'} → ${available}`;
   }
   if (!current) {

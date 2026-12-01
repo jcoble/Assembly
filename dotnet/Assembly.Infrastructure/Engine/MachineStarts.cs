@@ -1,3 +1,4 @@
+using Assembly.Application.Common.Agents;
 using Assembly.Application.Common.Database;
 using Assembly.Application.Common.Calls;
 using Assembly.Engine;
@@ -53,6 +54,8 @@ internal sealed partial class MachineStarts
         if (context.Machine != _runtime.Machine || context.CommandId == Guid.Empty || !Guid.TryParse(context.EntityId, out _) ||
             context.ExpectedVersion != 0 || context.Epoch != 0 || targetMachine == _runtime.Machine || string.IsNullOrWhiteSpace(targetMachine))
             throw Refused("bad_args");
+        if (!AccountContext.AllowsSubAgent(command.Provider, command.Model, source.Parent.Provider, source.Parent.Model))
+            throw new McpRefused(new("bad_args", new Dictionary<string, string> { ["field"] = "provider", ["problem"] = "Antigravity sub-agents can only be started by Gemini models running Gemini models (TOS restriction until Dec 2)" }));
         if (command.RunId is not null || (caller is null ? context.Actor != new EngineActor(ActorKind.Window, "owner") :
                 context.Actor != new EngineActor(ActorKind.Session, caller.SessionId)) || command.ParentId != source.Parent.Id)
             throw Refused("forbidden");

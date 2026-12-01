@@ -337,18 +337,22 @@
             provider={entry.id}
             providerName={entry.name}
           />
-          <div class="border-border/60 flex flex-col gap-2 border-t pt-3">
+          <div class="border-border/60 flex flex-col gap-2.5 border-t pt-3">
             <span class="text-[11px] font-semibold tracking-wide text-[var(--color-text-3)] uppercase">
-              Runtime &amp; CLI updates ({selectedRuntimeHost.label})
+              Updates ({selectedRuntimeHost.label})
             </span>
-            <ProviderUpdateControl
-              profileId={selectedRuntimeHost.isLocal ? 'local' : selectedRuntimeHost.machineName}
-              machineName={selectedRuntimeHost.isLocal ? undefined : selectedRuntimeHost.machineName}
-            />
-            <ProviderCliUpdateControl
-              profileId={selectedRuntimeHost.isLocal ? 'local' : selectedRuntimeHost.machineName}
-              machineName={selectedRuntimeHost.isLocal ? undefined : selectedRuntimeHost.machineName}
-            />
+            {#key selectedRuntimeHost.machineName}
+              <ProviderUpdateControl
+                profileId={selectedRuntimeHost.isLocal ? undefined : selectedRuntimeHost.machineName}
+                machineName={selectedRuntimeHost.label}
+                providerId={entry.id}
+              />
+              <ProviderCliUpdateControl
+                profileId={selectedRuntimeHost.isLocal ? undefined : selectedRuntimeHost.machineName}
+                machineName={selectedRuntimeHost.label}
+                providerId={entry.id}
+              />
+            {/key}
           </div>
         </div>
       {/if}
