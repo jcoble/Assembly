@@ -1,6 +1,7 @@
 using Assembly.Application.Common.Projects;
 using Assembly.Application.Common.Calls;
 using Assembly.Application.Common.Database;
+using Assembly.Application.Common.GitHub;
 using Assembly.Application.Features.Projects;
 using Assembly.Infrastructure.Git;
 using Assembly.Infrastructure.Remote;
@@ -9,7 +10,8 @@ namespace Assembly.Infrastructure.Projects;
 
 /// <summary>The desktop owns registration; filesystem work remains on its captured execution owner.</summary>
 internal sealed class NewProjectCoordinator(ProjectStore store, IAppDatabase db, IProjectFolders local,
-    GitWriter writer, CheckoutWrites writes, GitOperations operations, RemoteConnections connections)
+    GitWriter writer, CheckoutWrites writes, GitOperations operations, RemoteConnections connections,
+    IGitHubGitTokenProvider? gitHubTokens = null)
 {
     internal async Task<NewProjectResult> CreateAsync(NewProjectCreate request, Guid operationId, CancellationToken ct)
     {
@@ -24,7 +26,7 @@ internal sealed class NewProjectCoordinator(ProjectStore store, IAppDatabase db,
             return Register(request.Machine, inspected, null);
         }
         var owner = await connections.CaptureProjectOwnerAsync(request.Machine, ct);
-        await using var remote = new RemoteProjectPreparation(connections, owner, operations);
+        await using var remote = new RemoteProjectPreparation(connections, owner, operations, gitHubTokens);
         operations.RetainRemotePreparation(operationId, remote);
         var created = await operations.PrepareRemoteProjectFolderAsync(folder, operationId, ct);
         var current = await remote.InspectFinalAsync(created, ct);

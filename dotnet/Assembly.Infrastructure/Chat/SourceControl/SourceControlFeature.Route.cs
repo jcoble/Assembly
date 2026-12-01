@@ -124,8 +124,10 @@ internal sealed partial class SourceControlFeature
     {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct, scope.Changed);
         scope.EnsureCurrent();
+        var gitHubToken = await ReadForwardedGitHubTokenAsync(stop.Token);
+        scope.EnsureCurrent();
         var args = JsonSerializer.SerializeToElement(
-            new PullRequestsFeature.PrepareCreatePrArgs(session, @base, new ExpectedSource(scope.Target.Owner.Engine, 0, null), expectedCheckoutRoot),
+            new PullRequestsFeature.PrepareCreatePrArgs(session, @base, new ExpectedSource(scope.Target.Owner.Engine, 0, null), expectedCheckoutRoot, gitHubToken),
             PullRequestCallsJson.Default.PrepareCreatePrArgs);
         JsonElement answer;
         try
@@ -167,6 +169,8 @@ internal sealed partial class SourceControlFeature
             kind != CallKind.Write && !MachineReads.AllowRead(registry, "git", method, kind == CallKind.BulkRead))
             throw new CallFailed("forbidden");
         var json = JsonSerializer.SerializeToElement(args, argsType);
+        if (json.TryGetProperty("gitHubToken", out var forwardedToken) && forwardedToken.ValueKind != JsonValueKind.Null && !acceptForwardedGitHubToken)
+            throw new CallFailed("forbidden");
         ValidateCheckoutArguments(method, json);
         if (json.TryGetProperty("projectId", out var project) && project.ValueKind != JsonValueKind.Null &&
             json.TryGetProperty("session", out var projectSession) && projectSession.ValueKind != JsonValueKind.Null)
@@ -265,10 +269,12 @@ internal sealed partial class SourceControlFeature
             await operations.WaitRemoteObservationAsync(target.Owner.Engine, id, session,
                 json.TryGetProperty("action", out var action) ? action.GetString() : null, call.Cancellation);
         target.EnsureCurrent();
+        var outbound = await AttachGitHubTokenAsync(method, json, sourceStop.Token);
+        target.EnsureCurrent();
         JsonElement answer;
         try
         {
-            answer = await forward!.CallAsync(target.Owner.Engine, "git", method, json, kind == CallKind.BulkRead,
+            answer = await forward!.CallAsync(target.Owner.Engine, "git", method, outbound, kind == CallKind.BulkRead,
                 sourceStop.Token, target.Owner.Socket, target.Owner.Binding, target.Live, kind == CallKind.Write);
         }
         catch (MachineUnreachable error) when (kind == CallKind.Write && error.MayHaveBeenSent)
@@ -297,6 +303,33 @@ internal sealed partial class SourceControlFeature
         public CancellationToken Changed => CancellationToken.None;
         public void EnsureCurrent() => ensureCurrent();
         public void Dispose() { }
+    }
+
+    private async Task<string?> ReadForwardedGitHubTokenAsync(CancellationToken ct)
+    {
+        if (gitHubTokens is null) return null;
+        var token = await gitHubTokens.TryGetTokenAsync(ct);
+        return GitHubGitAuth.IsValidToken(token) ? token : null;
+    }
+
+    private async Task<JsonElement> AttachGitHubTokenAsync(string method, JsonElement json, CancellationToken ct)
+    {
+        if (method != "start" || gitHubTokens is null) return json;
+        if (!json.TryGetProperty("action", out var action) || action.ValueKind != JsonValueKind.String
+            || action.GetString() is not ("fetch" or "pull" or "push" or "publish"))
+            return json;
+        if (await ReadForwardedGitHubTokenAsync(ct) is not { } token) return json;
+        using var bytes = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(bytes))
+        {
+            writer.WriteStartObject();
+            foreach (var property in json.EnumerateObject())
+                if (property.Name != "gitHubToken") property.WriteTo(writer);
+            writer.WriteString("gitHubToken", token);
+            writer.WriteEndObject();
+        }
+        using var document = JsonDocument.Parse(bytes.ToArray());
+        return document.RootElement.Clone();
     }
 
     private static JsonElement OwnerArguments(JsonElement args, string machine)

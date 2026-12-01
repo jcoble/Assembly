@@ -434,10 +434,10 @@ public sealed partial class DesktopBackend : IAsyncDisposable
                 agentsFile is null ? null : () => agentsFile.Reload(), work, log, updateProgress);
             var cliUpdates = new UpdateCalls(launcher, engine.Machine, cliHttp, TimeProvider.System, hostStop.Token,
                 (machine, ct) => connections.CliLocator(db, machine, ct), new RemoteCliClient(cliHttp, TimeProvider.System));
-            var git = new GitCli();
+            github = new DesktopGitHub(home, db, cliHttp);
+            var git = new GitCli(tokenProvider: github.GitTokenProvider);
             branches = new SessionBranches(cutover, git, log);
             hub.Committed += branches.RowsCommitted;
-            github = new DesktopGitHub(home, db, cliHttp);
             gitOperations = new GitOperations(work, topics, TimeProvider.System, engine.Machine);
             var patches = new GitTextPatch(git);
             var prReader = new PullRequestReader(git, github.Api, patches);
@@ -446,9 +446,9 @@ public sealed partial class DesktopBackend : IAsyncDisposable
             var localFolders = new LocalProjectFolders(git);
             var projectWriter = new GitWriter(git);
             var projectFolders = new ProjectFolderCreation(localFolders, projectWriter, checkoutWrites, gitOperations);
-            var projectCoordinator = new NewProjectCoordinator(projectStore, db, localFolders, projectWriter, checkoutWrites, gitOperations, connections);
+            var projectCoordinator = new NewProjectCoordinator(projectStore, db, localFolders, projectWriter, checkoutWrites, gitOperations, connections, github.GitTokenProvider);
             providerRuntimeSubscriptions = new ProviderRuntimeSubscriptions(topics, connections.CaptureMirrorOwners);
-            var gitRoutes = new SourceControlFeature(sessionStore, db, gitOperations, machineForward, connections, git, projectRoots);
+            var gitRoutes = new SourceControlFeature(sessionStore, db, gitOperations, machineForward, connections, git, projectRoots, github.GitTokenProvider);
             var projectPrReads = new ProjectPullRequestReads(db, projectRoots, sessionSources, engine.Machine, prReader, machineForward, connections);
             var projectPrActions = new ProjectPullRequestActions(projectPrReads, gitOperations, sessionGit, machineForward);
             var fileOwners = new FileOwner(sessionStore, db, projectRoots);

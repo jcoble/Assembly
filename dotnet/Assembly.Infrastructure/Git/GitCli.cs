@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using Assembly.Application.Common.Calls;
 using Assembly.Application.Common.Git;
+using Assembly.Application.Common.GitHub;
 using Assembly.Infrastructure.Common.Processes;
 
 namespace Assembly.Infrastructure.Git;
@@ -12,8 +13,26 @@ namespace Assembly.Infrastructure.Git;
 /// Runs git in a folder and reads its NUL-separated output as it comes. The process is killed when the token fires or
 /// the reader stops early, so a search nobody wants doesn't keep walking.
 /// </summary>
-public sealed class GitCli(TimeProvider? time = null) : IGit
+public sealed class GitCli : IGit
 {
+    private readonly TimeProvider? _time;
+    private readonly IGitHubGitTokenProvider? _tokenProvider;
+    private readonly Uri? _testGitHubOrigin;
+
+    public GitCli(TimeProvider? time = null, IGitHubGitTokenProvider? tokenProvider = null)
+        : this(time, tokenProvider, testGitHubOrigin: null)
+    {
+    }
+
+    internal GitCli(TimeProvider? time, IGitHubGitTokenProvider? tokenProvider, Uri? testGitHubOrigin)
+    {
+        if (testGitHubOrigin is not null && (testGitHubOrigin.Scheme != "http" || !testGitHubOrigin.IsLoopback))
+            throw new ArgumentException("Test GitHub origin must be a loopback http URI.", nameof(testGitHubOrigin));
+        _time = time;
+        _tokenProvider = tokenProvider;
+        _testGitHubOrigin = testGitHubOrigin;
+    }
+
     /// <summary>Size and write time: a stat, not a read, so a status read stays cheap however big the files are.</summary>
     public string Revision(string folder, string path)
     {
@@ -24,7 +43,8 @@ public sealed class GitCli(TimeProvider? time = null) : IGit
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var start = Start(folder, arguments);
+        var injectedToken = await ResolveGitHubTokenAsync(folder, arguments, cancellationToken);
+        var start = Start(folder, arguments, injectedToken);
         using var git = Process.Start(start) ?? throw new InvalidOperationException("Could not start git.");
         var tree = new ProcessTree(git);
         // Killing it ends its output, so a read waiting on it returns and the token's throw below runs.
@@ -47,24 +67,24 @@ public sealed class GitCli(TimeProvider? time = null) : IGit
                         if (record.Length == 1024 * 1024)
                         {
                             cancellationToken.ThrowIfCancellationRequested();
-                            yield return record.ToString();
+                            yield return GitHubGitAuth.Scrub(record.ToString(), injectedToken);
                             record.Clear();
                         }
                         continue;
                     }
                     cancellationToken.ThrowIfCancellationRequested();
-                    yield return record.ToString();
+                    yield return GitHubGitAuth.Scrub(record.ToString(), injectedToken);
                     record.Clear();
                 }
             }
             cancellationToken.ThrowIfCancellationRequested();
             if (record.Length > 0)
-                yield return record.ToString();
+                yield return GitHubGitAuth.Scrub(record.ToString(), injectedToken);
             await written;
             await git.WaitForExitAsync(cancellationToken);
             // 1 is how git says nothing matched (check-ignore with nothing ignored); above that it failed.
             if (git.ExitCode > 1)
-                throw new CallFailed($"git {arguments[0]} failed: {(await stderr).Trim()}");
+                throw new CallFailed(GitHubGitAuth.Scrub($"git {arguments[0]} failed: {(await stderr).Trim()}", injectedToken));
         }
         finally
         {
@@ -81,9 +101,13 @@ public sealed class GitCli(TimeProvider? time = null) : IGit
         if (arguments.Count == 0) throw new ArgumentException("A git action is required.", nameof(arguments));
         var budget = limit ?? TimeSpan.FromSeconds(60);
         if (budget <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(limit));
-        using var deadline = new CancellationTokenSource(budget, time ?? TimeProvider.System);
+        using var deadline = new CancellationTokenSource(budget, _time ?? TimeProvider.System);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
-        var start = Start(folder, arguments);
+        string? injectedToken;
+        try { injectedToken = await ResolveGitHubTokenAsync(folder, arguments, linked.Token); }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && deadline.IsCancellationRequested)
+        { throw new CallFailed($"git {arguments[0]} took longer than {budget.TotalSeconds:0.#} seconds"); }
+        var start = Start(folder, arguments, injectedToken);
         start.Environment["GIT_EDITOR"] = "true";
         Process git;
         try { git = Process.Start(start) ?? throw new InvalidOperationException("Could not start git."); }
@@ -100,13 +124,13 @@ public sealed class GitCli(TimeProvider? time = null) : IGit
             {
                 await git.WaitForExitAsync(CancellationToken.None);
                 await written;
-                var stdout = await output;
-                var stderr = await error;
+                var stdout = GitHubGitAuth.Scrub(await output, injectedToken);
+                var stderr = GitHubGitAuth.Scrub(await error, injectedToken);
                 linked.Token.ThrowIfCancellationRequested();
                 return new(git.ExitCode, stdout, stderr);
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && deadline.IsCancellationRequested)
-            { throw new CallFailed($"git {arguments[0]} took longer than {budget.TotalSeconds:0.#} seconds"); }
+            { throw new CallFailed(GitHubGitAuth.Scrub($"git {arguments[0]} took longer than {budget.TotalSeconds:0.#} seconds", injectedToken)); }
             finally
             {
                 tree.Kill();
@@ -119,7 +143,40 @@ public sealed class GitCli(TimeProvider? time = null) : IGit
         }
     }
 
-    private static ProcessStartInfo Start(string folder, IReadOnlyList<string> arguments)
+    private async Task<string?> ResolveGitHubTokenAsync(string folder, IReadOnlyList<string> arguments, CancellationToken ct)
+    {
+        if (GitHubGitAuthScope.Current is null && _tokenProvider is null) return null;
+        if (GitHubGitAuth.FindNetworkCommand(folder, arguments) is not { } command) return null;
+        if (command.Subcommand == "clone")
+        {
+            var source = GitHubGitAuth.ExtractCloneSourceUrl(arguments, command.Index);
+            if (!GitHubGitAuth.MatchesOrigin(source, _testGitHubOrigin)) return null;
+        }
+        else
+        {
+            var target = GitHubGitAuth.ExtractExplicitRemoteTarget(command.Subcommand, arguments, command.Index);
+            var explicitUrl = target is not null && GitHubGitAuth.LooksLikeUrlOrPath(target) ? target : null;
+            if (explicitUrl is null || !GitHubGitAuth.MatchesOrigin(explicitUrl, _testGitHubOrigin))
+            {
+                var configArgs = new List<string>(command.ConfigPrefix.Count + 4);
+                configArgs.AddRange(command.ConfigPrefix);
+                configArgs.Add("config");
+                configArgs.Add("--null");
+                configArgs.Add("--get-regexp");
+                configArgs.Add(GitHubGitAuth.RemoteConfigPattern);
+                var config = await RunAsync(command.EffectiveFolder, configArgs, null, TimeSpan.FromSeconds(5), ct);
+                if (config.ExitCode != 0
+                    || !GitHubGitAuth.HasMatchingRemote(config.Output, explicitUrl, command.Subcommand == "submodule", _testGitHubOrigin))
+                    return null;
+            }
+        }
+        var candidate = GitHubGitAuthScope.Current;
+        if (candidate is null && _tokenProvider is not null)
+            candidate = await _tokenProvider.TryGetTokenAsync(ct);
+        return GitHubGitAuth.IsValidToken(candidate) ? candidate : null;
+    }
+
+    private ProcessStartInfo Start(string folder, IReadOnlyList<string> arguments, string? gitHubToken)
     {
         var start = new ProcessStartInfo("git")
         {
@@ -137,6 +194,8 @@ public sealed class GitCli(TimeProvider? time = null) : IGit
         start.Environment["LC_ALL"] = "C";
         foreach (var argument in arguments)
             start.ArgumentList.Add(argument);
+        if (gitHubToken is not null)
+            GitHubGitAuth.ApplyAuthEnvironment(start, gitHubToken, _testGitHubOrigin);
         return start;
     }
 
