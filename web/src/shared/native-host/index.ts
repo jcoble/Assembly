@@ -7,6 +7,7 @@ export {
 } from './chatOcclusion';
 export {
   focusNativeWebView,
+  notifyProviderSignedIn,
   openExternalUrl,
   openNativeNewSession,
   postHybridIpc,

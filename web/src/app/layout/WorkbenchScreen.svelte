@@ -3,8 +3,8 @@
   import { sessionInspectedTargetStore, sessionSelectionStore } from '@/entities/session';
   import { workflowRunStore } from '@/entities/workflow-run';
   import { createSessionOverrideInvalidator } from '@/features/other-project-picker';
-  import { ProviderCliUpdateControl, ProviderUpdateControl } from '@/features/provider-updates';
-  import { RemoteConnections } from '@/features/remote-connections';
+  import { ProviderSignInModal } from '@/features/provider-auth';
+  import { AddMachineModal, RemoteConnections } from '@/features/remote-connections';
   import { SessionRail } from '@/features/session-rail';
   import { CodeEditorPage } from '@/pages/code-editor';
   import { AgentMailPage } from '@/pages/agent-mail';
@@ -223,12 +223,7 @@
         </section>
       {:else if workbenchNavigationStore.fullFrameScreen === 'settings'}
         {#snippet remoteConnections()}
-          <RemoteConnections>
-            {#snippet remoteProviders(machineName)}
-              <ProviderUpdateControl profileId={machineName} {machineName} />
-              <ProviderCliUpdateControl profileId={machineName} {machineName} />
-            {/snippet}
-          </RemoteConnections>
+          <RemoteConnections />
         {/snippet}
         <SettingsPage
           initialSection={workbenchNavigationStore.settingsSection}
@@ -394,6 +389,9 @@
   {#if usageOverlayOpen}
     <UsagePage onClose={() => (usageOverlayOpen = false)} />
   {/if}
+
+  <ProviderSignInModal />
+  <AddMachineModal />
 </div>
 
 <style>

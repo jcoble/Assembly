@@ -171,10 +171,7 @@ impl Projects {
                         {
                             return Some(project);
                         }
-                        if page.next.is_none() {
-                            return None;
-                        }
-                        after = page.next;
+                        after = Some(page.next?);
                     }
                     Outcome::Failed(_) | Outcome::Aborted => return None,
                 }

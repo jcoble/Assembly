@@ -119,6 +119,8 @@ pub enum HybridIpcMessage {
     },
     /// Opens an `http://` or `https://` URL in the user's system browser through GPUI's `OpenInBrowser` handler.
     OpenExternalUrl { url: String },
+    /// Sent by SvelteKit when an in-app provider sign-in finishes so an open GPUI draft refreshes its models.
+    ProviderSignedIn,
 }
 
 /// True only for plain `http://` and `https://` web addresses without control characters or whitespace.

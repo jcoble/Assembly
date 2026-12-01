@@ -51,6 +51,7 @@ export interface MachineAgentDto {
   targetId?: string | null;
   accountContext?: string | null;
   providerTargetId?: string | null;
+  icon?: string | null;
 }
 
 /** Subscribes to the .NET `machines` topic. */
@@ -85,4 +86,31 @@ export async function fetchMachineAgents(
   options: { signal?: AbortSignal; key?: string } = {}
 ): Promise<{ agents: MachineAgentDto[] }> {
   return await socketClient.call<{ agents: MachineAgentDto[] }>('machines', 'agents', { machine }, options);
+}
+
+export interface SshHostDto {
+  host: string;
+  hostName?: string | null;
+}
+
+export interface SshTargetDto {
+  host: string;
+  user: string;
+  hostName: string;
+  port: number;
+}
+
+/** Lists known SSH aliases and known_hosts entries from ~/.ssh via .NET `sshHosts/list`. */
+export async function fetchSshHosts(
+  options: { signal?: AbortSignal; key?: string } = {}
+): Promise<{ hosts: SshHostDto[] }> {
+  return await socketClient.call<{ hosts: SshHostDto[] }>('sshHosts', 'list', {}, options);
+}
+
+/** Resolves effective user, hostName, and port for an SSH host via .NET `sshHosts/target` (`ssh -G`). */
+export async function resolveSshTarget(
+  host: string,
+  options: { signal?: AbortSignal; key?: string } = {}
+): Promise<SshTargetDto> {
+  return await socketClient.call<SshTargetDto>('sshHosts', 'target', { host }, options);
 }

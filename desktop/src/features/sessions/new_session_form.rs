@@ -295,6 +295,13 @@ impl NewSessionForm {
         }
     }
 
+    /// Re-runs model/effort discovery after sign-in completes in the SvelteKit hybrid shell.
+    pub fn refresh_after_sign_in(&mut self, cx: &mut Context<Self>) {
+        if !self.starting && self.attempt.is_none() {
+            self.discover(cx);
+        }
+    }
+
     fn machine_route(&self, cx: &App) -> String {
         Machines::try_global(cx)
             .and_then(|machines| {

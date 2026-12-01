@@ -9,5 +9,7 @@ export const PREFERENCE_KEYS = {
   projectActionRuns: 'projectActionRuns',
   layoutRailWidth: 'web.layout.railWidth',
   layoutRightWidth: 'web.layout.rightWidth',
-  layoutChatSplitRatio: 'web.layout.chatSplitRatio'
+  layoutChatSplitRatio: 'web.layout.chatSplitRatio',
+  disabledProviders: 'providers.disabled',
+  onboardingDismissed: 'onboarding.dismissed'
 } as const;

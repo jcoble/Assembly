@@ -184,4 +184,58 @@ export function toProviderRecord(item: EngineItem): ProviderRecord {
   };
 }
 
+export interface ProviderSignInOperation {
+  id: string;
+  machine: string;
+  provider: string;
+  accountContext: string;
+  methodId: string | null;
+  state: string;
+  reason: string | null;
+  version: number;
+  active: boolean;
+}
+
+export function isSignInOperationActive(state: string): boolean {
+  return state === 'starting' || state === 'waiting_for_person' || state === 'finishing';
+}
+
+export function providerTargetIdForAgent(agent: Pick<ProviderCatalogAgent, 'id' | 'accountContext' | 'providerTargetId'>): string {
+  const explicit = agent.providerTargetId?.trim();
+  if (explicit) return explicit;
+  return `${agent.id}/${agent.accountContext ?? ''}`;
+}
+
+export function toProviderSignInOperation(item: EngineItem): ProviderSignInOperation | null {
+  if (item.key.kind !== 'sign_in') return null;
+  const v = item.value;
+  const provider = typeof v.provider === 'string' ? v.provider : '';
+  const state = typeof v.state === 'string' ? v.state : '';
+  if (!provider || !state) return null;
+  const accountContext =
+    typeof v.accountContext === 'string'
+      ? v.accountContext
+      : typeof v.account_context === 'string'
+        ? v.account_context
+        : '';
+  const methodId =
+    typeof v.methodId === 'string'
+      ? v.methodId
+      : typeof v.method_id === 'string'
+        ? v.method_id
+        : null;
+  const reason = typeof v.reason === 'string' && v.reason.trim() ? v.reason : null;
+  return {
+    id: item.key.id,
+    machine: item.key.machine,
+    provider,
+    accountContext,
+    methodId,
+    state,
+    reason,
+    version: item.version,
+    active: isSignInOperationActive(state)
+  };
+}
+
 export type ProviderCatalogAgent = MachineAgentDto;

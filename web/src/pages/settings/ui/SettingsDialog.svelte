@@ -305,7 +305,12 @@
         {#if !shownSection}
           <p class="text-muted-foreground text-[13px]">Nothing matches “{query.trim()}”.</p>
         {:else}
-          <div class="mx-auto flex w-full max-w-[720px] flex-col gap-5">
+          <div
+            class="mx-auto flex w-full flex-col gap-5 {shownSection.id === 'plugins' ||
+            shownSection.id === 'connections'
+              ? 'max-w-[880px]'
+              : 'max-w-[720px]'}"
+          >
             <div class="flex items-center justify-between gap-4">
               <div class="flex flex-col gap-1">
                 <h2 class="text-[15px] leading-[1.3] font-semibold">{shownSection.label}</h2>
@@ -342,11 +347,6 @@
                       <ProviderList />
                     {:else if id === 'github-account'}
                       <SettingsGitHubCard />
-                    {:else if id === 'api-endpoints' || id === 'plugins'}
-                      <EmptyState
-                        title={id === 'plugins' ? 'No plugins installed' : 'No API endpoints'}
-                        class="py-5"
-                      />
                     {:else if id === 'remote-connections'}
                       {#if remoteConnections}
                         {@render remoteConnections()}

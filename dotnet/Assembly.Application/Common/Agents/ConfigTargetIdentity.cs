@@ -6,7 +6,7 @@ using Assembly.Application.Common.Calls;
 namespace Assembly.Application.Common.Agents;
 
 public sealed record ConfigTarget(string Id, string Name, string? TargetId = null,
-    string? AccountContext = null, string? ProviderTargetId = null);
+    string? AccountContext = null, string? ProviderTargetId = null, string? Icon = null);
 
 /// <summary>
 /// Opaque identity of the exact descriptor and the launch values of the variables it declares. Inherited variables

@@ -1,37 +1,29 @@
 <script lang="ts">
   import {
-    Columns2,
     FileCode2,
-    FolderOpen,
     GitBranch,
     GitCompare,
     GitPullRequest,
     Globe,
-    Home,
     Maximize2,
     MessageSquare,
-    MessagesSquare,
     Minimize2,
     PanelRight,
     Plus,
-    Settings,
-    Workflow,
     X
   } from '@lucide/svelte';
   import { sessionSelectionStore } from '@/entities/session';
-  import { BuildBoardButton } from '@/pages/build-board';
   import {
     disposeCodeEditorTab,
     isCodeEditorPathDirty,
     requestCloseCodeEditorTab
   } from '@/pages/code-editor';
   import { requestFileExplorerFilterFocus } from '@/pages/file-explorer';
-  import { engineStreamStore } from '@/shared/api';
   import { workbenchNavigationStore, type SecondaryTab, type SecondaryTabKind } from '@/shared/routing';
   import { workbenchLayoutStore } from './workbenchLayoutStore.svelte';
+  import WorkbenchCapsule from './WorkbenchCapsule.svelte';
 
   let addMenuOpen = $state(false);
-  let homeHovered = $state(false);
 
   const addMenuItems: { kind: SecondaryTabKind; label: string; tabTitle: string; icon: typeof Globe }[] = [
     { kind: 'web-browser', label: 'New browser tab', tabTitle: 'New browser tab', icon: Globe },
@@ -56,7 +48,7 @@
     }
   }
   const leftSpacerWidth = $derived(
-    workbenchLayoutStore.railOpen ? Math.max(12, workbenchLayoutStore.railWidth - 116) : 12
+    workbenchLayoutStore.railOpen ? Math.max(12, workbenchLayoutStore.railWidth - 154) : 12
   );
 
   function openAddMenuItem(item: { kind: SecondaryTabKind; tabTitle: string }): void {
@@ -93,71 +85,9 @@
 />
 
 <header class="topbar">
-  <!-- Left: macOS traffic-light clearance (88px) + green circular Home button with hover-expand pill -->
+  <!-- Left: macOS traffic-light clearance (88px) + Spotify-inspired Latched Dual-Orb Morphing Capsule -->
   <div class="topbar-left">
-    <div
-      class="home-pill"
-      class:expanded={homeHovered}
-      role="group"
-      aria-label="Home navigation"
-      onmouseenter={() => (homeHovered = true)}
-      onmouseleave={() => (homeHovered = false)}
-    >
-      <button
-        type="button"
-        class="home-circle"
-        title="Home / Settings"
-        onclick={() =>
-          workbenchNavigationStore.openFullFrame(
-            workbenchNavigationStore.fullFrameScreen === 'settings' ? null : 'settings'
-          )}
-      >
-        <Home size={14} />
-      </button>
-
-      {#if homeHovered}
-        <button
-          type="button"
-          class="home-extra"
-          title="Projects"
-          onclick={() => workbenchNavigationStore.openFullFrame('projects')}
-        >
-          <FolderOpen size={14} />
-        </button>
-        <button
-          type="button"
-          class="home-extra"
-          title="Workflows"
-          onclick={() => workbenchNavigationStore.openFullFrame('workflows')}
-        >
-          <Workflow size={14} />
-        </button>
-        <button
-          type="button"
-          class="home-extra"
-          title="Build Board"
-          onclick={() => workbenchNavigationStore.openFullFrame('build-board')}
-        >
-          <Columns2 size={14} />
-        </button>
-        <button
-          type="button"
-          class="home-extra"
-          title="Messages"
-          onclick={() => workbenchNavigationStore.openFullFrame('agent-mail')}
-        >
-          <MessagesSquare size={14} />
-        </button>
-        <button
-          type="button"
-          class="home-extra"
-          title="Settings"
-          onclick={() => workbenchNavigationStore.openFullFrame('settings')}
-        >
-          <Settings size={14} />
-        </button>
-      {/if}
-    </div>
+    <WorkbenchCapsule />
   </div>
 
   <!-- Draggable empty top-bar spacer aligned with left rail width -->
@@ -255,10 +185,8 @@
     <div class="drag-spacer drag-spacer-flex" data-window-drag-region aria-hidden="true"></div>
   </div>
 
-  <!-- Right controls: Build Board button (with badge), `+` (when no split tabs open), expand, right-panel toggle -->
+  <!-- Right controls: `+` (when no split tabs open), expand, right-panel toggle (Build Board lives in the top-left capsule!) -->
   <div class="topbar-right">
-    <BuildBoardButton />
-
     {#if !workbenchNavigationStore.hasSecondaryPane}
       <div class="menu-anchor">
         <button
@@ -347,56 +275,12 @@
   }
 
   .topbar-left {
+    position: relative;
+    z-index: 100;
     display: flex;
     align-items: center;
     flex-shrink: 0;
-  }
-
-  .home-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 2px;
-    height: 28px;
-    padding: 0;
-    border-radius: 999px;
-    transition: background 140ms ease, padding 140ms ease;
-  }
-
-  .home-pill.expanded {
-    background: var(--color-elevated);
-    padding-right: 4px;
-  }
-
-  .home-circle {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 26px;
-    height: 26px;
-    border-radius: 999px;
-    border: none;
-    background: var(--color-accent);
-    color: var(--color-on-accent);
-    cursor: pointer;
-    flex-shrink: 0;
-  }
-
-  .home-extra {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 26px;
-    height: 26px;
-    border: none;
-    border-radius: 999px;
-    background: transparent;
-    color: var(--color-text-2);
-    cursor: pointer;
-  }
-
-  .home-extra:hover {
-    background: var(--color-hover);
-    color: var(--color-text);
+    padding-right: 36px;
   }
 
   .chat-tab-group {

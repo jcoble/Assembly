@@ -38,3 +38,11 @@ export {
   type ProviderRowInput,
   type ProviderRowTone
 } from './model/providerRows';
+export {
+  buildUnifiedProviders,
+  type ProviderHostState,
+  type UnifiedProviderEntry,
+  type UnifiedProviderHost,
+  type UnifiedProvidersInput,
+  type UnifiedProviderTone
+} from './model/unifiedProviders';
