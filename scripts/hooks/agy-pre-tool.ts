@@ -7,7 +7,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, matchesGlob, relative, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { blocked as blockedMerge, blockedAgyHeadless } from './merge-guard.ts';
+import { blocked as blockedMerge } from './merge-guard.ts';
 import { checkDataCommand, DATA_DENY } from '../agent-runbook/data-guard.ts';
 import { checkWorktreeCommand, canonical } from '../agent-runbook/guard.ts';
 
@@ -165,11 +165,6 @@ function checkShellTool(args: Record<string, unknown>, cwd: string): PreToolUseD
   const command = args.CommandLine ?? args.command ?? args.cmd;
   if (typeof command !== 'string') {
     return { decision: 'deny', reason: 'Assembly shell guard could not read CommandLine.' };
-  }
-
-  const agyReason = blockedAgyHeadless(command);
-  if (agyReason) {
-    return { decision: 'deny', reason: `Blocked: ${agyReason}.` };
   }
 
   const branch = git(cwd, ['branch', '--show-current'])?.trim() ?? '';

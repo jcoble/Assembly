@@ -1,7 +1,6 @@
 using System.Text;
 using System.Security.Cryptography;
 using System.Text.Json;
-using Assembly.Application.Common.Agents;
 using Assembly.Application.Common.Database;
 using Assembly.Engine.Contracts;
 using Assembly.Engine.Messages;
@@ -101,11 +100,6 @@ public sealed partial class EngineCommands
         CommandResult Refuse(string error) => new(false, false, error, w.StepVersion, 0, w.OwnerEpoch);
         var account = w.AccountContext;
         if ((_accountContext?.Invoke(w.Provider) ?? "") != account) return Refuse("version_conflict");
-        var owner = scope.QueryFirst("SELECT provider, model FROM engine_session WHERE id=$id",
-            r => new { Provider = r.Text(0), Model = r.IsNull(1) ? null : r.Text(1) }, new SqlArg("$id", w.OwnerId));
-        var targetFamily = _resolveVendorFamily?.Invoke(w.Provider);
-        var ownerFamily = owner is null ? null : _resolveVendorFamily?.Invoke(owner.Provider);
-        if (!AccountContext.AllowsSubAgent(w.Provider, targetFamily, w.Model, owner?.Provider, ownerFamily, owner?.Model)) return Refuse("provider_subagent_blocked");
         if (_isConfiguredProvider?.Invoke(w.Provider, account) != true) return Refuse("provider_unavailable");
         var provider = scope.QueryFirst("SELECT installation,auth_state,facts_json FROM engine_provider WHERE machine=$machine AND provider=$provider AND account_context=$account",
             r => new { Installation = r.Text(0), Auth = r.Text(1), Facts = r.IsNull(2) ? null : r.Text(2) }, new SqlArg("$machine", _machine), new("$provider", w.Provider), new("$account", account));

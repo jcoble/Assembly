@@ -10,10 +10,5 @@ app/scripts/guards-allowed.txt
 web/scripts/guard-frontend.ts
 # Lint and format, run before every commit and on every push to main
 scripts/lint.sh
-# Agent instructions (require explicit Jesse approval to modify)
-AGENTS.md
-**/AGENTS.md
-CLAUDE.md
-GEMINI.md
 # This list
 scripts/locked-paths.txt

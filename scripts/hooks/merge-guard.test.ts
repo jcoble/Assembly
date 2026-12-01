@@ -5,7 +5,7 @@ import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { blocked, blockedAgyHeadless } from './merge-guard.ts';
+import { blocked } from './merge-guard.ts';
 // Command vectors below are inert guard inputs. Nothing executes them.
 const command = (...args: string[]) => args.join(' ');
 test('owner permission is explicit on the supported merge command', () => {
@@ -47,25 +47,6 @@ test('a shell outside any repository can still run commands, and merges stay ref
     assert.equal(runHook(folder, asked(command('git', 'push', 'origin', 'HEAD:main'))).status, 2);
   } finally {
     rmSync(folder, { recursive: true });
-  }
-});
-
-test('headless agy -p / --print invocations are blocked while safe agy commands remain allowed', () => {
-  for (const bad of [
-    'agy -p "summarize"',
-    '/home/blackcolours/.local/bin/agy -p "hi"',
-    'env FOO=1 agy --model neon --print "hi"',
-    'echo ok && agy --prompt="hi"'
-  ]) {
-    assert.ok(blockedAgyHeadless(bad), `expected blocked: ${bad}`);
-  }
-  for (const ok of [
-    'agy --version',
-    'agy update',
-    'agy acp --help',
-    '/Users/blackcolours/.local/bin/agy acp'
-  ]) {
-    assert.equal(blockedAgyHeadless(ok), undefined, `expected allowed: ${ok}`);
   }
 });
 

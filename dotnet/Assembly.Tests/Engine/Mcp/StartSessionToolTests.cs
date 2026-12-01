@@ -81,53 +81,6 @@ public sealed partial class StartSessionToolTests
     }
 
     [Fact]
-    public async Task Antigravity_subagents_are_allowed_only_for_gemini_models_and_blocked_for_others()
-    {
-        await using var h = new Harness(providers: ["codex", "claude", "antigravity", "work-profile"]);
-        h.Fixture.SeedSession("codex-owner");
-        var fromCodex = await h.Call(h.Start, "codex-owner", """{"prompt":"Task","title":"Helper","provider":"antigravity","model":"gemini-4-neon"}""");
-        Assert.True(fromCodex.IsError);
-        Assert.Contains("Gemini models", Text(fromCodex), StringComparison.Ordinal);
-
-        h.Fixture.SeedSession("agy-claude");
-        h.Fixture.Db.Writer.Write("test.agy.claude", s => s.Execute(
-            "UPDATE engine_session SET provider='antigravity', model='claude-opus-5.5' WHERE id='agy-claude';"));
-        var fromAgyClaude = await h.Call(h.Start, "agy-claude", """{"prompt":"Task","title":"Helper"}""");
-        Assert.True(fromAgyClaude.IsError);
-        Assert.Contains("Gemini models", Text(fromAgyClaude), StringComparison.Ordinal);
-
-        h.Fixture.SeedSession("agy-gemini");
-        h.Fixture.Db.Writer.Write("test.agy.gemini", s => s.Execute(
-            "UPDATE engine_session SET provider='antigravity', model='gemini-4-neon' WHERE id='agy-gemini';"));
-        var toClaude = await h.Call(h.Start, "agy-gemini", """{"prompt":"Task","title":"Helper","provider":"antigravity","model":"claude-opus-5.5"}""");
-        Assert.True(toClaude.IsError);
-        Assert.Contains("Gemini models", Text(toClaude), StringComparison.Ordinal);
-
-        var geminiToGemini = await h.Call(h.Start, "agy-gemini", """{"prompt":"Task","title":"Helper","provider":"antigravity","model":"gemini-3.8-flash"}""");
-        Assert.False(geminiToGemini.IsError);
-        var geminiInherited = await h.Call(h.Start, "agy-gemini", """{"prompt":"Task","title":"Helper 2"}""");
-        Assert.False(geminiInherited.IsError);
-    }
-
-    [Fact]
-    public async Task Custom_named_antigravity_descriptor_resolves_vendor_family_for_subagent_guard()
-    {
-        await using var h = new Harness(
-            providers: ["codex", "work-agy"],
-            resolveVendorFamily: id => id == "work-agy" ? "antigravity" : id);
-        h.Fixture.SeedSession("codex-owner");
-        var blocked = await h.Call(h.Start, "codex-owner", """{"prompt":"Task","title":"Helper","provider":"work-agy","model":"gemini-4-neon"}""");
-        Assert.True(blocked.IsError);
-        Assert.Contains("Gemini models", Text(blocked), StringComparison.Ordinal);
-
-        h.Fixture.SeedSession("agy-custom");
-        h.Fixture.Db.Writer.Write("test.agy.custom", s => s.Execute(
-            "UPDATE engine_session SET provider='work-agy', model='gemini-4-neon' WHERE id='agy-custom';"));
-        var allowed = await h.Call(h.Start, "agy-custom", """{"prompt":"Task","title":"Helper","provider":"work-agy","model":"gemini-3.8-flash"}""");
-        Assert.False(allowed.IsError);
-    }
-
-    [Fact]
     public async Task Directory_limits_in_SQL_and_pair_lookup_does_not_inherit_the_page_limit()
     {
         await using var h = new Harness();
@@ -158,13 +111,13 @@ public sealed partial class StartSessionToolTests
         public McpGate Gate { get; }
         public StartSessionTool Start { get; }
 
-        public Harness(SessionLimits? limits = null, Func<int>? messageLimit = null, string[]? providers = null, Func<string, string?>? resolveVendorFamily = null)
+        public Harness(SessionLimits? limits = null, Func<int>? messageLimit = null)
         {
             limits ??= new(() => 1, () => 5);
             Fixture = new(topics: Topics, limits: limits);
             _runtime = EngineRuntime.Start(Fixture.Db, Topics, Fixture.Time, limits, messageLimit: messageLimit);
             Gate = new(_runtime, limits, Fixture.Time);
-            Start = new(Gate, () => providers ?? ["codex", "claude", "work-profile"], folder => folder != "/missing", resolveVendorFamily: resolveVendorFamily);
+            Start = new(Gate, () => ["codex", "claude", "work-profile"], folder => folder != "/missing");
         }
 
         public async Task<CallToolResult> Call(EngineTool tool, string session, string arguments)

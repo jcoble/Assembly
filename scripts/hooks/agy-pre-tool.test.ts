@@ -87,12 +87,6 @@ test('blocks unauthorized merges, direct pushes to main, and --no-verify', () =>
     toolCall: { name: 'run_command', args: { CommandLine: 'git commit --no-verify -m "skip"' } }
   });
   assert.equal(noVerifyDenied.decision, 'deny');
-
-  const agyHeadlessDenied = evaluatePreToolUse({
-    toolCall: { name: 'run_command', args: { CommandLine: 'agy -p "hello"' } }
-  });
-  assert.equal(agyHeadlessDenied.decision, 'deny');
-  assert.match(agyHeadlessDenied.reason ?? '', /Antigravity/);
 });
 
 test('defers safe BypassSandbox commands to ask and allows safe sandboxed commands', () => {

@@ -54,10 +54,9 @@ public sealed partial class MachineCalls(EngineRuntime runtime, TimeProvider tim
                 {
                     var context = new CommandContext(args.CommandId, runtime.Machine, new(ActorKind.System, "machine:" + args.FromMachine),
                         args.EntityId, args.ExpectedVersion, args.Epoch, time.GetUtcNow().ToUnixTimeMilliseconds());
-                    var effectiveError = error ?? CheckSubAgentPolicy(scope, args.Command);
                     // Replay precedes prepared refusals and the transition's authoritative same-scope ownership checks.
-                    return title is null ? runtime.Commands.Apply(scope, context, args.Command, effectiveError)
-                        : runtime.Commands.ApplyPreparedSessionTitle(scope, context, title, effectiveError);
+                    return title is null ? runtime.Commands.Apply(scope, context, args.Command, error)
+                        : runtime.Commands.ApplyPreparedSessionTitle(scope, context, title, error);
                 });
             }, order: args => args.FromMachine);
     }
@@ -72,12 +71,7 @@ public sealed partial class MachineCalls(EngineRuntime runtime, TimeProvider tim
             args.Command is PrObservationRecorded ack && (args.FromMachine != ack.CoordinatorMachine || args.EntityId != ack.ObservationId))
             return "forbidden";
         if (args.Command is not StartSession start) return null;
-        var targetAgent = launcher.Agents.FirstOrDefault(agent => agent.Id == start.Provider);
-        if (targetAgent is null) return "bad_args";
-        if (start.ParentId is not null
-            && (AccountContext.IsAntigravity(targetAgent.Id) || AccountContext.IsAntigravity(targetAgent.VendorFamily))
-            && !AccountContext.IsGeminiModel(start.Model, allowDefault: true))
-            return "provider_subagent_blocked";
+        if (!launcher.Agents.Any(agent => agent.Id == start.Provider)) return "bad_args";
         if (start.ManagedCheckout == true)
         {
             if (string.IsNullOrWhiteSpace(start.RepoUrl) || start.ParentId is null) return "bad_args";
@@ -91,19 +85,6 @@ public sealed partial class MachineCalls(EngineRuntime runtime, TimeProvider tim
             catch (CallFailed) { return "bad_args"; }
         }
         return null;
-    }
-
-    private string? CheckSubAgentPolicy(IWriteScope scope, EngineCommand command)
-    {
-        if (command is not StartSession { ParentId: { } parentId } start) return null;
-        var targetAgent = launcher.Agents.FirstOrDefault(agent => agent.Id == start.Provider);
-        if (!(AccountContext.IsAntigravity(start.Provider) || AccountContext.IsAntigravity(targetAgent?.VendorFamily)))
-            return null;
-        var parent = scope.QueryFirst("SELECT provider, model FROM engine_session WHERE id=$id",
-            r => new { Provider = r.Text(0), Model = r.IsNull(1) ? null : r.Text(1) }, new SqlArg("$id", parentId));
-        var parentFamily = parent is null ? null : launcher.Agents.FirstOrDefault(agent => agent.Id == parent.Provider)?.VendorFamily;
-        return AccountContext.AllowsSubAgent(start.Provider, targetAgent?.VendorFamily, start.Model,
-            parent?.Provider, parentFamily, parent?.Model) ? null : "provider_subagent_blocked";
     }
 
     private static bool EntityId(string id, EngineCommand command) => Guid.TryParse(id, out _) ||
