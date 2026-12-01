@@ -11,7 +11,7 @@ Assembly is an open-source desktop workbench: half IDE and half chat with AI cod
 - C# backend in `dotnet/`, Rust GPUI desktop in `desktop/`. The remote relay is a smaller, separate project limited to the remote operations the desktop needs. Local and offline use must work; remotes are optional.
 - Assembly.Engine is the authority for the app's operational state and its transitions: sessions, workflows, the rail and the Build Board. The UI shows the state the backend pushes.
 - The port follows the spec and reviewed plan linked on the task, and the `mac-command-bar` behavior they reference. Report gaps to your parent.
-- The phone is a first-class client that has not been ported yet ([task](https://app.notion.com/p/41f394b0689d817780c8ccbeab5ac1ba)). Until it is, list the phone under what a PR did not cover.
+- The phone Android app (`mobile/`) and `.NET` `/phone/v1` API (`dotnet/Assembly.Infrastructure/Phone/`) are ported; list the phone under what a PR did not cover when a desktop/web PR did not rebuild or verify the mobile APK.
 
 ## Rules for all code
 
@@ -19,7 +19,8 @@ Assembly is an open-source desktop workbench: half IDE and half chat with AI cod
 - Cancel what nobody needs: every async task, background job, timer and long-running operation has an owner that stops it.
 - Fast and light: low CPU, RAM and GPU, responsive interaction, small messages. An idle feature uses nothing. Use spinners and repeating animations sparingly: one spinner can push GPUI to 80-100% CPU.
 - Provider differences stay at the adapter boundary, and shared behavior is the same across providers. Adapters are stock: never patch one. Idle adapters are disposable: resume the provider session instead of keeping a process alive.
-- No API keys for any provider. Assembly uses the user's own sign-ins.
+- **HARD TOS SAFETY BLOCK (Google terms of service issue until Dec 2 — lift only when Jesse explicitly says so):** **NEVER** invoke `agy -p` / `agy --print` / `agy --prompt` from anyone, anywhere (not Claude Code, not Codex, not Gemini/Antigravity, and not scripts or helpers — even when calling from Gemini, use ACP or built-in sub-agents, never `-p`). **NEVER** spawn Antigravity (`agy`) sub-agents, MCP helpers, workflow workers, or automated utility models from any non-Gemini model (Claude Code, Codex, or Claude/GPT models running inside Antigravity). Native sub-agents in Antigravity itself and regular `agy acp` sub-agents started by Gemini models running Gemini models stay allowed.
+- Subscriptions are first-class; optional API keys are limited to OpenAI-compatible API endpoints (e.g. OpenRouter, OpenScale) when explicitly configured by the user.
 - Maintain daily packaging of upstream ACP adapter releases.
 
 ## Sessions and lanes
