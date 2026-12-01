@@ -92,7 +92,7 @@ impl SessionPane {
         SessionPane::new(client, window, cx)
     }
 
-    /// Opens a session directly from the hybrid SvelteKit sidebar (`ASSEMBLY_HYBRID_SHELL=1`) without going through
+    /// Opens a session directly from the hybrid SvelteKit sidebar (`HybridFrame`) without going through
     /// `CenterPanes`.
     pub fn open_for_hybrid(
         &mut self,

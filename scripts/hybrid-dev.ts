@@ -113,12 +113,11 @@ async function main(): Promise<void> {
       await waitForServer(target.url, ownedVite, stopController.signal);
     }
 
-    console.log('hybrid:dev: launching Assembly desktop (ASSEMBLY_HYBRID_SHELL=1)');
+    console.log('hybrid:dev: launching Assembly desktop');
     appChild = spawn(process.execPath, [join(root, 'scripts/app-dev.ts'), ...process.argv.slice(2)], {
       cwd: root,
       env: {
         ...process.env,
-        ASSEMBLY_HYBRID_SHELL: '1',
         ASSEMBLY_HYBRID_URL: target.url,
       },
       stdio: 'inherit',

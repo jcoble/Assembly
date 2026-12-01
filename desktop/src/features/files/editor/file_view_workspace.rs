@@ -44,6 +44,7 @@ impl FileView {
     }
 
     /// The tab key the dock's saved layout knows this pane by.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn layout_ref(&self) -> String {
         self.tab_key()
     }

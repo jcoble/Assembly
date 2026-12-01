@@ -84,7 +84,7 @@ impl SharedWebView {
         Self::pump_events();
     }
 
-    /// Opens the single shared WebView in full-window transparent pass-through mode (`ASSEMBLY_HYBRID_SHELL=1`),
+    /// Opens the single shared WebView in full-window transparent pass-through mode (`HybridFrame`),
     /// forwarding SvelteKit's `window.ipc.postMessage(...)` slot/session/browser messages through `ipc_tx`.
     pub fn open_hybrid(
         ipc_tx: UnboundedSender<HybridIpcMessage>,

@@ -6,8 +6,10 @@ use std::rc::Rc;
 
 use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use gpui::{TestAppContext, VisualTestContext};
-use gpui_kit::component::dock::DockPlacement;
-use gpui_kit::{Entity, Subscription, Task};
+use gpui_kit::component::dock::{
+    DockArea, DockAreaState, DockEvent, DockPlacement, PanelInfo, PanelState,
+};
+use gpui_kit::{AppContext as _, Context, Entity, IntoElement, Render, Subscription, Task, Window};
 use serde_json::{Value, json};
 
 use super::{ChangesPane, DiffMode, Open, Picked};
@@ -28,17 +30,14 @@ use crate::core::state::{preferences::Preferences, selected_session::SelectedSes
 use crate::core::ui::center_panes::CenterPanes;
 use crate::features::changes::working_copy::Scope;
 use crate::features::session::view::session_pane::SessionPane;
-use crate::features::shell::frame::Frame;
-use crate::features::shell::layout_store::WriteLayout;
-use crate::features::shell::placeholder_pane::PlaceholderPane;
 use crate::features::source_control::{history_pane::HistoryPane, pull_requests::pr_pane::PrPane};
 use crate::features::workspaces::workspace_coordinator::{
-    WorkspaceCoordinator, WorkspaceSaved, WorkspaceTarget,
+    WorkspaceActivated, WorkspaceCoordinator, WorkspaceSaved, WorkspaceTarget,
 };
 
 type Layout = Rc<RefCell<Option<Value>>>;
 
-/// One app: its sockets, its coordinator and its window's frame, as the app starts them.
+/// One app: its sockets, its coordinator and its window's dock host, as the app starts them.
 struct Running<'a> {
     bulk: Entity<SocketClient>,
     main: Entity<SocketClient>,
@@ -56,7 +55,6 @@ async fn start<'a>(cx: &'a mut TestAppContext, endpoint: Endpoint, layout: &Layo
         gpui_kit::init(cx);
         SelectedSession::init(cx);
         Preferences::init(cx);
-        PlaceholderPane::register_all(cx);
         SessionPane::register(cx);
         ChangesPane::register(cx);
         HistoryPane::register(cx);
@@ -85,13 +83,7 @@ async fn start<'a>(cx: &'a mut TestAppContext, endpoint: Endpoint, layout: &Layo
     .await;
     let saved = layout.borrow().clone();
     let (sink, tell) = (layout.clone(), changed.clone());
-    let write: WriteLayout = Box::new(move |value, _| {
-        *sink.borrow_mut() = Some(value);
-        _ = tell.unbounded_send(());
-        Task::ready(())
-    });
-    let (_, cx) =
-        cx.add_window_view(|window, cx| Frame::new(Task::ready(saved), write, window, cx));
+    let (_, cx) = cx.add_window_view(|window, cx| TestDockHost::new(saved, sink, tell, window, cx));
     let saves = Rc::new(Cell::new(0));
     let (tell_view, tell_saved, count) = (changed.clone(), changed.clone(), saves.clone());
     let mut heard = cx.update(|_, cx| {
@@ -313,5 +305,96 @@ async fn tabs_opened_in_a_session_never_saved_come_back_after_a_restart(
             tabs.iter().any(|name| name == tab),
             "{tab} came back: {tabs:?}"
         );
+    }
+}
+
+/// Minimal test-local dock host replacing the retired legacy `Frame` for restart-persistence tests.
+struct TestDockHost {
+    dock: Entity<DockArea>,
+    layout: Layout,
+    changed: UnboundedSender<()>,
+    save: Option<Task<()>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl TestDockHost {
+    fn new(
+        saved: Option<Value>,
+        layout: Layout,
+        changed: UnboundedSender<()>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let dock = cx.new(|cx| DockArea::new("changes-restart-test", Some(2), window, cx));
+        CenterPanes::init(&dock, cx);
+        let state = saved
+            .and_then(|value| serde_json::from_value::<DockAreaState>(value).ok())
+            .unwrap_or_else(|| DockAreaState {
+                version: Some(2),
+                center: PanelState {
+                    panel_name: "TabPanel".into(),
+                    children: vec![PanelState::new("Chat")],
+                    info: PanelInfo::tabs(0),
+                },
+                ..Default::default()
+            });
+        dock.update(cx, |dock, cx| _ = dock.load(state, window, cx));
+        let mut subscriptions =
+            vec![
+                cx.subscribe_in(&dock, window, |host, _, event: &DockEvent, window, cx| {
+                    if matches!(event, DockEvent::LayoutChanged) {
+                        host.save_soon(window, cx);
+                    }
+                }),
+            ];
+        if let Some(coordinator) = WorkspaceCoordinator::try_global(cx) {
+            subscriptions.push(cx.subscribe_in(
+                &coordinator,
+                window,
+                |host, _, _: &WorkspaceSaved, window, cx| host.save_soon(window, cx),
+            ));
+            subscriptions.push(cx.subscribe_in(
+                &coordinator,
+                window,
+                |host, _, _: &WorkspaceActivated, window, cx| host.save_soon(window, cx),
+            ));
+        }
+        Self {
+            dock,
+            layout,
+            changed,
+            save: None,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    fn save_soon(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.save.is_some() {
+            return;
+        }
+        self.save = Some(cx.spawn_in(window, async move |host, cx| {
+            _ = host.update_in(cx, |host, window, cx| {
+                host.save = None;
+                let state = host.dock.read(cx).dump(cx);
+                let state = if let Some(coordinator) = WorkspaceCoordinator::try_global(cx) {
+                    match coordinator.read(cx).layout_to_save(&state, window, cx) {
+                        Ok(Some(state)) => state,
+                        Ok(None) | Err(_) => return,
+                    }
+                } else {
+                    state
+                };
+                if let Ok(value) = serde_json::to_value(state) {
+                    *host.layout.borrow_mut() = Some(value);
+                    _ = host.changed.unbounded_send(());
+                }
+            });
+        }));
+    }
+}
+
+impl Render for TestDockHost {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        self.dock.clone()
     }
 }

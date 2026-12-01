@@ -65,6 +65,7 @@ impl Projects {
         Some(projects)
     }
     /// What's listed so far, for drawing. Whoever draws it holds [`Self::get`] so that it's there and heard.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn listed(cx: &App) -> &[ProjectRecord] {
         cx.try_global::<GlobalProjects>()
             .map_or(&[], |global| global.0.read(cx).rows())

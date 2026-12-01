@@ -1,4 +1,5 @@
 //! Opening a session whose saved workspace has an active file, through the real file and center tab codecs.
+use super::super::test_dock_state;
 use super::{
     SocketClient, WorkspaceActivated, WorkspaceCoordinator, WorkspaceKey, WorkspaceRefused,
     WorkspaceSaved, WorkspaceTarget,
@@ -15,7 +16,6 @@ use crate::core::ui::center_panes::CenterPanes;
 use crate::features::changes::changes_pane::ChangesPane;
 use crate::features::files::file_view::FileView;
 use crate::features::session::view::session_pane::SessionPane;
-use crate::features::shell::default_layout::default_state;
 use crate::features::source_control::{history_pane::HistoryPane, pull_requests::pr_pane::PrPane};
 use crate::features::workspaces::top_tabs_codec::TopTabsCodec;
 use futures_channel::mpsc::unbounded;
@@ -108,7 +108,7 @@ fn add_dock(window: &mut Window, cx: &mut App) -> Entity<DockArea> {
     let dock = cx.new(|cx| DockArea::new("workspace-file-restore", Some(2), window, cx));
     CenterPanes::init(&dock, cx);
     dock.update(cx, |dock, cx| {
-        dock.load(default_state(), window, cx).unwrap()
+        dock.load(test_dock_state(), window, cx).unwrap()
     });
     dock
 }

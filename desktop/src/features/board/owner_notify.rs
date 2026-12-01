@@ -37,7 +37,8 @@ pub struct OwnerNotify {
     _changed: Subscription,
 }
 
-struct GlobalNotify(Entity<OwnerNotify>);
+// Held globally for the app's lifetime so notification subscriptions stay alive.
+struct GlobalNotify(#[allow(dead_code)] Entity<OwnerNotify>);
 impl Global for GlobalNotify {}
 impl EventEmitter<OpenNeed> for OwnerNotify {}
 
@@ -79,11 +80,6 @@ impl OwnerNotify {
         });
         cx.set_global(GlobalNotify(notify.clone()));
         notify
-    }
-
-    pub fn try_global(cx: &App) -> Option<Entity<Self>> {
-        cx.try_global::<GlobalNotify>()
-            .map(|global| global.0.clone())
     }
 
     fn clicked(&mut self, tag: &str, cx: &mut Context<Self>) {

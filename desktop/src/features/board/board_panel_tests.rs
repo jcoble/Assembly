@@ -1,8 +1,6 @@
-//! The panel as it draws: only what shows, its holds, and the top bar's dropdown.
+//! The panel as it draws: only what shows and its holds.
 use gpui::TestAppContext;
-use gpui_kit::{
-    AppContext as _, Entity, IntoElement as _, Modifiers, VisualTestContext, point, px, size,
-};
+use gpui_kit::{Entity, IntoElement as _, VisualTestContext, px, size};
 use serde_json::{Value, json};
 
 use super::{BoardMemory, BoardPanel};
@@ -230,86 +228,4 @@ async fn only_selected_tab_body_is_built(cx: &mut TestAppContext) {
         (false, false),
         "PRs needs neither the workflow nor the sub-agents"
     );
-}
-
-#[gpui::test]
-async fn board_button_and_palette_share_a_dropdown_that_releases_its_reader_on_dismiss(
-    cx: &mut TestAppContext,
-) {
-    use crate::features::board::ToggleBoard;
-    use crate::features::shell::default_layout::{LAYOUT_VERSION, default_state};
-    use crate::features::shell::placeholder_pane::PlaceholderPane;
-    use crate::features::shell::top_bar::TopBar;
-    use gpui_kit::component::dock::DockArea;
-    use std::cell::RefCell;
-    use std::rc::Rc;
-
-    cx.executor().allow_parking();
-    cx.update(|cx| {
-        gpui_kit::init(cx);
-        PlaceholderPane::register_all(cx);
-        BoardPanel::register(cx);
-        crate::core::state::selected_session::SelectedSession::init(cx);
-    });
-    let held: Rc<RefCell<Option<Entity<DockArea>>>> = Rc::default();
-    let capture = held.clone();
-    let (bar, cx) = cx.add_window_view(move |window, cx| {
-        let dock =
-            cx.new(|cx| DockArea::new("board-dropdown-test", Some(LAYOUT_VERSION), window, cx));
-        dock.update(cx, |dock, cx| _ = dock.load(default_state(), window, cx));
-        *capture.borrow_mut() = Some(dock.clone());
-        TopBar::new(dock, cx)
-    });
-    let dock = held.borrow_mut().take().unwrap();
-    cx.simulate_resize(size(px(1400.), px(900.)));
-    draw(cx);
-    let layout = cx.update(|_, cx| dock.read(cx).dump(cx));
-    assert!(cx.debug_bounds("board-dropdown-body").is_none());
-    assert!(cx.read(|cx| bar.read(cx).board_reader().is_none()));
-    let button = cx
-        .debug_bounds("board-dropdown-button")
-        .expect("Board button");
-    cx.simulate_click(button.center(), Modifiers::none());
-    draw(cx);
-    let body = cx.debug_bounds("board-panel").expect("Board panel");
-    assert!(body.top() >= button.bottom());
-    assert!(body.size.width <= px(720.));
-    assert!(body.bottom() <= px(900.));
-    let reader = cx.read(|cx| bar.read(cx).board_reader().unwrap());
-    cx.update(|window, cx| window.dispatch_action(Box::new(ToggleBoard), cx));
-    draw(cx);
-    assert!(
-        cx.read(|cx| bar.read(cx).board_reader().is_none()),
-        "the palette's action closes what's open"
-    );
-    assert!(
-        cx.read(|_| reader.upgrade().is_none()),
-        "and closing releases it"
-    );
-    assert_eq!(
-        cx.update(|_, cx| dock.read(cx).dump(cx)),
-        layout,
-        "the panes never change"
-    );
-    cx.update(|window, cx| window.dispatch_action(Box::new(ToggleBoard), cx));
-    draw(cx);
-    let reader = cx.read(|cx| bar.read(cx).board_reader().unwrap());
-    assert!(
-        cx.debug_bounds("board-panel").is_some(),
-        "and it opens the same drop-down"
-    );
-    cx.simulate_keystrokes("escape");
-    draw(cx);
-    assert!(cx.debug_bounds("board-panel").is_none(), "Escape closes it");
-    assert!(cx.read(|_| reader.upgrade().is_none()));
-    cx.simulate_click(button.center(), Modifiers::none());
-    draw(cx);
-    assert!(cx.debug_bounds("board-panel").is_some());
-    cx.simulate_click(point(px(1396.), px(896.)), Modifiers::none());
-    draw(cx);
-    assert!(
-        cx.debug_bounds("board-panel").is_none(),
-        "an outside click closes it"
-    );
-    assert_eq!(cx.update(|_, cx| dock.read(cx).dump(cx)), layout);
 }

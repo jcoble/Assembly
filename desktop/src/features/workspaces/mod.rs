@@ -34,3 +34,27 @@ pub fn init(cx: &mut gpui_kit::App) -> Result<(), String> {
     workspace_coordinator::WorkspaceCoordinator::init(cx);
     Ok(())
 }
+
+/// Shared dock layout fixture for workspace codec unit tests after legacy shell removal.
+#[cfg(test)]
+fn test_dock_state() -> gpui_kit::component::dock::DockAreaState {
+    use gpui_kit::component::dock::{
+        DockAreaState, DockPlacement, DockState, PanelInfo, PanelState,
+    };
+    let tabs = |panes: &[&str]| PanelState {
+        panel_name: "TabPanel".into(),
+        children: panes.iter().map(|&pane| PanelState::new(pane)).collect(),
+        info: PanelInfo::tabs(0),
+    };
+    DockAreaState {
+        version: Some(2),
+        center: tabs(&["Chat"]),
+        right_dock: Some(DockState::new(
+            tabs(&["Source control", "Run"]),
+            DockPlacement::Right,
+            gpui_kit::px(340.),
+            false,
+        )),
+        ..Default::default()
+    }
+}
