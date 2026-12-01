@@ -42,26 +42,87 @@ stop() {
 }
 case "${1:-}" in
   start)
+    shift
+    mode=""
+    release_mode=0
+    if [ "${ASSEMBLY_UI_CHECK_RELEASE:-0}" = 1 ] || [ "${ASSEMBLY_UI_CHECK_RELEASE:-}" = true ]; then
+      release_mode=1
+    fi
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --ready)
+          [ -z "$mode" ] || { echo 'cannot combine --ready and --fresh' >&2; exit 2; }
+          mode=ready
+          ;;
+        --fresh)
+          [ -z "$mode" ] || { echo 'cannot combine --ready and --fresh' >&2; exit 2; }
+          mode=fresh
+          ;;
+        --release)
+          release_mode=1
+          ;;
+        *)
+          echo "unknown ui-check start flag: $1" >&2
+          exit 2
+          ;;
+      esac
+      shift
+    done
     trap 'echo "ui-check: start failed at: $BASH_COMMAND (logs: $home/xvfb.log, $home/app.log)" >&2' ERR
+    profile_root=$(realpath -- "$root")
+    profile_name=$(basename "$profile_root" | LC_ALL=C sed 's/[^a-zA-Z0-9-]/-/g')
+    profile_hash=$(printf '%s' "$profile_root" | sha256sum)
+    expected_profile=$HOME/assembly-dev/worktrees/$profile_name-${profile_hash:0:16}
+    expected_fresh_profile=${expected_profile}-fresh
     profile=$home/mac
     if [ -n "${ASSEMBLY_UI_CHECK_PROFILE:-}" ]; then
-      profile_root=$(realpath -- "$root")
-      profile_name=$(basename "$profile_root" | LC_ALL=C sed 's/[^a-zA-Z0-9-]/-/g')
-      profile_hash=$(printf '%s' "$profile_root" | sha256sum)
-      expected_profile=$HOME/assembly-dev/worktrees/$profile_name-${profile_hash:0:16}
-      [ "$ASSEMBLY_UI_CHECK_PROFILE" = "$expected_profile" ] || { echo "profile must be $expected_profile" >&2; exit 1; }
+      if [ "$ASSEMBLY_UI_CHECK_PROFILE" != "$expected_profile" ] && [ "$ASSEMBLY_UI_CHECK_PROFILE" != "$expected_fresh_profile" ]; then
+        echo "profile must be $expected_profile or $expected_fresh_profile" >&2
+        exit 1
+      fi
+      if [ "$mode" = fresh ] && [ "$ASSEMBLY_UI_CHECK_PROFILE" != "$expected_fresh_profile" ]; then
+        echo "--fresh requires profile $expected_fresh_profile" >&2
+        exit 1
+      fi
+      if [ "$mode" = ready ] && [ "$ASSEMBLY_UI_CHECK_PROFILE" != "$expected_profile" ]; then
+        echo "--ready requires profile $expected_profile" >&2
+        exit 1
+      fi
       profile=$(realpath -m -- "$ASSEMBLY_UI_CHECK_PROFILE")
+      [ "$profile" = "$ASSEMBLY_UI_CHECK_PROFILE" ] || { echo 'profile aliases are refused' >&2; exit 1; }
+    elif [ "$mode" = fresh ]; then
+      profile=$(realpath -m -- "$expected_fresh_profile")
+      [ "$profile" = "$expected_fresh_profile" ] || { echo 'profile aliases are refused' >&2; exit 1; }
+    elif [ "$mode" = ready ]; then
+      profile=$(realpath -m -- "$expected_profile")
       [ "$profile" = "$expected_profile" ] || { echo 'profile aliases are refused' >&2; exit 1; }
     fi
     [ ! -f "$state" ] || { echo 'stop this lane first' >&2; exit 1; }
     [ "$(free -g | awk '/^Mem:/ {print $7}')" -gt 6 ] || { echo '6 GB or less available; not starting' >&2; exit 1; }
-    [ -x "$DATA/target/debug/assembly-desktop" ]
-    [ -x "$home/backend/Assembly.Desktop" ]
+    build_profile=debug
+    [ "$release_mode" = 1 ] && build_profile=release
+    desktop_bin=$DATA/target/$build_profile/assembly-desktop
+    [ -x "$desktop_bin" ] || { echo "missing desktop binary: $desktop_bin" >&2; exit 1; }
+    [ -x "$home/backend/Assembly.Desktop" ] || { echo "missing backend binary: $home/backend/Assembly.Desktop" >&2; exit 1; }
+    if [ "$mode" = fresh ]; then
+      rm -rf -- "$profile"
+    fi
     mkdir -p "$home/runtime" "$home/cache" "$home/data" "$profile"
     chmod 700 "$home/runtime"
     # The backend home needs the providers; the adapters install once into this lane's DATA.
     # ASSEMBLY_LOCAL_ADAPTERS, when set (scripts/bench.sh), is a locally built bundle to install instead of the release.
-    dotnet/scripts/agents-file.sh "$DATA/adapters" "$profile/agents.json" ${ASSEMBLY_LOCAL_ADAPTERS:+"$ASSEMBLY_LOCAL_ADAPTERS"}
+    if [ -n "${ASSEMBLY_LOCAL_ADAPTERS:-}" ]; then
+      dotnet/scripts/agents-file.sh "$DATA/adapters" "$profile/agents.json" "$ASSEMBLY_LOCAL_ADAPTERS"
+    elif ! dotnet/scripts/agents-file.sh "$DATA/adapters" "$profile/agents.json"; then
+      echo "ui-check: no compatible published adapter release; building local bundle" >&2
+      versions=$(node scripts/package-adapters.ts resolve)
+      local_adapters=$DATA/local-adapters/$(printf '%s' "$versions" | sha256sum | cut -c1-16)
+      if [ ! -f "$local_adapters/assembly-adapters-linux-x64.tar.gz" ]; then
+        rm -rf -- "$local_adapters"
+        node scripts/package-adapters.ts build linux-x64 "$versions" "$local_adapters" > "$home/adapters.log" 2>&1
+      fi
+      dotnet/scripts/agents-file.sh "$DATA/adapters" "$profile/agents.json" "$local_adapters"
+    fi
     # The backend token goes in TOKEN_FILE, where scripts/bench.sh and the other scripts read it.
     lane_config=$(mktemp "$home/backend/lane.json.XXXXXX")
     cat > "$lane_config" <<JSON
@@ -87,23 +148,29 @@ JSON
     export DISPLAY=:$(cat "$home/display")
     printf 'DISPLAY=%s\n' "$DISPLAY" >> "$state"
     if [ "${ASSEMBLY_HYBRID_SHELL:-0}" = 1 ] || [ "${ASSEMBLY_HYBRID_SHELL:-}" = true ]; then
-      hybrid_port=${ASSEMBLY_HYBRID_PORT:-$((5180 + ${LANE_NUMBER:-0}))}
-      if [ ! -d "$root/web/node_modules" ]; then
-        pnpm --dir "$root/web" install --frozen-lockfile --prefer-offline > "$home/vite-install.log" 2>&1
-      fi
-      setsid pnpm --dir "$root/web" dev --host 127.0.0.1 --port "$hybrid_port" --strictPort > "$home/vite.log" 2>&1 < /dev/null &
-      vite=$!
-      printf 'vite=%s\n' "$vite" >> "$state"
-      for _ in {1..150}; do
-        curl -fsS "http://127.0.0.1:$hybrid_port/" >/dev/null 2>&1 && break
-        kill -0 "$vite"
-        sleep 0.2
-      done
-      curl -fsS "http://127.0.0.1:$hybrid_port/" >/dev/null 2>&1
       export ASSEMBLY_HYBRID_SHELL=1
-      export ASSEMBLY_WEBVIEW_URL="http://127.0.0.1:$hybrid_port/"
+      if [ "$release_mode" = 1 ]; then
+        unset ASSEMBLY_WEBVIEW_URL ASSEMBLY_HYBRID_URL
+      else
+        hybrid_port=${ASSEMBLY_HYBRID_PORT:-$((5180 + ${LANE_NUMBER:-0}))}
+        if [ ! -d "$root/web/node_modules" ]; then
+          pnpm --dir "$root/web" install --frozen-lockfile --prefer-offline > "$home/vite-install.log" 2>&1
+        fi
+        setsid pnpm --dir "$root/web" dev --host 127.0.0.1 --port "$hybrid_port" --strictPort > "$home/vite.log" 2>&1 < /dev/null &
+        vite=$!
+        printf 'vite=%s\n' "$vite" >> "$state"
+        for _ in {1..150}; do
+          curl -fsS "http://127.0.0.1:$hybrid_port/" >/dev/null 2>&1 && break
+          kill -0 "$vite"
+          sleep 0.2
+        done
+        curl -fsS "http://127.0.0.1:$hybrid_port/" >/dev/null 2>&1
+        export ASSEMBLY_WEBVIEW_URL="http://127.0.0.1:$hybrid_port/"
+      fi
+    elif [ "$release_mode" = 1 ]; then
+      unset ASSEMBLY_WEBVIEW_URL ASSEMBLY_HYBRID_URL
     fi
-    setsid nohup nice -n 10 "$DATA/target/debug/assembly-desktop" > "$home/app.log" 2>&1 &
+    setsid nohup nice -n 10 "$desktop_bin" > "$home/app.log" 2>&1 &
     app=$!
     printf 'app=%s\n' "$app" >> "$state"
     # Wait for this app's backend and native window, rather than assume a delay.
@@ -124,5 +191,5 @@ JSON
     ;;
   stop) [ -f "$state" ]; . "$state"; stop ;;
   shot) . "$state"; export DISPLAY; "$HOME/.local/bin/assembly-native-ui" shot "${2:?shot PATH}" ;;
-  *) echo 'usage: scripts/ui-check.sh start|stop|shot PATH' >&2; exit 2 ;;
+  *) echo 'usage: scripts/ui-check.sh start [--ready|--fresh] [--release]|stop|shot PATH' >&2; exit 2 ;;
 esac

@@ -53,7 +53,7 @@ for (const [name, change, expected] of [
   for (const target of ["darwin-arm64", "darwin-x64", "linux-x64"])
     writeFileSync(join(root, "assembly-adapters-" + target + ".json"), JSON.stringify({ versions: (change as any).versions ?? versions, packaging: "packaging" in change ? change.packaging : packaging }));
   writeFileSync(join(root, "releases"), JSON.stringify("noRelease" in change ? [] : [{ tagName: "assembly-providers-1-1", isDraft: false, isPrerelease: false, publishedAt: "2026-11-01T00:00:00Z",
-    assets: ["darwin-arm64", "darwin-x64", "linux-x64"].flatMap(target => ["assembly-adapters-" + target + ".tar.gz", "assembly-adapters-" + target + ".json"]) }]));
+    assets: ["darwin-arm64", "darwin-x64", "linux-x64"].flatMap(target => ["assembly-adapters-" + target + ".tar.gz", "assembly-adapters-" + target + ".json", "assembly-adapters-" + target + ".json.sig"]) }]));
   const before = { PATH: process.env.PATH, RELEASES: process.env.RELEASES, RELEASE_DIR: process.env.RELEASE_DIR };
   Object.assign(process.env, { PATH: root + ":" + process.env.PATH, RELEASES: join(root, "releases"), RELEASE_DIR: root });
   try { assert.equal(releaseBehind(versions, packaging, () => {}), expected); }
@@ -80,11 +80,11 @@ test("only exact stable versions of both supported adapters are accepted", () =>
 test("provider selection ignores the designated app latest and chooses the newest complete provider release", () => fixture(root => {
   const releases = [
     { tagName: "assembly-app-2026.11", isLatest: true, isDraft: false, isPrerelease: false, publishedAt: "2026-11-05T00:00:00Z", assets: [] },
-    { tagName: "assembly-providers-101-1", isLatest: false, isDraft: false, isPrerelease: false, publishedAt: "2026-11-01T00:00:00Z", assets: ["assembly-adapters-linux-x64.tar.gz", "assembly-adapters-linux-x64.json"] },
-    { tagName: "assembly-providers-102-1", isLatest: false, isDraft: false, isPrerelease: false, publishedAt: "2026-11-02T00:00:00Z", assets: ["assembly-adapters-linux-x64.tar.gz", "assembly-adapters-linux-x64.json"] },
+    { tagName: "assembly-providers-101-1", isLatest: false, isDraft: false, isPrerelease: false, publishedAt: "2026-11-01T00:00:00Z", assets: ["assembly-adapters-linux-x64.tar.gz", "assembly-adapters-linux-x64.json", "assembly-adapters-linux-x64.json.sig"] },
+    { tagName: "assembly-providers-102-1", isLatest: false, isDraft: false, isPrerelease: false, publishedAt: "2026-11-02T00:00:00Z", assets: ["assembly-adapters-linux-x64.tar.gz", "assembly-adapters-linux-x64.json", "assembly-adapters-linux-x64.json.sig"] },
     { tagName: "assembly-providers-103-1", isLatest: false, isDraft: false, isPrerelease: false, publishedAt: "2026-11-04T00:00:00Z", assets: ["assembly-adapters-linux-x64.tar.gz"] },
-    { tagName: "assembly-providers-104-1", isLatest: false, isDraft: true, isPrerelease: false, publishedAt: "2026-11-06T00:00:00Z", assets: ["assembly-adapters-linux-x64.tar.gz", "assembly-adapters-linux-x64.json"] },
-    { tagName: "assembly-providers-105-1", isLatest: false, isDraft: false, isPrerelease: true, publishedAt: "2026-11-07T00:00:00Z", assets: ["assembly-adapters-linux-x64.tar.gz", "assembly-adapters-linux-x64.json"] },
+    { tagName: "assembly-providers-104-1", isLatest: false, isDraft: true, isPrerelease: false, publishedAt: "2026-11-06T00:00:00Z", assets: ["assembly-adapters-linux-x64.tar.gz", "assembly-adapters-linux-x64.json", "assembly-adapters-linux-x64.json.sig"] },
+    { tagName: "assembly-providers-105-1", isLatest: false, isDraft: false, isPrerelease: true, publishedAt: "2026-11-07T00:00:00Z", assets: ["assembly-adapters-linux-x64.tar.gz", "assembly-adapters-linux-x64.json", "assembly-adapters-linux-x64.json.sig"] },
   ];
   writeFileSync(join(root, "releases.json"), JSON.stringify(releases));
   writeFileSync(join(root, "gh"), "#!/bin/sh\necho 'gh: command not found' >&2\nexit 127\n", { mode: 0o755 });
@@ -94,6 +94,37 @@ test("provider selection ignores the designated app latest and chooses the newes
   });
   assert.equal(run.status, 0, run.stderr);
   assert.equal(run.stdout.trim(), "assembly-providers-102-1");
+}));
+test("provider selection skips unsigned legacy releases without .json.sig", () => fixture(root => {
+  const onlyUnsigned = [
+    {
+      tagName: "assembly-providers-42248296582-1", isLatest: false, isDraft: false, isPrerelease: false,
+      publishedAt: "2026-11-06T16:07:21Z",
+      assets: ["assembly-adapters-linux-x64.tar.gz", "assembly-adapters-linux-x64.json"],
+    },
+  ];
+  writeFileSync(join(root, "releases.json"), JSON.stringify(onlyUnsigned));
+  fakeReleaseApi(root);
+  const none = spawnSync(process.execPath, [fileURLToPath(new URL("./package-adapters.ts", import.meta.url)), "provider-tag", "linux-x64"], {
+    encoding: "utf8", env: { PATH: root + ":" + process.env.PATH, HOME: root, RELEASES: join(root, "releases.json") },
+  });
+  assert.equal(none.status, 1);
+  assert.match(none.stderr, /No eligible published provider release/);
+
+  const withSigned = [
+    ...onlyUnsigned,
+    {
+      tagName: "assembly-providers-50000000000-1", isLatest: false, isDraft: false, isPrerelease: false,
+      publishedAt: "2026-11-05T00:00:00Z",
+      assets: ["assembly-adapters-linux-x64.tar.gz", "assembly-adapters-linux-x64.json", "assembly-adapters-linux-x64.json.sig"],
+    },
+  ];
+  writeFileSync(join(root, "releases.json"), JSON.stringify(withSigned));
+  const picked = spawnSync(process.execPath, [fileURLToPath(new URL("./package-adapters.ts", import.meta.url)), "provider-tag", "linux-x64"], {
+    encoding: "utf8", env: { PATH: root + ":" + process.env.PATH, HOME: root, RELEASES: join(root, "releases.json") },
+  });
+  assert.equal(picked.status, 0, picked.stderr);
+  assert.equal(picked.stdout.trim(), "assembly-providers-50000000000-1");
 }));
 test("provider-tag reports the request's first error alone, with no Node stack dump", () => fixture(root => {
   writeFileSync(join(root, "curl"), "#!/bin/sh\necho 'curl: (6) Could not resolve host: api.github.com' >&2\nexit 6\n", { mode: 0o755 });
@@ -109,7 +140,7 @@ test("provider-tag sends a configured token on stdin, never on the command line"
 const fs = require("node:fs");
 fs.writeFileSync(process.env.SEEN, JSON.stringify({ args: process.argv.slice(2), stdin: fs.readFileSync(0, "utf8") }));
 console.log(JSON.stringify([{ tag_name: "assembly-providers-1-1", draft: false, prerelease: false, published_at: "2026-11-01T00:00:00Z",
-  assets: [{ name: "assembly-adapters-linux-x64.tar.gz" }, { name: "assembly-adapters-linux-x64.json" }] }]));
+  assets: [{ name: "assembly-adapters-linux-x64.tar.gz" }, { name: "assembly-adapters-linux-x64.json" }, { name: "assembly-adapters-linux-x64.json.sig" }] }]));
 `, { mode: 0o755 });
   const seen = join(root, "seen.json");
   const run = spawnSync(process.execPath, [fileURLToPath(new URL("./package-adapters.ts", import.meta.url)), "provider-tag", "linux-x64"], {

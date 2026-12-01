@@ -56,11 +56,11 @@ make_asset assembly-providers-209-1 0.99.6 2.5.5 download-failure no
 cat >"$tmp/releases.json" <<'JSON'
 [
  {"tagName":"assembly-app-2026.11","isLatest":true,"isDraft":false,"isPrerelease":false,"publishedAt":"2026-11-07T00:00:00Z","assets":[]},
- {"tagName":"assembly-providers-201-1","isLatest":false,"isDraft":false,"isPrerelease":false,"publishedAt":"2026-11-01T00:00:00Z","assets":["assembly-adapters-linux-x64.tar.gz","assembly-adapters-linux-x64.json"]},
- {"tagName":"assembly-providers-202-1","isLatest":false,"isDraft":false,"isPrerelease":false,"publishedAt":"2026-11-02T00:00:00Z","assets":["assembly-adapters-linux-x64.tar.gz","assembly-adapters-linux-x64.json"]},
+ {"tagName":"assembly-providers-201-1","isLatest":false,"isDraft":false,"isPrerelease":false,"publishedAt":"2026-11-01T00:00:00Z","assets":["assembly-adapters-linux-x64.tar.gz","assembly-adapters-linux-x64.json","assembly-adapters-linux-x64.json.sig"]},
+ {"tagName":"assembly-providers-202-1","isLatest":false,"isDraft":false,"isPrerelease":false,"publishedAt":"2026-11-02T00:00:00Z","assets":["assembly-adapters-linux-x64.tar.gz","assembly-adapters-linux-x64.json","assembly-adapters-linux-x64.json.sig"]},
  {"tagName":"assembly-providers-203-1","isLatest":false,"isDraft":false,"isPrerelease":false,"publishedAt":"2026-11-06T00:00:00Z","assets":["assembly-adapters-linux-x64.tar.gz"]},
- {"tagName":"assembly-providers-204-1","isLatest":false,"isDraft":true,"isPrerelease":false,"publishedAt":"2026-11-08T00:00:00Z","assets":["assembly-adapters-linux-x64.tar.gz","assembly-adapters-linux-x64.json"]},
- {"tagName":"assembly-providers-205-1","isLatest":false,"isDraft":false,"isPrerelease":true,"publishedAt":"2026-11-09T00:00:00Z","assets":["assembly-adapters-linux-x64.tar.gz","assembly-adapters-linux-x64.json"]}
+ {"tagName":"assembly-providers-204-1","isLatest":false,"isDraft":true,"isPrerelease":false,"publishedAt":"2026-11-08T00:00:00Z","assets":["assembly-adapters-linux-x64.tar.gz","assembly-adapters-linux-x64.json","assembly-adapters-linux-x64.json.sig"]},
+ {"tagName":"assembly-providers-205-1","isLatest":false,"isDraft":false,"isPrerelease":true,"publishedAt":"2026-11-09T00:00:00Z","assets":["assembly-adapters-linux-x64.tar.gz","assembly-adapters-linux-x64.json","assembly-adapters-linux-x64.json.sig"]}
 ]
 JSON
 cat >"$tmp/bin/curl" <<'JS'
@@ -180,7 +180,7 @@ echo "ok   cached bundle starts offline and update failure preserves saved state
 # A successful lookup followed by an asset download failure also keeps the validated cache.
 python3 - "$tmp/releases.json" <<'PY'
 import json, sys
-p=sys.argv[1]; releases=json.load(open(p)); releases.append({"tagName":"assembly-providers-209-1","isDraft":False,"isPrerelease":False,"publishedAt":"2026-11-03T00:00:00Z","assets":["assembly-adapters-linux-x64.tar.gz","assembly-adapters-linux-x64.json"]}); json.dump(releases,open(p,"w"))
+p=sys.argv[1]; releases=json.load(open(p)); releases.append({"tagName":"assembly-providers-209-1","isDraft":False,"isPrerelease":False,"publishedAt":"2026-11-03T00:00:00Z","assets":["assembly-adapters-linux-x64.tar.gz","assembly-adapters-linux-x64.json","assembly-adapters-linux-x64.json.sig"]}); json.dump(releases,open(p,"w"))
 PY
 if ! run_agents FAKE_FAIL_DOWNLOAD=1 2>"$tmp/download.err"; then echo "FAIL download fallback: $(cat "$tmp/download.err")"; exit 1; fi
 [[ "$(sha256sum "$tmp/agents.json" | cut -d' ' -f1)" == "$before_descriptor" ]]
@@ -222,7 +222,7 @@ echo "ok   a crashed provider lookup reports its first real error"
 # A truncated archive with a matching test-manifest checksum fails staged extraction and retains the old cache.
 python3 - "$tmp/releases.json" <<'PY'
 import json, sys
-p=sys.argv[1]; releases=json.load(open(p)); releases.append({"tagName":"assembly-providers-206-1","isDraft":False,"isPrerelease":False,"publishedAt":"2026-11-10T00:00:00Z","assets":["assembly-adapters-linux-x64.tar.gz","assembly-adapters-linux-x64.json"]}); json.dump(releases,open(p,"w"))
+p=sys.argv[1]; releases=json.load(open(p)); releases.append({"tagName":"assembly-providers-206-1","isDraft":False,"isPrerelease":False,"publishedAt":"2026-11-10T00:00:00Z","assets":["assembly-adapters-linux-x64.tar.gz","assembly-adapters-linux-x64.json","assembly-adapters-linux-x64.json.sig"]}); json.dump(releases,open(p,"w"))
 PY
 if ! run_agents 2>"$tmp/truncated.err"; then echo "FAIL truncated archive fallback: $(cat "$tmp/truncated.err")"; exit 1; fi
 [[ "$(sha256sum "$tmp/agents.json" | cut -d' ' -f1)" == "$before_descriptor" ]]
@@ -235,7 +235,7 @@ echo "ok   truncated archive leaves active bundle and descriptor intact"
 # A valid new bundle plus malformed user TOML fails descriptor preparation before any publication.
 python3 - "$tmp/releases.json" <<'PY'
 import json, sys
-p=sys.argv[1]; releases=json.load(open(p)); releases.append({"tagName":"assembly-providers-207-1","isDraft":False,"isPrerelease":False,"publishedAt":"2026-11-11T00:00:00Z","assets":["assembly-adapters-linux-x64.tar.gz","assembly-adapters-linux-x64.json"]}); json.dump(releases,open(p,"w"))
+p=sys.argv[1]; releases=json.load(open(p)); releases.append({"tagName":"assembly-providers-207-1","isDraft":False,"isPrerelease":False,"publishedAt":"2026-11-11T00:00:00Z","assets":["assembly-adapters-linux-x64.tar.gz","assembly-adapters-linux-x64.json","assembly-adapters-linux-x64.json.sig"]}); json.dump(releases,open(p,"w"))
 PY
 printf '[mcp_servers.alpha\n' >"$tmp/home/.codex/config.toml"
 if run_agents 2>"$tmp/toml.err"; then echo "FAIL malformed TOML unexpectedly succeeded"; exit 1; fi
@@ -249,7 +249,7 @@ echo "ok   malformed TOML preserves prior bundle and descriptor byte-for-byte"
 # A later complete release replaces rather than overlays the upstream tree. The old active bundle remains usable.
 python3 - "$tmp/releases.json" <<'PY'
 import json, sys
-p=sys.argv[1]; releases=json.load(open(p)); releases.append({"tagName":"assembly-providers-208-1","isDraft":False,"isPrerelease":False,"publishedAt":"2026-11-12T00:00:00Z","assets":["assembly-adapters-linux-x64.tar.gz","assembly-adapters-linux-x64.json"]}); json.dump(releases,open(p,"w"))
+p=sys.argv[1]; releases=json.load(open(p)); releases.append({"tagName":"assembly-providers-208-1","isDraft":False,"isPrerelease":False,"publishedAt":"2026-11-12T00:00:00Z","assets":["assembly-adapters-linux-x64.tar.gz","assembly-adapters-linux-x64.json","assembly-adapters-linux-x64.json.sig"]}); json.dump(releases,open(p,"w"))
 PY
 printf '[mcp_servers.alpha]\ncommand = "alpha"\n' >"$tmp/home/.codex/config.toml"
 run_agents
@@ -330,7 +330,7 @@ echo "ok   physical-file advisory lock refuses concurrent publication and surviv
 make_asset assembly-providers-210-1 0.99.7 2.5.6 after-owner-save no
 python3 - "$tmp/releases.json" <<'PY'
 import json, sys
-p=sys.argv[1]; releases=json.load(open(p)); releases.append({"tagName":"assembly-providers-210-1","isDraft":False,"isPrerelease":False,"publishedAt":"2026-11-13T00:00:00Z","assets":["assembly-adapters-linux-x64.tar.gz","assembly-adapters-linux-x64.json"]}); json.dump(releases,open(p,"w"))
+p=sys.argv[1]; releases=json.load(open(p)); releases.append({"tagName":"assembly-providers-210-1","isDraft":False,"isPrerelease":False,"publishedAt":"2026-11-13T00:00:00Z","assets":["assembly-adapters-linux-x64.tar.gz","assembly-adapters-linux-x64.json","assembly-adapters-linux-x64.json.sig"]}); json.dump(releases,open(p,"w"))
 PY
 run_agents FAKE_EDIT_DESCRIPTOR="$tmp/agents.json"
 python3 -I - "$tmp/agents.json" <<'PY'
@@ -490,3 +490,62 @@ assert agy["cli"] == sys.argv[2], agy
 assert "claude" in by_id and "codex" in by_id, by_id
 PY
 echo "ok   installed agy CLI is registered first as Antigravity alongside Claude Code and Codex"
+
+# Reproduces the live assembly-providers-42248296582-1 failure: an unsigned legacy ACP v1 manifest
+# (protocolVersion 1, agentInfo instead of info, no canSteer) must be rejected before downloading the 330 MB archive,
+# with diagnostic details naming the mismatched protocolVersion.
+v1_dir="$tmp/releases/assembly-providers-42248296582-1"
+mkdir -p "$v1_dir"
+printf 'fake-v1-archive' >"$v1_dir/assembly-adapters-linux-x64.tar.gz"
+python3 -I - "$v1_dir/assembly-adapters-linux-x64.json" <<'PY'
+import json, sys
+json.dump({
+    "schemaVersion": 1, "target": "linux-x64",
+    "versions": {"claude-agent-acp": "0.101.0", "codex-acp": "2.5.0"},
+    "entrypoints": {
+        "claude-agent-acp": "node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js",
+        "codex-acp": "node_modules/@agentclientprotocol/codex-acp/dist/index.js",
+    },
+    "archive": {"file": "assembly-adapters-linux-x64.tar.gz", "sha256": "0" * 64},
+    "smoke": {
+        "claude-agent-acp": {"protocolVersion": 1, "agentInfo": {"name": "@agentclientprotocol/claude-agent-acp", "version": "0.101.0"}},
+        "codex-acp": {"protocolVersion": 1, "agentInfo": {"name": "@agentclientprotocol/codex-acp", "version": "2.5.0"}},
+    },
+}, open(sys.argv[1], "w"))
+PY
+v1_calls="$tmp/v1-curl-calls.jsonl"
+if env -u CODEX_HOME HOME="$tmp/home" PATH="$tmp/bin:/usr/bin:/bin" \
+  FAKE_RELEASES_FILE="$tmp/releases.json" FAKE_ASSET_ROOT="$tmp/releases" FAKE_CURL_CALLS="$v1_calls" \
+  ASSEMBLY_ADAPTER_TAG=assembly-providers-42248296582-1 \
+  bash "$here/../dotnet/scripts/agents-file.sh" "$tmp/v1-adapters" "$tmp/v1-agents.json" 2>"$tmp/v1.err"; then
+  echo "FAIL legacy ACP v1 manifest unexpectedly succeeded"; exit 1
+fi
+grep -Fq 'provider manifest has invalid smoke proof: claude-agent-acp' "$tmp/v1.err"
+grep -Fq 'protocolVersion=1' "$tmp/v1.err"
+python3 -I - "$v1_calls" <<'PY'
+import json, sys
+calls = [json.loads(line) for line in open(sys.argv[1])]
+downloaded = [c["name"] for c in calls if c["action"] == "download"]
+assert downloaded == ["assembly-adapters-linux-x64.json"], downloaded
+PY
+echo "ok   legacy ACP v1 manifest fails with protocolVersion detail before downloading the archive"
+
+# When only an unsigned legacy release exists, provider-tag refuses it before downloading any manifest or archive.
+cat >"$tmp/unsigned-only.json" <<'JSON'
+[
+ {"tagName":"assembly-providers-42248296582-1","isLatest":false,"isDraft":false,"isPrerelease":false,"publishedAt":"2026-11-06T16:07:21Z","assets":["assembly-adapters-linux-x64.tar.gz","assembly-adapters-linux-x64.json"]}
+]
+JSON
+unsigned_calls="$tmp/unsigned-curl-calls.jsonl"
+if env -u CODEX_HOME HOME="$tmp/home" PATH="$tmp/bin:/usr/bin:/bin" \
+  FAKE_RELEASES_FILE="$tmp/unsigned-only.json" FAKE_ASSET_ROOT="$tmp/releases" FAKE_CURL_CALLS="$unsigned_calls" \
+  bash "$here/../dotnet/scripts/agents-file.sh" "$tmp/unsigned-adapters" "$tmp/unsigned-agents.json" 2>"$tmp/unsigned.err"; then
+  echo "FAIL unsigned legacy release unexpectedly succeeded"; exit 1
+fi
+grep -Fq 'No eligible published provider release' "$tmp/unsigned.err"
+python3 -I - "$unsigned_calls" <<'PY'
+import json, sys
+calls = [json.loads(line) for line in open(sys.argv[1])]
+assert [c for c in calls if c["action"] == "download"] == [], calls
+PY
+echo "ok   unsigned legacy release is skipped without downloading manifest or archive"

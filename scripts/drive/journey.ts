@@ -17,6 +17,7 @@ export type Agent = 'claude' | 'codex';
 export type Machine = 'local' | 'workbox-test';
 export type BenchState = {
   sourceCommit: string; servedCommit?: string; api: string; tokenFile: string; display: string; dbusAddress: string; appLog: string;
+  mode?: 'ready' | 'fresh'; release?: boolean;
   projects: Record<Machine, { id: string; path: string }>; blocked: Record<string, string>;
 };
 type Step = { what: string; ok: boolean; ms: number; seen?: string };
