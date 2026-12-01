@@ -100,6 +100,13 @@ export function notifyProviderSignedIn(): void {
   postHybridIpc({ t: 'provider_signed_in' });
 }
 
+export function retryRegionBlockedPrompt(sessionId?: string | null): void {
+  postHybridIpc({
+    t: 'retry_region_blocked_prompt',
+    session_id: sessionId ?? null
+  });
+}
+
 /**
  * Opens an external `http://` or `https://` URL in the OS browser via the native GPUI host,
  * falling back to `window.open` only when running standalone outside the native host.
@@ -206,6 +213,14 @@ export type HybridHostEvent =
       providerName: string;
       providerTargetId: string;
       accountContext: string;
+    }
+  | {
+      type: 'openProviderProxyPrompt';
+      sessionId: string;
+      machine: string | null;
+      machineLabel: string;
+      isRemote: boolean;
+      provider: string;
     };
 
 export type NativeBrowserHostEvent =
@@ -408,6 +423,23 @@ function parseHybridHostEvent(raw: unknown): HybridHostEvent | null {
       providerName: typeof candidate.providerName === 'string' ? candidate.providerName : candidate.provider,
       providerTargetId: candidate.providerTargetId,
       accountContext: typeof candidate.accountContext === 'string' ? candidate.accountContext : ''
+    };
+  }
+  if (
+    candidate.type === 'openProviderProxyPrompt' &&
+    typeof candidate.sessionId === 'string' &&
+    typeof candidate.provider === 'string'
+  ) {
+    return {
+      type: 'openProviderProxyPrompt',
+      sessionId: candidate.sessionId,
+      machine: typeof candidate.machine === 'string' && candidate.machine.length > 0 ? candidate.machine : null,
+      machineLabel:
+        typeof candidate.machineLabel === 'string' && candidate.machineLabel.length > 0
+          ? candidate.machineLabel
+          : 'This computer',
+      isRemote: Boolean(candidate.isRemote),
+      provider: candidate.provider
     };
   }
   return null;

@@ -50,10 +50,12 @@ impl SessionPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Folds and the plan/changed-files summary inspect rows already loaded in this transcript, even offline.
+        // Folds, plan toggles, and opening the proxy modal inspect already-loaded state without mutating rows.
         let needs_source = !matches!(
             action,
-            SessionAction::ToggleFold { .. } | SessionAction::TogglePlan
+            SessionAction::ToggleFold { .. }
+                | SessionAction::TogglePlan
+                | SessionAction::ConfigureProviderProxy
         );
         if needs_source
             && self
@@ -235,6 +237,114 @@ impl SessionPane {
                 self.status = SharedString::default();
                 self.show_image(session, name, window, cx)
             }
+            SessionAction::ConfigureProviderProxy => {
+                self.open_provider_proxy_prompt(cx);
+            }
+        }
+    }
+
+    /// Automatically opens the US proxy prompt when a live turn fails with the structured `region_blocked` code.
+    /// Called strictly from `apply_live` so historical `Initial` and `Page` loads never pop a modal.
+    pub(super) fn maybe_prompt_region_blocked(
+        &mut self,
+        row: &crate::features::session::rows::row::Row,
+        change: Change,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(change, Change::Appended) || row.kind != "error" {
+            return;
+        }
+        if row.payload["code"].as_str() == Some("region_blocked") {
+            self.open_provider_proxy_prompt(cx);
+        }
+    }
+
+    /// Pushes the `openProviderProxyPrompt` hybrid event for the open session's provider and machine.
+    pub(super) fn open_provider_proxy_prompt(&self, cx: &mut App) {
+        let Some(session_id) = self.session.as_deref() else {
+            return;
+        };
+        let Some(provider) = self
+            .active_provider
+            .as_deref()
+            .filter(|value| !value.is_empty())
+        else {
+            return;
+        };
+        let machine = self
+            .row_source
+            .as_ref()
+            .map(|source| source.machine.as_str());
+        let route_machine = self
+            .row_source
+            .as_ref()
+            .and_then(|source| source.route_machine.as_deref());
+        let machine_label = route_machine.unwrap_or("This computer");
+        crate::features::shell::hybrid_frame::push_open_provider_proxy_prompt(
+            session_id,
+            machine,
+            machine_label,
+            route_machine.is_some(),
+            provider,
+            cx,
+        );
+    }
+
+    /// Re-sends the most recent owner prompt from a failed region-blocked turn once the US proxy is enabled.
+    pub(crate) fn retry_latest_failed_prompt(
+        &mut self,
+        session_id: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.read_only {
+            return;
+        }
+        if let Some(expected) = session_id
+            && self.session.as_deref() != Some(expected)
+        {
+            return;
+        }
+        // Prefer the user prompt belonging to the newest `region_blocked` error's run; otherwise take the latest owner prompt.
+        let failed_run = self
+            .view
+            .items
+            .iter()
+            .rev()
+            .find_map(|item| match &item.kind {
+                ItemKind::Error { code, .. } if code.as_deref() == Some("region_blocked") => {
+                    item.run_id.as_deref()
+                }
+                _ => None,
+            });
+        let prompt_text = failed_run
+            .and_then(|run_id| {
+                self.view
+                    .items
+                    .iter()
+                    .rev()
+                    .find_map(|item| match &item.kind {
+                        ItemKind::User {
+                            text, from: None, ..
+                        } if item.run_id.as_deref() == Some(run_id) => Some(text.clone()),
+                        _ => None,
+                    })
+            })
+            .or_else(|| {
+                self.view
+                    .items
+                    .iter()
+                    .rev()
+                    .find_map(|item| match &item.kind {
+                        ItemKind::User {
+                            text, from: None, ..
+                        } => Some(text.clone()),
+                        _ => None,
+                    })
+            });
+        if let Some(text) = prompt_text {
+            self.composer
+                .update(cx, |composer, cx| composer.submit_text(text, window, cx));
         }
     }
 

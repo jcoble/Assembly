@@ -141,3 +141,30 @@ pub(super) fn dispatch_open_external_url(url: String, window: &mut Window, cx: &
         window.dispatch_action(Box::new(OpenInBrowser { url }), cx);
     }
 }
+
+/// Opens SvelteKit's opt-in US proxy modal above Chat when a live turn fails with `region_blocked`
+/// or when the user clicks the inline recovery button on a region-blocked notice.
+pub(crate) fn push_open_provider_proxy_prompt(
+    session_id: &str,
+    machine: Option<&str>,
+    machine_label: &str,
+    is_remote: bool,
+    provider: &str,
+    cx: &mut App,
+) {
+    if !super::is_mounted(cx) {
+        return;
+    }
+    SharedWebView::push_hybrid_event(
+        &serde_json::json!({
+            "type": "openProviderProxyPrompt",
+            "sessionId": session_id,
+            "machine": machine,
+            "machineLabel": machine_label,
+            "isRemote": is_remote,
+            "provider": provider,
+        }),
+        cx,
+    );
+    SharedWebView::focus_webview(cx);
+}

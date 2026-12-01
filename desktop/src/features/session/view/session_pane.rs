@@ -346,6 +346,7 @@ impl SessionPane {
                 timeline.follow(FollowEvent::UserItem(key), cx)
             });
         }
+        self.maybe_prompt_region_blocked(row, change, cx);
     }
 
     /// Draws the item at `at` again, measured again, with the entries as they are.

@@ -32,6 +32,7 @@ use crate::features::sessions::new_session_form::{Created, DraftEvent, NewSessio
 
 #[path = "hybrid_frame_links.rs"]
 mod links;
+pub(crate) use links::push_open_provider_proxy_prompt;
 use links::{
     dispatch_open_external_url, push_open_diff, push_open_file, push_open_url,
     push_selected_session,
@@ -253,6 +254,12 @@ impl HybridFrame {
                         if let Some((form, _)) = &frame.creating {
                             form.update(cx, |form, cx| form.refresh_after_sign_in(cx));
                         }
+                    }
+                    HybridIpcMessage::RetryRegionBlockedPrompt { session_id } => {
+                        SharedWebView::focus_parent(cx);
+                        frame.chat.update(cx, |pane, cx| {
+                            pane.retry_latest_failed_prompt(session_id.as_deref(), window, cx);
+                        });
                     }
                     HybridIpcMessage::BrowserCommand {
                         request_id,

@@ -24,7 +24,8 @@ internal static class ReleaseCliUpdate
 
     private static async Task UpdateAsync(RemoteReleaseShell shell, string target, CliBehind cli, string agentsFile, CancellationToken ct)
     {
-        var now = await shell.RunAsync(target, $"set -eu; PATH=$HOME/.local/bin:/usr/local/bin:$PATH; cli=$(node -e \"{Configured}\" {agentsFile} {cli.Family}); \"$cli\" --version || true", null, ct);
+        var versionPrefix = CliCommand.Supports(cli.Family) ? CliCommand.VersionShellPrefix(cli.Family) : "";
+        var now = await shell.RunAsync(target, $"set -eu; PATH=$HOME/.local/bin:/usr/local/bin:$PATH; cli=$(node -e \"{Configured}\" {agentsFile} {cli.Family}); {versionPrefix}\"$cli\" --version || true", null, ct);
         if (CliCommand.ReadVersion(cli.Family, now.Split('\n')[^1].Trim()) is { } found && CliVersion.Compare(found, cli.Version) != "update_available") return;
         var said = await shell.RunAsync(target, Command(cli, agentsFile), null, ct);
         var version = CliCommand.ReadVersion(cli.Family, said.Split('\n')[^1].Trim());
@@ -35,12 +36,13 @@ internal static class ReleaseCliUpdate
     internal static string Command(CliBehind cli, string agentsFile)
     {
         if (!CliVersion.IsStable(cli.Version) || !CliCommand.Supports(cli.Family)) throw new CallFailed($"Can't update {cli.Family} to {cli.Version}.", "bad_args");
+        var versionPrefix = CliCommand.VersionShellPrefix(cli.Family);
         var update = CliCommand.UpdatesItself(cli.Family)
-            ? "\"$cli\" update >&2"
+            ? CliCommand.SelfUpdateShellCommand(cli.Family)
             : $"command -v npm >/dev/null || {{ echo '{cli.Family} updates through npm, and npm is missing' >&2; exit 1; }}; " +
               $"[ -f \"$(npm root -g)/{CliCommand.PackageOf(cli.Family)}/package.json\" ] || {{ echo '{cli.Family} was not installed with npm: update it the way it was installed' >&2; exit 1; }}; " +
               $"npm install --global --no-audit --no-fund {CliCommand.PackageOf(cli.Family)}@{cli.Version} >&2";
-        return $"set -eu; PATH=$HOME/.local/bin:/usr/local/bin:$PATH; cli=$(node -e \"{Configured}\" {agentsFile} {cli.Family}); {update}; \"$cli\" --version";
+        return $"set -eu; PATH=$HOME/.local/bin:/usr/local/bin:$PATH; cli=$(node -e \"{Configured}\" {agentsFile} {cli.Family}); {update}; {versionPrefix}\"$cli\" --version";
     }
 }
 

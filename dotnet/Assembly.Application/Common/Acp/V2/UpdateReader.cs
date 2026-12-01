@@ -182,7 +182,8 @@ public sealed class UpdateReader(ContextLimitPolicy? contextLimit = null)
                     _lastStop = state.StopReason;
                     if (!shouldEnd) break;
                     if (state.StopReason == "error")
-                        events.Add(new TurnFailed(at, state.Error?.Message ?? "The agent failed.", state.Error?.Code.ToString(CultureInfo.InvariantCulture)));
+                        events.Add(new TurnFailed(at, state.Error?.Message ?? "The agent failed.",
+                            state.Error?.IsRegionBlocked == true ? "region_blocked" : state.Error?.Code.ToString(CultureInfo.InvariantCulture)));
                     else if (state.StopReason is { } reason)
                         events.Add(new TurnEnded(at, reason, state.ReportedUsage is { } usage
                             ? new TokenUsage(usage.InputTokens, usage.OutputTokens, usage.CachedReadTokens, usage.CachedWriteTokens, usage.TotalTokens) : null));
@@ -219,7 +220,7 @@ public sealed class UpdateReader(ContextLimitPolicy? contextLimit = null)
             ? new TokenUsage(usage.InputTokens, usage.OutputTokens, usage.CachedReadTokens, usage.CachedWriteTokens, usage.TotalTokens) : null);
 
     public static TurnFailed TurnFailure(JsonRpcException error, long at) =>
-        new(at, error.Message, error.Code.ToString(CultureInfo.InvariantCulture));
+        new(at, error.Message, error.Error.IsRegionBlocked ? "region_blocked" : error.Code.ToString(CultureInfo.InvariantCulture));
 
     internal IReadOnlyList<TaskChanged> RetainOutstanding(long at)
     {

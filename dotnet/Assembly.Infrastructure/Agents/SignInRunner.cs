@@ -141,6 +141,7 @@ public sealed class SignInRunner(ChallengeBoard board, IProgramTerminals termina
             if (!await CloseLinkAsync()) return SignInEnd.Failed;
             var terminalEnvironment = environment.ToDictionary(pair => pair.Key, pair => (string?)pair.Value, StringComparer.Ordinal);
             foreach (var value in method.Env) terminalEnvironment[value.Name] = value.Value;
+            _runner._launcher.ApplyRuntimeEnvironment(agent.Id, terminalEnvironment);
             var program = new ProgramStart(agent.Command, [.. agent.Args, .. method.Args], terminalEnvironment,
                 Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "signin:" + operationId);
             var terminal = await _runner._terminals.StartProgramAsync(program, token);

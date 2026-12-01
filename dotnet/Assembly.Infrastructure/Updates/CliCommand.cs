@@ -19,17 +19,38 @@ internal sealed class CliCommand(TimeProvider time)
     private const int StdoutLimit = 64 * 1024, StderrLimit = 16 * 1024;
     private const int UpdateStdoutLimit = 512 * 1024, UpdateStderrLimit = 256 * 1024;
     private static readonly UTF8Encoding Utf8 = new(false, true);
+    private static readonly IReadOnlyDictionary<string, string> MuseProbeEnv =
+        new Dictionary<string, string>(StringComparer.Ordinal) { ["MUSE_NO_AUTO_UPDATE"] = "1" };
+    private static readonly IReadOnlyDictionary<string, string> MuseUpdateEnv =
+        new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["MUSE_SYNC_UPDATE"] = "1",
+            ["MUSE_NO_AUTO_UPDATE"] = "0",
+        };
+    private static readonly IReadOnlyDictionary<string, string> MuseFallbackUpdateEnv =
+        new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["MUSE_LAUNCHER_INSTALL"] = "1",
+            ["MUSE_NO_AUTO_UPDATE"] = "0",
+        };
     private static readonly IReadOnlyDictionary<string, KnownCli> Known = new Dictionary<string, KnownCli>(StringComparer.Ordinal)
     {
         ["antigravity"] = new("agy", "", "", "", UpdatesItself: true),
         ["codex"] = new("codex", "@openai/codex", "codex-cli ", "", UpdatesItself: false),
-        ["claude"] = new("claude", "@anthropic-ai/claude-code", "", " (Claude Code)", UpdatesItself: true)
+        ["claude"] = new("claude", "@anthropic-ai/claude-code", "", " (Claude Code)", UpdatesItself: true),
+        ["muse"] = new("muse", "", "Muse Code ", "", UpdatesItself: true, TrailingParenthetical: true,
+            ProbeEnv: MuseProbeEnv, UpdateArgs: ["--version"], UpdateEnv: MuseUpdateEnv,
+            FallbackUpdateArgs: [], FallbackUpdateEnv: MuseFallbackUpdateEnv,
+            VersionShellPrefix: "MUSE_NO_AUTO_UPDATE=1 ",
+            SelfUpdateShellCommand: "MUSE_SYNC_UPDATE=1 MUSE_NO_AUTO_UPDATE=0 \"$cli\" --version >&2 || MUSE_LAUNCHER_INSTALL=1 MUSE_NO_AUTO_UPDATE=0 \"$cli\" >&2")
     };
 
     internal static bool Supports(string? family) => family is not null && Known.ContainsKey(family);
     internal static string PackageOf(string family) => Known[family].Package;
-    /// <summary>True for a CLI with its own <c>update</c> command; the others go through npm, which installed them.</summary>
+    /// <summary>True for a CLI with its own update flow; the others go through npm, which installed them.</summary>
     internal static bool UpdatesItself(string family) => Known[family].UpdatesItself;
+    internal static string VersionShellPrefix(string family) => Known[family].VersionShellPrefix ?? "";
+    internal static string SelfUpdateShellCommand(string family) => Known[family].SelfUpdateShellCommand ?? "\"$cli\" update >&2";
 
     /// <summary>The version in what <c>--version</c> printed, or null when it isn't this CLI's stable answer.</summary>
     internal static string? ReadVersion(string family, string output)
@@ -38,6 +59,15 @@ internal sealed class CliCommand(TimeProvider time)
         if (!output.StartsWith(cli.Prefix, StringComparison.Ordinal) || !output.EndsWith(cli.Suffix, StringComparison.Ordinal) ||
             output.Length <= cli.Prefix.Length + cli.Suffix.Length) return null;
         var version = output[cli.Prefix.Length..(output.Length - cli.Suffix.Length)];
+        if (cli.TrailingParenthetical)
+        {
+            var paren = version.IndexOf(" (", StringComparison.Ordinal);
+            if (paren >= 0)
+            {
+                if (!version.EndsWith(')') || version.IndexOfAny(['\r', '\n']) >= 0) return null;
+                version = version[..paren];
+            }
+        }
         return CliVersion.IsStable(version) ? version : null;
     }
 
@@ -51,7 +81,7 @@ internal sealed class CliCommand(TimeProvider time)
             var executable = Resolve(descriptor.Cli ?? cli.Name, cli.Name, environment) ?? throw Failure("cli_missing");
             var executableFile = await CaptureFile(executable, stop.Token);
             RequireSelectedConfiguration(launcher, descriptor, environment);
-            var output = (await ReadAsync(executable, ["--version"], environment, stop.Token)).TrimEnd('\r', '\n');
+            var output = (await ReadAsync(executable, ["--version"], MergeEnvironment(environment, cli.ProbeEnv), stop.Token)).TrimEnd('\r', '\n');
             var version = ReadVersion(descriptor.VendorFamily, output) ?? throw Failure("unrecognized_version");
             var files = new List<CliFile> { executableFile };
             if (string.IsNullOrEmpty(cli.Package)) return new(version, "unknown", "unknown", files);
@@ -109,7 +139,17 @@ internal sealed class CliCommand(TimeProvider time)
             {
                 var executable = Resolve(descriptor.Cli ?? cli.Name, cli.Name, environment)
                     ?? throw UpdateFailure("cli_missing", "CLI executable is missing.");
-                await ReadAsync(executable, ["update"], environment, stop.Token, UpdateStdoutLimit, UpdateStderrLimit, "CLI update failed.");
+                var updateArgs = cli.UpdateArgs ?? ["update"];
+                var updateEnv = MergeEnvironment(environment, cli.UpdateEnv);
+                try
+                {
+                    await ReadAsync(executable, updateArgs, updateEnv, stop.Token, UpdateStdoutLimit, UpdateStderrLimit, "CLI update failed.");
+                }
+                catch (CallFailed error) when (error.Reason == "nonzero_exit" && cli.FallbackUpdateEnv is not null)
+                {
+                    await ReadAsync(executable, cli.FallbackUpdateArgs ?? [], MergeEnvironment(environment, cli.FallbackUpdateEnv),
+                        stop.Token, UpdateStdoutLimit, UpdateStderrLimit, "CLI update failed.");
+                }
             }
             else
             {
@@ -239,7 +279,30 @@ internal sealed class CliCommand(TimeProvider time)
         return output.ToArray();
     }
 
+    private static IReadOnlyDictionary<string, string> MergeEnvironment(
+        IReadOnlyDictionary<string, string> environment,
+        IReadOnlyDictionary<string, string>? overrides)
+    {
+        if (overrides is null || overrides.Count == 0) return environment;
+        var merged = new Dictionary<string, string>(environment, ConfigTargetIdentity.EnvironmentComparer);
+        foreach (var (key, value) in overrides) merged[key] = value;
+        return merged;
+    }
+
     private static CallFailed Failure(string reason) => new("CLI check unavailable.", reason);
     private static CallFailed UpdateFailure(string reason, string message = "CLI update unavailable.") => new(message, reason);
-    private sealed record KnownCli(string Name, string Package, string Prefix, string Suffix, bool UpdatesItself);
+    private sealed record KnownCli(
+        string Name,
+        string Package,
+        string Prefix,
+        string Suffix,
+        bool UpdatesItself,
+        bool TrailingParenthetical = false,
+        IReadOnlyDictionary<string, string>? ProbeEnv = null,
+        IReadOnlyList<string>? UpdateArgs = null,
+        IReadOnlyDictionary<string, string>? UpdateEnv = null,
+        IReadOnlyList<string>? FallbackUpdateArgs = null,
+        IReadOnlyDictionary<string, string>? FallbackUpdateEnv = null,
+        string? VersionShellPrefix = null,
+        string? SelfUpdateShellCommand = null);
 }

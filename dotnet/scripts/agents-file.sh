@@ -35,9 +35,18 @@ antigravity_cli=$(command -v agy || true)
 if [[ -z "$antigravity_cli" && -n "${HOME:-}" && -x "$HOME/.local/bin/agy" ]]; then
   antigravity_cli="$HOME/.local/bin/agy"
 fi
+muse_cli=$(command -v muse || true)
+if [[ -z "$muse_cli" ]]; then
+  for candidate in "${HOME:+$HOME/.local/bin/muse}" "/opt/homebrew/bin/muse" "/usr/local/bin/muse"; do
+    if [[ -n "$candidate" && -x "$candidate" ]]; then
+      muse_cli="$candidate"
+      break
+    fi
+  done
+fi
 # A launch that found an adapter missing asks only for a repair. When the entries this installer writes can all
 # still start, the missing one is not this installer's to put right, so nothing is fetched and the file is left alone.
-if [[ "${ASSEMBLY_REPAIR_ONLY:-}" == 1 ]] && ASSEMBLY_ANTIGRAVITY=$antigravity_cli python3 -I - "$out" <<'PY' 2>/dev/null
+if [[ "${ASSEMBLY_REPAIR_ONLY:-}" == 1 ]] && ASSEMBLY_ANTIGRAVITY=$antigravity_cli ASSEMBLY_MUSE=$muse_cli python3 -I - "$out" <<'PY' 2>/dev/null
 import json, os, sys
 agents = {agent["id"]: agent for agent in json.load(open(sys.argv[1], encoding="utf-8"))}
 for name in ("claude", "codex"):
@@ -46,6 +55,9 @@ for name in ("claude", "codex"):
 if os.environ.get("ASSEMBLY_ANTIGRAVITY"):
     agy = agents.get("antigravity")
     if not agy or not os.path.exists(agy.get("command", "")): sys.exit(1)
+if os.environ.get("ASSEMBLY_MUSE"):
+    muse = agents.get("muse")
+    if not muse or not os.path.exists(muse.get("command", "")): sys.exit(1)
 PY
 then
   exit 0
@@ -272,7 +284,7 @@ fi
 # Downloads and bundle validation above do not hold the descriptor writer lock.
 # The permanent physical-file sidecar is shared with the runtime settings writer.
 ASSEMBLY_NODE=$(command -v node) ASSEMBLY_CLAUDE=$(command -v claude || true) ASSEMBLY_CODEX=$(command -v codex || true) \
-  ASSEMBLY_ANTIGRAVITY=$antigravity_cli \
+  ASSEMBLY_ANTIGRAVITY=$antigravity_cli ASSEMBLY_MUSE=$muse_cli \
   ASSEMBLY_ADAPTERS=$bundle ASSEMBLY_USER_MCP=${ASSEMBLY_USER_MCP:-off} \
   ASSEMBLY_CLAUDEAI_MCP=${ASSEMBLY_CLAUDEAI_MCP:-off} python3 -I - "$out" "$bundle_root" "$bundle" "${stage:-}" "${final_bundle:-}" <<'PY'
 import fcntl, hashlib, json, os, shutil, sys, tempfile, tomllib
@@ -324,11 +336,17 @@ try:
         {"id": "codex", "vendorFamily": "codex", "name": "Codex", "command": node,
          "args": [os.path.join(adapters, "node_modules/@agentclientprotocol/codex-acp/dist/index.js")], "env": {"CODEX_CONFIG": json.dumps(codex)}},
     ])
+    if muse := os.environ.get("ASSEMBLY_MUSE"):
+        generated.append(
+            {"id": "muse", "vendorFamily": "muse", "name": "Muse", "command": muse,
+             "args": ["acp"], "env": {}, "cli": muse}
+        )
     installer_fields = {"id", "vendorFamily", "name", "command", "args", "env"}
     installer_env = {
         "antigravity": set(),
         "codex": {"CODEX_CONFIG"},
         "claude": {"CLAUDE_CODE_ENABLE_TODO_TOOLS", "CLAUDE_CODE_ENTRYPOINT", "ENABLE_CLAUDEAI_MCP_SERVERS"},
+        "muse": set(),
     }
     for agent in generated:
         old = prior.get(agent["id"])
