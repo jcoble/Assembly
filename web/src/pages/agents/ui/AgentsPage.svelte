@@ -47,7 +47,8 @@
     AGENT_STATUS_TONE,
     AGENT_STATUS_WORD,
     agentActivityRowsFromSources,
-    resolveEngineMirrorMachine
+    resolveEngineMirrorMachine,
+    type AgentActivityRow
   } from '../model/agentActivityModel';
   import AgentRow from './AgentRow.svelte';
   import AgentTranscriptView from './AgentTranscriptView.svelte';
@@ -447,6 +448,14 @@
   function openHelperChat(childId: string, childMachine: string | null, title: string): void {
     workbenchNavigationStore.jumpToSession({ id: childId, machine: childMachine, title });
   }
+
+  function selectAgentRow(row: AgentActivityRow): void {
+    if (row.isHelper) {
+      openHelperChat(row.childId, row.machine, row.label);
+      return;
+    }
+    selectedChildId = row.childId;
+  }
 </script>
 
 <section class="agents-panel flex h-full min-h-0 min-w-0 w-full flex-col" data-testid="agents-panel">
@@ -523,7 +532,7 @@
       <ul class="flex flex-col gap-1 p-2">
         {#each rows as row (row.childId)}
           <li class="min-w-0">
-            <AgentRow {row} selected={false} onselect={(id) => (selectedChildId = id)} />
+            <AgentRow {row} selected={false} onselect={() => selectAgentRow(row)} />
           </li>
         {/each}
       </ul>
