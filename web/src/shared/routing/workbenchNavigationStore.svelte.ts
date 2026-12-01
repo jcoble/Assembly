@@ -55,9 +55,15 @@ class WorkbenchNavigationStore {
   selectRightTab(tab: RightPanelTabId): void {
     this.activeRightTab = tab;
     this.rightPanelOpen = true;
+    this.secondaryExpanded = false;
   }
 
   toggleRightPanel(): void {
+    if (this.secondaryExpanded) {
+      this.secondaryExpanded = false;
+      this.rightPanelOpen = true;
+      return;
+    }
     this.rightPanelOpen = !this.rightPanelOpen;
   }
 
@@ -167,6 +173,7 @@ class WorkbenchNavigationStore {
 
   jumpToSession(args: { id: string; machine?: string | null; title?: string | null }): void {
     this.fullFrameScreen = null;
+    this.secondaryExpanded = false;
     this.selectSessionRequest = { seq: ++this.#jumpSeq, ...args };
   }
 }

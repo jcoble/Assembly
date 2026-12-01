@@ -114,11 +114,22 @@
 
   $effect(() => {
     if (!host) return;
+    let lastWidth = 0;
+    let lastHeight = 0;
+    const syncSize = (width: number, height: number): void => {
+      if (width <= 0 || height <= 0) return;
+      if (lastWidth === width && lastHeight === height) return;
+      lastWidth = width;
+      lastHeight = height;
+      size = { width, height };
+      onResize({ width, height });
+    };
+    const initial = host.getBoundingClientRect();
+    syncSize(initial.width, initial.height);
     const observer = new ResizeObserver((entries) => {
       const box = entries[0]?.contentRect;
       if (!box) return;
-      size = { width: box.width, height: box.height };
-      onResize({ width: box.width, height: box.height });
+      syncSize(box.width, box.height);
     });
     observer.observe(host);
     return () => observer.disconnect();
@@ -183,7 +194,7 @@
     height: 100%;
     width: 100%;
     object-fit: contain;
-    object-position: top left;
+    object-position: top center;
     user-select: none;
   }
 
@@ -195,6 +206,7 @@
 
   .highlight {
     position: absolute;
+    box-sizing: border-box;
     border: 2px solid rgba(37, 99, 235, 0.95);
     border-radius: 3px;
     background: rgba(37, 99, 235, 0.14);

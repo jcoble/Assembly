@@ -8,7 +8,7 @@
   import { onMount, untrack } from 'svelte';
 
   import { appSettingsStore } from '@/shared/config';
-  import { isRemoteWorkspacePath } from '@/shared/lib';
+  import { parseRemoteWorkspacePath } from '@/shared/lib';
   import { workbenchNavigationStore, workbenchTargetKey, type WorkbenchTarget } from '@/shared/routing';
   import { WorkingSpinner } from '@/shared/ui/working-spinner';
   import type { StoredEditorViewState } from '../lib/codeMirrorLifecycle';
@@ -119,8 +119,8 @@
     !activeFileReadOnly && appSettingsStore.settings.intelligence.languageServers && activeServerEnabled === true
   );
   const activeLanguageServerRoot = $derived(
-    showing && rootAvailable && activeProjectRoot && fullMode && !isRemoteWorkspacePath(activeProjectRoot)
-      ? activeProjectRoot
+    showing && rootAvailable && activeProjectRoot && fullMode
+      ? (parseRemoteWorkspacePath(activeProjectRoot)?.path ?? activeProjectRoot)
       : null
   );
   const languageIntelligenceTitle = $derived(
@@ -408,7 +408,7 @@
     });
     const unsubscribeStatus = codeEditorSourceIntelligence.subscribeToLanguageServerStatus((status) => {
       if (activeFileReadOnly || !activeProjectRoot || !activeFile?.language) return;
-      if (!statusMessageIsAboutThisFile(status, activeProjectRoot, activeFile.language)) return;
+      if (!statusMessageIsAboutThisFile(status, activeLanguageServerRoot ?? activeProjectRoot, activeFile.language)) return;
       const nextState = readLanguageServerState(status);
       languageServerStatus = status;
       languageServerGate.setState(nextState);

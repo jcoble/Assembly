@@ -14,6 +14,7 @@ import {
 } from '../api/codeEditorLspSocket';
 import { base64ToBlobUrl, readEditorBinaryImage } from '../api/codeEditorSocket';
 import { createCodeEditorFileIo, type CodeEditorFileIo } from './codeEditorFileIo';
+import { normalizeLspRoot, resolveLspMachine } from './codeEditorLspPath';
 import { rasterImageMimeType } from './codeEditorMarkdownPreview';
 import {
   activeCodeEditorFile,
@@ -69,14 +70,16 @@ export function createEditorSessionIo(options: EditorSessionIoOptions): EditorSe
   const binaryReadScope = createAbortScope();
 
   async function warmLspQuietly(root: string, language: string, fileTarget: WorkbenchTarget): Promise<void> {
-    const machine = fileTarget.machine && fileTarget.machine !== 'local' ? fileTarget.machine : undefined;
+    const lspRoot = normalizeLspRoot(root);
+    if (!lspRoot) return;
+    const machine = resolveLspMachine(fileTarget.machine, root);
     try {
-      await setWorkspaceLanguageIntelligence(root, true, language, { machine });
+      await setWorkspaceLanguageIntelligence(lspRoot, true, language, { machine });
       if (language.toLowerCase() === 'csharp' || language.toLowerCase() === 'c#') {
-        await connectNativeCsharpLanguageServer(root, { machine });
+        await connectNativeCsharpLanguageServer(lspRoot, { machine });
       }
-      await warmSourceLspForRoot(root, { machine, language });
-      const status = await readSourceLspStatus(root, language, { machine });
+      await warmSourceLspForRoot(lspRoot, { machine, language });
+      const status = await readSourceLspStatus(lspRoot, language, { machine });
       if (!options.isDestroyed()) options.onLspStatus?.(status);
     } catch {
       // Non-fatal: editing works without a warm server.

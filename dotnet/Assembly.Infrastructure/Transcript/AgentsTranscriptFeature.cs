@@ -1,3 +1,4 @@
+using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -5,7 +6,10 @@ using Assembly.Application.Common.Agents;
 using Assembly.Application.Common.Calls;
 using Assembly.Application.Common.Database;
 using Assembly.Application.Common.Machines;
+using Assembly.Application.Common.Topics;
+using Assembly.Application.Features.Chat.Rows;
 using Assembly.Application.Features.Chat.Sessions;
+using Assembly.Domain.Rows;
 using Assembly.Infrastructure.Engine;
 using Assembly.Infrastructure.Remote;
 
@@ -15,7 +19,8 @@ internal sealed record ReadChildTranscriptArgs(
     [property: JsonRequired] string ParentSessionId,
     [property: JsonRequired] string ChildId,
     string? Machine = null,
-    int Limit = 40);
+    int Limit = AgentsTranscriptFeature.DefaultLimit,
+    long? BeforeSeq = null);
 
 internal sealed record ChildTranscriptEntry(
     long Seq,
@@ -23,7 +28,10 @@ internal sealed record ChildTranscriptEntry(
     string Text,
     string? ToolName,
     string? ToolState,
-    long CreatedAtMs);
+    long CreatedAtMs,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ToolKind = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Command = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? DurationMs = null);
 
 internal sealed record ChildTranscriptSnapshot(
     string ChildId,
@@ -35,38 +43,153 @@ internal sealed record ChildTranscriptSnapshot(
     bool Truncated,
     IReadOnlyList<ChildTranscriptEntry> Entries);
 
+internal sealed record ChildTranscriptUpdate(
+    string ChildId,
+    long LatestSeq,
+    long UpdatedAtMs);
+
+internal sealed record ListSubagentsArgs(
+    [property: JsonRequired] string ParentSessionId,
+    string? Machine = null,
+    int Limit = AgentsTranscriptFeature.DefaultSubagentsLimit);
+
+internal sealed record SessionSubagentSummary(
+    string ChildId,
+    string ItemId,
+    string Title,
+    string? Description,
+    string State,
+    string? StopReason,
+    string? Error,
+    long Seq,
+    long UpdatedAtMs,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Provider = null);
+
+internal sealed record SessionSubagentsSnapshot(
+    string ParentSessionId,
+    IReadOnlyList<SessionSubagentSummary> Subagents);
+
+internal sealed record SessionSubagentsUpdate(
+    string ParentSessionId,
+    long LatestSeq,
+    long UpdatedAtMs);
+
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 [JsonSerializable(typeof(ReadChildTranscriptArgs))]
 [JsonSerializable(typeof(ChildTranscriptEntry))]
 [JsonSerializable(typeof(ChildTranscriptSnapshot))]
+[JsonSerializable(typeof(ChildTranscriptUpdate))]
+[JsonSerializable(typeof(ListSubagentsArgs))]
+[JsonSerializable(typeof(SessionSubagentSummary))]
+[JsonSerializable(typeof(SessionSubagentsSnapshot))]
+[JsonSerializable(typeof(SessionSubagentsUpdate))]
 internal sealed partial class AgentsTranscriptJson : JsonSerializerContext;
 
 /// <summary>
-/// Bounded, summarized child/sub-agent transcript preview (<c>agents/readChildTranscript</c>) for the non-chat
-/// Agents panel. Never exposes raw Chat <c>rows/*</c> streams or unbounded payloads.
+/// Bounded, live-updating child/sub-agent transcript reader (<c>agents/readChildTranscript</c>),
+/// native sub-agent lister (<c>agents/listSubagents</c>), and push invalidation topics
+/// (<c>agents-childTranscript</c>, <c>agents-subagents</c>) for the non-chat Agents panel.
+/// Never exposes raw Chat <c>rows/*</c> streams or unbounded payloads, and performs zero work when idle.
 /// </summary>
-internal sealed class AgentsTranscriptFeature(
-    IAppDatabase db,
-    EngineRuntime engine,
-    SessionStore sessions,
-    IAgentLauncher launcher,
-    RemoteConnections? connections = null) : IFeature
+internal sealed partial class AgentsTranscriptFeature : IFeature, IDisposable
 {
-    internal const int DefaultLimit = 40;
-    internal const int MaxLimit = 100;
-    internal const int MaxEntryChars = 1000;
-    internal const int MaxPayloadBytes = 64 * 1024;
-    internal const long MaxProviderTailBytes = 512L * 1024;
+    internal const string ChildTranscriptTopic = "agents-childTranscript";
+    internal const int DefaultLimit = 200;
+    internal const int MaxLimit = 400;
+    internal const int MaxEntryChars = 8000;
+    internal const int MaxPayloadBytes = 512 * 1024;
+    internal const long MaxProviderTailBytes = 2L * 1024 * 1024;
+    private const long DeltaCoalesceMs = 250;
 
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
-    public void Register(ICallRegistry calls) =>
+    private readonly IAppDatabase _db;
+    private readonly EngineRuntime _engine;
+    private readonly SessionStore _sessions;
+    private readonly IAgentLauncher _launcher;
+    private readonly RemoteConnections? _connections;
+    private readonly ITopics? _topics;
+    private readonly LiveHub? _hub;
+    private readonly AgentsRemoteTopicBridge? _remoteBridge;
+    private readonly Lock _deltaGate = new();
+    private readonly Dictionary<string, long> _lastDeltaPublishMs = new(StringComparer.Ordinal);
+    private bool _disposed;
+
+    public AgentsTranscriptFeature(
+        IAppDatabase db,
+        EngineRuntime engine,
+        SessionStore sessions,
+        IAgentLauncher launcher,
+        RemoteConnections? connections = null,
+        ITopics? topics = null,
+        LiveHub? hub = null,
+        Func<string, string, string, CancellationToken, IAsyncEnumerable<JsonElement>>? openRemoteTopic = null)
+    {
+        _db = db;
+        _engine = engine;
+        _sessions = sessions;
+        _launcher = launcher;
+        _connections = connections;
+        _topics = topics;
+        _hub = hub;
+        if (_topics is not null && (_connections is not null || openRemoteTopic is not null))
+            _remoteBridge = new AgentsRemoteTopicBridge(_db, _topics, _connections, openRemoteTopic);
+        if (_hub is not null && _topics is not null)
+            _hub.Committed += OnRowsCommitted;
+        if (_topics is not null)
+            _topics.Unsubscribed += OnTopicUnsubscribed;
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        if (_hub is not null) _hub.Committed -= OnRowsCommitted;
+        if (_topics is not null) _topics.Unsubscribed -= OnTopicUnsubscribed;
+        _remoteBridge?.Dispose();
+        lock (_deltaGate) _lastDeltaPublishMs.Clear();
+    }
+
+    public void Register(ICallRegistry calls)
+    {
         calls.Read(
             "agents",
             "readChildTranscript",
             AgentsTranscriptJson.Default.ReadChildTranscriptArgs,
             AgentsTranscriptJson.Default.ChildTranscriptSnapshot,
             ReadChildTranscriptAsync);
+        calls.Read(
+            "agents",
+            "listSubagents",
+            AgentsTranscriptJson.Default.ListSubagentsArgs,
+            AgentsTranscriptJson.Default.SessionSubagentsSnapshot,
+            ListSubagentsAsync);
+        calls.Topic(
+            ChildTranscriptTopic,
+            AgentsTranscriptJson.Default.ChildTranscriptUpdate,
+            update => update.ChildId,
+            (key, call) =>
+            {
+                OnTopicSubscribed(ChildTranscriptTopic, key, call);
+                return [];
+            });
+        calls.Topic(
+            SubagentsTopic,
+            AgentsTranscriptJson.Default.SessionSubagentsUpdate,
+            update => update.ParentSessionId,
+            (key, call) =>
+            {
+                OnTopicSubscribed(SubagentsTopic, key, call);
+                return [];
+            });
+    }
+
+    internal void OnTopicSubscribed(string topic, string? key, CallContext call)
+    {
+        if (call.Peer is not OwnerPeer)
+            throw new CallFailed("Owner access is required.", "forbidden");
+        _remoteBridge?.TryEnsureSubscribed(topic, key);
+    }
 
     internal async Task<ChildTranscriptSnapshot> ReadChildTranscriptAsync(
         ReadChildTranscriptArgs args, CallContext call)
@@ -81,12 +204,157 @@ internal sealed class AgentsTranscriptFeature(
         var parentId = args.ParentSessionId.Trim();
         var childId = args.ChildId.Trim();
         var limit = Math.Clamp(args.Limit <= 0 ? DefaultLimit : args.Limit, 1, MaxLimit);
+        var beforeSeq = args.BeforeSeq is > 0 ? args.BeforeSeq : null;
 
         var targetMachine = ResolveRemoteTarget(args.Machine, parentId, childId);
         if (targetMachine is not null)
-            return await ReadRemoteAsync(targetMachine, parentId, childId, limit, call.Cancellation).ConfigureAwait(false);
+            return await ReadRemoteAsync(targetMachine, parentId, childId, limit, beforeSeq, call.Cancellation).ConfigureAwait(false);
 
-        return ReadLocal(parentId, childId, limit, call.Cancellation);
+        return ReadLocal(parentId, childId, limit, beforeSeq, call.Cancellation);
+    }
+
+    private void OnRowsCommitted(string sessionId, IReadOnlyList<StoredRow> rows)
+    {
+        if (_topics is null || rows.Count == 0)
+            return;
+
+        if (_topics.HasSubscribers(ChildTranscriptTopic, sessionId))
+            PublishSessionRowsUpdate(sessionId, rows);
+
+        long latestSubagentSeq = 0;
+        long latestSubagentAt = 0;
+        var hasSubagentRow = false;
+
+        foreach (var row in rows)
+        {
+            if (row.Kind != RowKind.Subagent) continue;
+            hasSubagentRow = true;
+            if (row.Seq >= latestSubagentSeq)
+            {
+                latestSubagentSeq = row.Seq;
+                latestSubagentAt = row.CreatedAt;
+            }
+            foreach (var candidate in ExtractSubagentChildIds(sessionId, row))
+            {
+                if (_topics.HasSubscribers(ChildTranscriptTopic, candidate))
+                    PublishUpdate(candidate, row.Seq, row.CreatedAt);
+            }
+        }
+
+        if (hasSubagentRow && _topics.HasSubscribers(SubagentsTopic, sessionId))
+            PublishSubagentsUpdate(sessionId, latestSubagentSeq, latestSubagentAt);
+    }
+
+    private void PublishSessionRowsUpdate(string sessionId, IReadOnlyList<StoredRow> rows)
+    {
+        long latestSeq = 0;
+        long latestAt = 0;
+        var hasRelevant = false;
+        var hasCommitted = false;
+
+        foreach (var row in rows)
+        {
+            var isCommitted = row.Kind is RowKind.User or RowKind.Message or RowKind.Tool or RowKind.Error or RowKind.Turn;
+            if (!isCommitted && row.Kind != RowKind.Delta) continue;
+            hasRelevant = true;
+            hasCommitted |= isCommitted;
+            if (row.Seq >= latestSeq)
+            {
+                latestSeq = row.Seq;
+                latestAt = row.CreatedAt;
+            }
+        }
+
+        if (!hasRelevant) return;
+
+        var now = Environment.TickCount64;
+        if (!hasCommitted)
+        {
+            lock (_deltaGate)
+            {
+                if (_lastDeltaPublishMs.TryGetValue(sessionId, out var prev) && now - prev < DeltaCoalesceMs)
+                    return;
+                _lastDeltaPublishMs[sessionId] = now;
+            }
+        }
+        else
+        {
+            lock (_deltaGate) _lastDeltaPublishMs[sessionId] = now;
+        }
+
+        PublishUpdate(sessionId, latestSeq, latestAt);
+    }
+
+    private void PublishUpdate(string childId, long latestSeq, long updatedAtMs)
+    {
+        if (_topics is null) return;
+        var json = JsonSerializer.Serialize(
+            new ChildTranscriptUpdate(childId, latestSeq, updatedAtMs),
+            AgentsTranscriptJson.Default.ChildTranscriptUpdate);
+        _topics.Publish(ChildTranscriptTopic, childId, json);
+    }
+
+    private void PublishSubagentsUpdate(string parentSessionId, long latestSeq, long updatedAtMs)
+    {
+        if (_topics is null) return;
+        var json = JsonSerializer.Serialize(
+            new SessionSubagentsUpdate(parentSessionId, latestSeq, updatedAtMs),
+            AgentsTranscriptJson.Default.SessionSubagentsUpdate);
+        _topics.Publish(SubagentsTopic, parentSessionId, json);
+    }
+
+    private void OnTopicUnsubscribed(string topic, string? key)
+    {
+        if (key is not null && _topics?.HasSubscribers(topic, key) == true)
+            return;
+        if (key is null && _topics is Topics.Topics concreteTopics && concreteTopics.HasSubscribers(topic))
+            return;
+
+        if (topic == ChildTranscriptTopic)
+        {
+            _remoteBridge?.Stop(topic, key);
+            lock (_deltaGate)
+            {
+                if (key is null) _lastDeltaPublishMs.Clear();
+                else _lastDeltaPublishMs.Remove(key);
+            }
+        }
+        else if (topic == SubagentsTopic)
+        {
+            _remoteBridge?.Stop(topic, key);
+        }
+    }
+
+    private static IEnumerable<string> ExtractSubagentChildIds(string parentSessionId, StoredRow row)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var isHelper = row.Payload.ValueKind == JsonValueKind.Object &&
+            row.Payload.TryGetProperty("helper", out var helperEl) &&
+            helperEl.ValueKind == JsonValueKind.True;
+
+        if (isHelper)
+        {
+            if (AgentsTranscriptRows.GetString(row.Payload, "sessionId") is { Length: > 0 } helperSid && seen.Add(helperSid))
+                yield return helperSid;
+            yield break;
+        }
+
+        if (row.ItemId is { Length: > 0 } itemId)
+        {
+            var normalized = ProviderTranscriptRegistry.NormalizeChildSessionId(itemId);
+            if (normalized.Length > 0 && seen.Add(normalized))
+                yield return normalized;
+            if (seen.Add(itemId))
+                yield return itemId;
+        }
+
+        if (row.Payload.ValueKind == JsonValueKind.Object &&
+            AgentsTranscriptRows.GetString(row.Payload, "sessionId") is { Length: > 0 } payloadSid &&
+            !string.Equals(payloadSid, parentSessionId, StringComparison.Ordinal) &&
+            seen.Add(payloadSid))
+        {
+            yield return payloadSid;
+        }
     }
 
     private string? ResolveRemoteTarget(string? requestedMachine, string parentId, string childId)
@@ -95,49 +363,70 @@ internal sealed class AgentsTranscriptFeature(
         {
             var trimmed = requestedMachine.Trim();
             if (!string.Equals(trimmed, "local", StringComparison.OrdinalIgnoreCase) &&
-                !string.Equals(trimmed, engine.Machine, StringComparison.Ordinal))
+                !string.Equals(trimmed, _engine.Machine, StringComparison.Ordinal))
                 return trimmed;
         }
 
-        if (sessions.Get(childId)?.Machine is { Length: > 0 } childRoute)
+        if (!string.IsNullOrEmpty(childId) && _sessions.Get(childId)?.Machine is { Length: > 0 } childRoute)
             return childRoute;
-        if (sessions.Get(parentId)?.Machine is { Length: > 0 } parentRoute)
+        if (_sessions.Get(parentId)?.Machine is { Length: > 0 } parentRoute)
             return parentRoute;
 
         return null;
     }
 
     private async Task<ChildTranscriptSnapshot> ReadRemoteAsync(
-        string targetMachine, string parentId, string childId, int limit, CancellationToken ct)
+        string targetMachine, string parentId, string childId, int limit, long? beforeSeq, CancellationToken ct)
     {
-        var remote = connections?.ByName(targetMachine) ?? TryByEngineMachine(targetMachine);
-        if (remote is not null)
+        Exception? disconnectError = null;
+        RemoteMachine? remote = null;
+        try
         {
-            var remoteArgs = JsonSerializer.SerializeToElement(
-                new ReadChildTranscriptArgs(parentId, childId, null, limit),
-                AgentsTranscriptJson.Default.ReadChildTranscriptArgs);
-            var raw = await remote.CallAsync("agents", "readChildTranscript", remoteArgs, false, ct).ConfigureAwait(false);
-            return raw.Deserialize(AgentsTranscriptJson.Default.ChildTranscriptSnapshot)
-                ?? throw new CallFailed("Remote machine returned an invalid child transcript snapshot.");
+            remote = _connections?.ByName(targetMachine) ?? TryByEngineMachine(targetMachine);
+        }
+        catch (MachineUnreachable error)
+        {
+            disconnectError = error;
         }
 
-        // Offline fallback: summarize from cached remote_rows if this child's rows were previously cached.
-        var cached = TryReadCachedRemoteRows(targetMachine, parentId, childId, limit, ct);
+        if (remote is not null)
+        {
+            try
+            {
+                var remoteArgs = JsonSerializer.SerializeToElement(
+                    new ReadChildTranscriptArgs(parentId, childId, null, limit, beforeSeq),
+                    AgentsTranscriptJson.Default.ReadChildTranscriptArgs);
+                var raw = await remote.CallAsync("agents", "readChildTranscript", remoteArgs, false, ct).ConfigureAwait(false);
+                _remoteBridge?.ReattachDisconnected(isSocketOpen: true, routeFilter: remote.Name);
+                return raw.Deserialize(AgentsTranscriptJson.Default.ChildTranscriptSnapshot)
+                    ?? throw new CallFailed("Remote machine returned an invalid child transcript snapshot.");
+            }
+            catch (Exception error) when (!ct.IsCancellationRequested &&
+                error is MachineUnreachable or IOException or WebSocketException or ObjectDisposedException)
+            {
+                disconnectError = error;
+            }
+        }
+
+        // Offline fallback: summarize from cached remote_rows if this child's rows or sub-agent metadata were cached.
+        var cached = TryReadCachedRemoteRows(targetMachine, parentId, childId, limit, beforeSeq, ct);
         if (cached is not null) return cached;
 
-        throw new MachineUnreachable(targetMachine, "Remote machine is disconnected.");
+        if (disconnectError is MachineUnreachable unreachable)
+            throw unreachable;
+        throw new MachineUnreachable(targetMachine, disconnectError?.Message ?? "Remote machine is disconnected.", disconnectError);
     }
 
     private RemoteMachine? TryByEngineMachine(string machine)
     {
-        try { return connections?.ByEngineMachine(db, machine); }
+        try { return _connections?.ByEngineMachine(_db, machine); }
         catch (KeyNotFoundException) { return null; }
     }
 
-    private ChildTranscriptSnapshot ReadLocal(string parentId, string childId, int limit, CancellationToken ct)
+    private ChildTranscriptSnapshot ReadLocal(string parentId, string childId, int limit, long? beforeSeq, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        using var scope = db.OpenSnapshot(ct);
+        using var scope = _db.OpenSnapshot(ct);
 
         var sessionChild = scope.QueryFirst("""
             SELECT s.session_id, CAST(s.title AS BLOB), COALESCE(e.activity_state, e.state, 'idle'), s.agent, s.acp_session_id
@@ -151,7 +440,7 @@ internal sealed class AgentsTranscriptFeature(
                 r.IsNull(2) ? "idle" : r.Text(2),
                 r.IsNull(3) ? null : r.Text(3),
                 r.IsNull(4) ? null : r.Text(4)),
-            new SqlArg("$child", childId), new("$parent", parentId), new("$machine", engine.Machine));
+            new SqlArg("$child", childId), new("$parent", parentId), new("$machine", _engine.Machine));
 
         if (sessionChild is null)
         {
@@ -166,19 +455,19 @@ internal sealed class AgentsTranscriptFeature(
                     r.IsNull(2) ? "idle" : r.Text(2),
                     r.IsNull(3) ? null : r.Text(3),
                     r.IsNull(4) ? null : r.Text(4)),
-                new SqlArg("$child", childId), new("$parent", parentId), new("$machine", engine.Machine));
+                new SqlArg("$child", childId), new("$parent", parentId), new("$machine", _engine.Machine));
         }
 
-        var subagentRow = ReadSubagentRow(scope, parentId, childId);
+        var subagentRow = ReadSubagentRow(scope, "rows", null, parentId, childId);
         if (sessionChild is null && subagentRow is null)
             throw new CallFailed("Child agent was not found for this parent session.", "not_found");
 
-        var title = sessionChild?.Title ?? subagentRow?.Title;
+        var title = !string.IsNullOrWhiteSpace(sessionChild?.Title) ? sessionChild.Title : subagentRow?.Title;
         var state = sessionChild?.State ?? subagentRow?.State ?? "idle";
 
         // 1. Prefer summarized session rows stored in SQLite for this child session.
-        var fromRows = ReadRowsSummary(scope, "rows", null, childId, limit, ct);
-        if (fromRows.Entries.Count > 0)
+        var fromRows = AgentsTranscriptRows.ReadRowsSummary(scope, "rows", null, childId, limit, beforeSeq, ct);
+        if (fromRows.Entries.Count > 0 || beforeSeq is not null)
         {
             return new ChildTranscriptSnapshot(
                 childId, parentId, title, state, "session_rows",
@@ -189,10 +478,10 @@ internal sealed class AgentsTranscriptFeature(
         var providerResult = TryReadProviderChildTranscript(scope, parentId, childId, sessionChild, subagentRow, limit, ct);
         if (providerResult is not null)
         {
-            var projected = ProjectTranscriptEntries(providerResult.Entries);
+            var projected = AgentsTranscriptRows.ProjectTranscriptEntries(providerResult.Entries);
             return new ChildTranscriptSnapshot(
-                childId, parentId, title ?? providerResult.DerivedTitle, state, "provider_transcript",
-                providerResult.TotalSeen, providerResult.Truncated, projected);
+                childId, parentId, string.IsNullOrWhiteSpace(title) ? providerResult.DerivedTitle : title, state, "provider_transcript",
+                providerResult.TotalSeen, providerResult.Truncated || projected.Count < providerResult.Entries.Count, projected);
         }
 
         // 3. Fall back to subagent card metadata when no transcript file exists yet.
@@ -209,170 +498,42 @@ internal sealed class AgentsTranscriptFeature(
     }
 
     private ChildTranscriptSnapshot? TryReadCachedRemoteRows(
-        string routeOrMachine, string parentId, string childId, int limit, CancellationToken ct)
+        string routeOrMachine, string parentId, string childId, int limit, long? beforeSeq, CancellationToken ct)
     {
-        using var scope = db.OpenSnapshot(ct);
-        var machine = scope.QueryFirst("""
-            SELECT machine FROM remote_history
-            WHERE session_id=$child AND (route_machine=$target OR machine=$target)
-            LIMIT 1
-            """, r => r.Text(0), new SqlArg("$child", childId), new("$target", routeOrMachine));
-        if (machine is null) return null;
-
-        var info = sessions.Get(scope, childId);
-        if (info is not null && info.ParentSessionId != parentId)
-            throw new CallFailed("Child agent was not found for this parent session.", "not_found");
-
-        var summary = ReadRowsSummary(scope, "remote_rows", machine, childId, limit, ct);
-        return new ChildTranscriptSnapshot(
-            childId, parentId, info?.Title, "idle",
-            summary.Entries.Count > 0 ? "session_rows" : "unavailable",
-            summary.Total, summary.Truncated, summary.Entries);
-    }
-
-    private static (List<ChildTranscriptEntry> Entries, int Total, bool Truncated) ReadRowsSummary(
-        IReadScope scope, string table, string? remoteMachine, string sessionId, int limit, CancellationToken ct)
-    {
-        var whereMachine = remoteMachine is null ? "" : "machine=$machine AND ";
-        var args = remoteMachine is null
-            ? new SqlArg[] { new("$session", sessionId), new("$limit", limit + 1) }
-            : [new("$machine", remoteMachine), new("$session", sessionId), new("$limit", limit + 1)];
-
-        var rawRows = scope.Query($"""
-            SELECT seq, kind, payload, created_at FROM {table}
-            WHERE {whereMachine}session_id=$session AND kind IN ('user','message','tool','error')
-            ORDER BY seq DESC
-            LIMIT $limit
-            """, r => (Seq: r.Long(0), Kind: r.Text(1), Payload: r.Text(2), CreatedAt: r.Long(3)), args);
-
-        var queryTruncated = rawRows.Count > limit;
-        var truncated = queryTruncated;
-        if (queryTruncated) rawRows.RemoveAt(rawRows.Count - 1);
-        rawRows.Reverse();
-
-        var entries = new List<ChildTranscriptEntry>(rawRows.Count);
-        var totalBytes = 0;
-        foreach (var row in rawRows)
+        using var scope = _db.OpenSnapshot(ct);
+        var childMachine = ResolveCachedRemoteMachine(scope, routeOrMachine, childId);
+        if (childMachine is not null)
         {
-            ct.ThrowIfCancellationRequested();
-            if (SummarizeRow(row.Seq, row.Kind, row.Payload, row.CreatedAt) is not { } entry)
-                continue;
-            var entryBytes = Encoding.UTF8.GetByteCount(entry.Text) + 128;
-            if (entries.Count > 0 && totalBytes + entryBytes > MaxPayloadBytes)
+            var info = _sessions.Get(scope, childId);
+            if (info is not null && info.ParentSessionId != parentId)
+                throw new CallFailed("Child agent was not found for this parent session.", "not_found");
+
+            var summary = AgentsTranscriptRows.ReadRowsSummary(scope, "remote_rows", childMachine, childId, limit, beforeSeq, ct);
+            if (summary.Entries.Count > 0 || info is not null)
             {
-                truncated = true;
-                break;
-            }
-            entries.Add(entry);
-            totalBytes += entryBytes;
-        }
-
-        var total = entries.Count;
-        if (truncated)
-        {
-            var countArgs = remoteMachine is null
-                ? new SqlArg[] { new("$session", sessionId) }
-                : [new("$machine", remoteMachine), new("$session", sessionId)];
-            var rowCount = scope.QueryFirst($"""
-                SELECT COUNT(*) FROM {table}
-                WHERE {whereMachine}session_id=$session AND kind IN ('user','message','tool','error')
-                """, r => r.Long(0), countArgs);
-            total = (int)Math.Min(int.MaxValue, Math.Max(rowCount, entries.Count));
-        }
-
-        return (entries, total, truncated);
-    }
-
-    private static ChildTranscriptEntry? SummarizeRow(long seq, string kind, string payloadJson, long createdAtMs)
-    {
-        JsonDocument doc;
-        try { doc = JsonDocument.Parse(payloadJson); }
-        catch (JsonException) { return null; }
-
-        using (doc)
-        {
-            var p = doc.RootElement;
-            if (p.ValueKind != JsonValueKind.Object) return null;
-
-            switch (kind)
-            {
-                case "user":
-                    {
-                        var text = p.TryGetProperty("text", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() : null;
-                        if (string.IsNullOrWhiteSpace(text)) return null;
-                        return new ChildTranscriptEntry(seq, "user", ProviderTranscriptRegistry.Clip(text, MaxEntryChars), null, null, createdAtMs);
-                    }
-                case "message":
-                    {
-                        var text = ExtractMessageText(p);
-                        if (string.IsNullOrWhiteSpace(text)) return null;
-                        return new ChildTranscriptEntry(seq, "assistant", ProviderTranscriptRegistry.Clip(text, MaxEntryChars), null, null, createdAtMs);
-                    }
-                case "tool":
-                    {
-                        var toolName = GetString(p, "title") ?? GetString(p, "kind") ?? "tool";
-                        var toolState = GetString(p, "state");
-                        var summary = GetString(p, "summary") ?? GetString(p, "path") ?? toolName;
-                        return new ChildTranscriptEntry(seq, "tool", ProviderTranscriptRegistry.Clip(summary, 400), toolName, toolState, createdAtMs);
-                    }
-                case "error":
-                    {
-                        var message = GetString(p, "message");
-                        if (string.IsNullOrWhiteSpace(message)) return null;
-                        return new ChildTranscriptEntry(seq, "error", ProviderTranscriptRegistry.Clip(message, MaxEntryChars), null, null, createdAtMs);
-                    }
-                default:
-                    return null;
+                return new ChildTranscriptSnapshot(
+                    childId, parentId, info?.Title, "idle",
+                    summary.Entries.Count > 0 ? "session_rows" : "unavailable",
+                    summary.Total, summary.Truncated, summary.Entries);
             }
         }
-    }
 
-    private static string ExtractMessageText(JsonElement payload)
-    {
-        if (payload.TryGetProperty("text", out var plain) && plain.ValueKind == JsonValueKind.String &&
-            !string.IsNullOrWhiteSpace(plain.GetString()))
-            return plain.GetString()!;
-
-        if (!payload.TryGetProperty("blocks", out var blocks) || blocks.ValueKind != JsonValueKind.Array)
-            return string.Empty;
-
-        var builder = new StringBuilder();
-        CollectBlockText(blocks, builder, MaxEntryChars + 64);
-        return builder.ToString().Trim();
-    }
-
-    private static void CollectBlockText(JsonElement node, StringBuilder builder, int limit)
-    {
-        if (builder.Length >= limit) return;
-        switch (node.ValueKind)
+        // Also check cached native sub-agent card metadata stored under the parent in remote_rows.
+        var parentMachine = ResolveCachedRemoteMachine(scope, routeOrMachine, parentId);
+        if (parentMachine is not null)
         {
-            case JsonValueKind.Array:
-                foreach (var item in node.EnumerateArray())
-                {
-                    CollectBlockText(item, builder, limit);
-                    if (builder.Length >= limit) return;
-                }
-                break;
-            case JsonValueKind.Object:
-                if (node.TryGetProperty("value", out var val) && val.ValueKind == JsonValueKind.String)
-                {
-                    if (builder.Length > 0 && !char.IsWhiteSpace(builder[^1])) builder.Append(' ');
-                    builder.Append(val.GetString());
-                    return;
-                }
-                foreach (var prop in node.EnumerateObject())
-                {
-                    if (prop.Name is "parts" or "items" or "rows" or "cells" or "blocks" or "code")
-                        CollectBlockText(prop.Value, builder, limit);
-                    else if (prop.Name == "text" && prop.Value.ValueKind == JsonValueKind.String)
-                    {
-                        if (builder.Length > 0 && !char.IsWhiteSpace(builder[^1])) builder.Append(' ');
-                        builder.Append(prop.Value.GetString());
-                    }
-                    if (builder.Length >= limit) return;
-                }
-                break;
+            var subagentRow = ReadSubagentRow(scope, "remote_rows", parentMachine, parentId, childId);
+            if (subagentRow is not null)
+            {
+                var entries = BuildSubagentMetadataEntries(subagentRow);
+                return new ChildTranscriptSnapshot(
+                    childId, parentId, subagentRow.Title, subagentRow.State,
+                    entries.Count > 0 ? "subagent_summary" : "unavailable",
+                    entries.Count, false, entries);
+            }
         }
+
+        return null;
     }
 
     private TranscriptReadResult? TryReadProviderChildTranscript(
@@ -392,7 +553,7 @@ internal sealed class AgentsTranscriptFeature(
         var agentId = sessionChild?.Agent ?? parent.Agent;
         if (string.IsNullOrWhiteSpace(agentId)) return null;
 
-        var descriptor = launcher.Agents.FirstOrDefault(a =>
+        var descriptor = _launcher.Agents.FirstOrDefault(a =>
             string.Equals(a.Id, agentId, StringComparison.OrdinalIgnoreCase) ||
             string.Equals(a.VendorFamily, agentId, StringComparison.OrdinalIgnoreCase));
         if (descriptor is null) return null;
@@ -411,7 +572,8 @@ internal sealed class AgentsTranscriptFeature(
         var providerHome = AccountContext.ConfigHome(family, env);
         if (string.IsNullOrWhiteSpace(providerHome) || !Directory.Exists(providerHome)) return null;
 
-        var nativeChildId = sessionChild?.AcpSessionId ?? subagentRow?.ItemId ?? childId;
+        var rawNativeId = sessionChild?.AcpSessionId ?? subagentRow?.ItemId ?? childId;
+        var nativeChildId = ProviderTranscriptRegistry.NormalizeChildSessionId(rawNativeId);
         var adapter = ProviderTranscriptRegistry.ForVendorFamily(family);
         var path = adapter.DiscoverChildTranscript(providerHome, parent.Acp ?? "", nativeChildId, ct);
         if (path is null || !File.Exists(path)) return null;
@@ -419,70 +581,5 @@ internal sealed class AgentsTranscriptFeature(
         return adapter.ReadEntries(path, expectedSessionId: null, limit, MaxProviderTailBytes, MaxEntryChars, ct);
     }
 
-    private static List<ChildTranscriptEntry> ProjectTranscriptEntries(IReadOnlyList<ImportedTranscriptEntry> entries)
-    {
-        var list = new List<ChildTranscriptEntry>(entries.Count);
-        var totalBytes = 0;
-        long seq = 1;
-        foreach (var entry in entries)
-        {
-            var clipped = ProviderTranscriptRegistry.Clip(entry.Text, MaxEntryChars);
-            var bytes = Encoding.UTF8.GetByteCount(clipped) + 128;
-            if (list.Count > 0 && totalBytes + bytes > MaxPayloadBytes) break;
-            list.Add(new ChildTranscriptEntry(seq++, entry.Role, clipped, entry.ToolName, entry.ToolState, entry.TimestampMs));
-            totalBytes += bytes;
-        }
-        return list;
-    }
-
-    private static SubagentMetadata? ReadSubagentRow(IReadScope scope, string parentId, string childId)
-    {
-        var row = scope.QueryFirst("""
-            SELECT seq, item_id, payload, created_at FROM rows
-            WHERE session_id=$parent AND kind='subagent'
-              AND (item_id=$child OR json_extract(payload,'$.sessionId')=$child)
-            ORDER BY seq DESC LIMIT 1
-            """, r => (Seq: r.Long(0), ItemId: r.IsNull(1) ? childId : r.Text(1), Payload: r.Text(2), CreatedAt: r.Long(3)),
-            new SqlArg("$parent", parentId), new("$child", childId));
-        if (row.Payload is null) return null;
-
-        try
-        {
-            using var doc = JsonDocument.Parse(row.Payload);
-            var p = doc.RootElement;
-            return new SubagentMetadata(
-                row.Seq,
-                row.ItemId,
-                GetString(p, "title"),
-                GetString(p, "description"),
-                GetString(p, "state") ?? "idle",
-                GetString(p, "stopReason"),
-                GetString(p, "error"),
-                row.CreatedAt);
-        }
-        catch (JsonException)
-        {
-            return null;
-        }
-    }
-
-    private static List<ChildTranscriptEntry> BuildSubagentMetadataEntries(SubagentMetadata meta)
-    {
-        var entries = new List<ChildTranscriptEntry>();
-        if (!string.IsNullOrWhiteSpace(meta.Description))
-            entries.Add(new ChildTranscriptEntry(meta.Seq, "status", ProviderTranscriptRegistry.Clip(meta.Description, MaxEntryChars), null, meta.State, meta.CreatedAtMs));
-        if (!string.IsNullOrWhiteSpace(meta.Error))
-            entries.Add(new ChildTranscriptEntry(meta.Seq + 1, "error", ProviderTranscriptRegistry.Clip(meta.Error, MaxEntryChars), null, "failed", meta.CreatedAtMs));
-        else if (entries.Count == 0 && !string.IsNullOrWhiteSpace(meta.StopReason))
-            entries.Add(new ChildTranscriptEntry(meta.Seq, "status", $"Finished ({meta.StopReason})", null, meta.State, meta.CreatedAtMs));
-        return entries;
-    }
-
-    private static string? GetString(JsonElement element, string property) =>
-        element.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.String
-            ? value.GetString()
-            : null;
-
     private sealed record ChildRecord(string Id, string? Title, string State, string? Agent, string? AcpSessionId);
-    private sealed record SubagentMetadata(long Seq, string ItemId, string? Title, string? Description, string State, string? StopReason, string? Error, long CreatedAtMs);
 }

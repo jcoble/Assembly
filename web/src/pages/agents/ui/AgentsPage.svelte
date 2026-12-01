@@ -1,7 +1,8 @@
 <!--
   AgentsPage.svelte — Right-panel Agents tab with Session, Workflows, Messages, and Inbox subviews.
   Composes Workflows & Inbox via Strategy C snippet props from app/layout/WorkbenchRightPanel.
-  Helper transcripts open directly in native GPUIKit Chat (web/ never touches Chat rows/*).
+  Sub-agent transcripts stream live via `agents/readChildTranscript` + `agents-childTranscript`
+  (web/ never touches Chat `rows/*`) and can jump directly into native GPUIKit Chat via Open chat.
 -->
 <script lang="ts">
   import { untrack, type Snippet } from 'svelte';
@@ -10,6 +11,7 @@
   import MessageSquare from '@lucide/svelte/icons/message-square';
   import Workflow from '@lucide/svelte/icons/workflow';
 
+  import { isMachineConnected, machineDirectoryStore } from '@/entities/machine';
   import {
     childrenOfSession,
     needsForSession,
@@ -22,31 +24,34 @@
     countAgentMailUnread,
     createAgentMailUnreadTracker
   } from '@/features/agent-mail';
-  import { engineStreamStore, isSocketAbort, socketConnectionStore } from '@/shared/api';
   import {
-    backendClockStore,
-    createAbortScope,
-    formatRelativeAge,
-    parseRemoteWorkspacePath
-  } from '@/shared/lib';
+    engineStreamStore,
+    isSocketAbort,
+    resolveSessionSource,
+    socketConnectionStore
+  } from '@/shared/api';
+  import { createAbortScope, parseRemoteWorkspacePath } from '@/shared/lib';
   import { workbenchNavigationStore } from '@/shared/routing';
   import { Button } from '@/shared/ui/button';
-  import * as Card from '@/shared/ui/card';
   import { Chip } from '@/shared/ui/chip';
   import { EmptyState } from '@/shared/ui/empty-state';
   import { PanelHeader } from '@/shared/ui/panel-header';
   import { ScrollArea } from '@/shared/ui/scroll-area';
   import { SegmentedControl } from '@/shared/ui/segmented-control';
   import {
-    readChildAgentTranscript,
-    type ChildTranscriptSnapshotDto
+    listSessionSubagents,
+    subscribeSessionSubagents,
+    type SessionSubagentDto
   } from '../api/agentsSocket';
   import {
     AGENT_STATUS_TONE,
     AGENT_STATUS_WORD,
-    agentActivityRowsFromSources
+    agentActivityRowsFromSources,
+    resolveEngineMirrorMachine,
+    type AgentActivityRow
   } from '../model/agentActivityModel';
   import AgentRow from './AgentRow.svelte';
+  import AgentTranscriptView from './AgentTranscriptView.svelte';
 
   interface WorkflowsTabContext {
     visible: boolean;
@@ -82,10 +87,44 @@
   let view = $state<'session' | 'workflows' | 'messages' | 'inbox'>('session');
   let selectedChildId = $state<string | null>(null);
   let inboxStepCountOverride = $state<number | null>(null);
-  let detailError = $state('');
-  let transcript = $state<ChildTranscriptSnapshotDto | null>(null);
-  let transcriptLoading = $state(false);
-  const transcriptScope = createAbortScope();
+  let nativeSubagents = $state<SessionSubagentDto[]>([]);
+  let resolvedRouteEngines = $state<Record<string, string>>({});
+
+  const subagentsScope = createAbortScope();
+  const routeResolveScope = createAbortScope();
+  let activeSubagentsKey = '';
+  let lastLoadedSubagentsKey = '';
+  let subagentsInFlight = false;
+  let subagentsQueued = false;
+  let subagentsRunSeq = 0;
+
+  async function refreshNativeSubagents(parentId: string, parentMachine: string | null): Promise<void> {
+    const key = `${parentId}:${parentMachine ?? ''}`;
+    if (subagentsInFlight) {
+      subagentsQueued = true;
+      return;
+    }
+    const runId = ++subagentsRunSeq;
+    subagentsInFlight = true;
+    try {
+      do {
+        subagentsQueued = false;
+        const signal = subagentsScope.next();
+        try {
+          const result = await listSessionSubagents(
+            { parentSessionId: parentId, machine: parentMachine },
+            { signal, key: `agents:listSubagents:${parentId}` }
+          );
+          if (signal.aborted || activeSubagentsKey !== key) return;
+          nativeSubagents = Array.isArray(result.subagents) ? result.subagents : [];
+        } catch (cause) {
+          if (signal.aborted || isSocketAbort(cause) || activeSubagentsKey !== key) return;
+        }
+      } while (subagentsQueued && activeSubagentsKey === key);
+    } finally {
+      if (subagentsRunSeq === runId) subagentsInFlight = false;
+    }
+  }
 
   const localMachine = $derived(socketConnectionStore.localEngineMachine);
   const selectedSession = $derived(sessionSelectionStore.selected);
@@ -93,14 +132,29 @@
   const root = $derived(selectedSession?.checkoutRoot ?? selectedSession?.root ?? '');
   const remoteRoot = $derived(parseRemoteWorkspacePath(root));
   const machine = $derived(selectedSession?.machine ?? remoteRoot?.machine ?? null);
+  const selectedSessionStatus = $derived(selectedSession?.status ?? '');
+  const selectedSessionUpdatedAt = $derived(String(selectedSession?.updatedAt ?? ''));
   const workflowRoot = $derived(remoteRoot?.path ?? root);
-  const resolvedSessionMachine = $derived(machine || localMachine || 'local');
+  const parentRouteMachine = $derived(
+    machine && machine !== 'local' && machine !== localMachine ? machine : null
+  );
+  const resolvedSessionEngineMachine = $derived(
+    parentRouteMachine
+      ? resolveEngineMirrorMachine({
+          candidate: parentRouteMachine,
+          localMachine,
+          resolvedByRoute: resolvedRouteEngines,
+          machines: machineDirectoryStore.list
+        })
+      : (localMachine || null)
+  );
+  const resolvedSessionMachine = $derived(resolvedSessionEngineMachine || localMachine || 'local');
 
   const unreadTracker = createAgentMailUnreadTracker(async (sessionRef, seenCuts, signal) => {
     return await countAgentMailUnread({ session: sessionRef, seenCuts }, { signal });
   });
 
-  // Watch Engine `sessions` stream while the Agents panel is open so live subagents stay current.
+  // Watch local Engine `sessions` stream while the Agents panel is open so live subagents stay current.
   $effect(() => {
     if (!visible || !localMachine) return;
     const targetMachine = localMachine;
@@ -112,16 +166,20 @@
     });
   });
 
-  // Track unread Agent Mail for the active session.
+  // Reset child selection ONLY on parent session switch (never when Engine mirror metadata resolves).
   $effect(() => {
-    const id = ownedId;
-    const mach = resolvedSessionMachine;
+    void ownedId;
+    void machine;
     untrack(() => {
       selectedChildId = null;
-      detailError = '';
-      transcript = null;
-      transcriptLoading = false;
-      transcriptScope.next();
+    });
+  });
+
+  // Track unread Agent Mail for the active session using its verified Engine machine ID.
+  $effect(() => {
+    const id = ownedId;
+    const mach = resolvedSessionEngineMachine;
+    untrack(() => {
       unreadTracker.select(id && mach ? { machine: mach, id } : null);
     });
   });
@@ -130,14 +188,77 @@
     untrack(() => {
       return () => {
         unreadTracker.dispose();
-        transcriptScope.dispose();
+        subagentsScope.dispose();
+        routeResolveScope.dispose();
       };
     })
   );
 
+  // Load and live-subscribe to provider-native sub-agents for the active parent session (local & remote).
+  $effect(() => {
+    if (!visible || view !== 'session' || !ownedId) {
+      untrack(() => {
+        activeSubagentsKey = '';
+        subagentsScope.next();
+      });
+      return;
+    }
+    const parentId = ownedId;
+    const parentMachine = machine;
+    const key = `${parentId}:${parentMachine ?? ''}`;
+    return untrack(() => {
+      if (lastLoadedSubagentsKey !== key) {
+        nativeSubagents = [];
+        lastLoadedSubagentsKey = key;
+      }
+      activeSubagentsKey = key;
+      subagentsInFlight = false;
+      subagentsQueued = false;
+      void refreshNativeSubagents(parentId, parentMachine);
+      const unsubscribe = subscribeSessionSubagents(
+        parentId,
+        () => {
+          if (activeSubagentsKey === key) {
+            void refreshNativeSubagents(parentId, parentMachine);
+          }
+        },
+        parentMachine
+      );
+      return () => {
+        unsubscribe();
+        subagentsScope.next();
+        if (activeSubagentsKey === key) activeSubagentsKey = '';
+      };
+    });
+  });
+
+  // Safety refresh when the parent session's status/timestamp changes while viewing Session agents.
+  let lastParentMetaRev = '';
+  $effect(() => {
+    if (!visible || view !== 'session' || !ownedId) {
+      untrack(() => {
+        lastParentMetaRev = '';
+      });
+      return;
+    }
+    const parentId = ownedId;
+    const parentMachine = machine;
+    const rev = `${parentId}:${selectedSessionStatus}:${selectedSessionUpdatedAt}`;
+    untrack(() => {
+      if (!lastParentMetaRev || !lastParentMetaRev.startsWith(`${parentId}:`)) {
+        lastParentMetaRev = rev;
+        return;
+      }
+      if (rev !== lastParentMetaRev) {
+        lastParentMetaRev = rev;
+        void refreshNativeSubagents(parentId, parentMachine);
+      }
+    });
+  });
+
   let lastMailRev = -1;
   $effect(() => {
-    if (!visible || view === 'messages') return;
+    if (!visible || view === 'messages' || !ownedId || !resolvedSessionEngineMachine) return;
     const rev = engineStreamStore.revision;
     untrack(() => {
       if (lastMailRev === -1) {
@@ -191,8 +312,8 @@
   ]);
 
   const engineChildren = $derived(
-    ownedId && resolvedSessionMachine
-      ? childrenOfSession({ machine: resolvedSessionMachine, id: ownedId })
+    ownedId && resolvedSessionEngineMachine
+      ? childrenOfSession({ machine: resolvedSessionEngineMachine, id: ownedId })
       : []
   );
 
@@ -202,6 +323,8 @@
           parentSessionId: ownedId,
           sessions: sessionDirectoryStore.list,
           engineChildren,
+          nativeSubagents,
+          parentMachine: machine,
           waitingSessionIds: openNeedSessionIds,
           localMachine
         })
@@ -209,71 +332,133 @@
   );
 
   const selectedRow = $derived(rows.find((row) => row.childId === selectedChildId) ?? null);
+  const selectedRowChildId = $derived(selectedRow?.childId ?? null);
+  const selectedRowRouteMachine = $derived(
+    selectedRow?.machine && selectedRow.machine !== 'local' && selectedRow.machine !== localMachine
+      ? selectedRow.machine
+      : null
+  );
+  const selectedChildEngineMachine = $derived(
+    selectedRowRouteMachine
+      ? resolveEngineMirrorMachine({
+          candidate: selectedRowRouteMachine,
+          localMachine,
+          resolvedByRoute: resolvedRouteEngines,
+          machines: machineDirectoryStore.list
+        })
+      : resolvedSessionEngineMachine
+  );
   const selectedChildNeeds = $derived(
-    selectedRow
-      ? needsForSession({ machine: selectedRow.machine ?? resolvedSessionMachine, id: selectedRow.childId })
+    selectedRowChildId && selectedChildEngineMachine
+      ? needsForSession({ machine: selectedChildEngineMachine, id: selectedRowChildId })
       : []
   );
 
-  $effect(() => {
-    const isShown = visible && view === 'session';
-    const parentId = ownedId;
-    const row = selectedRow;
-    if (!isShown || !parentId || !row) {
-      untrack(() => {
-        transcriptScope.next();
-        transcript = null;
-        transcriptLoading = false;
-      });
-      return;
-    }
-    const childId = row.childId;
-    const childMachine = row.machine ?? machine;
-    untrack(() => {
-      void loadChildTranscript(parentId, childId, childMachine);
-    });
-  });
+  // Primitive keys so remote route resolution and Engine mirror watches NEVER track `selectedRow` objects.
+  const remoteRoutesKey = $derived(
+    [...new Set([parentRouteMachine, selectedRowRouteMachine].filter((m): m is string => Boolean(m)))]
+      .sort()
+      .join('\0')
+  );
+  const remoteRoutesReachableKey = $derived(
+    remoteRoutesKey
+      ? remoteRoutesKey
+          .split('\0')
+          .map((route) => {
+            const entry = machineDirectoryStore.getByName(route);
+            return `${route}:${entry ? (isMachineConnected(entry) ? '1' : '0') : '?'}`;
+          })
+          .join('\0')
+      : ''
+  );
 
-  function openHelperChat(childId: string, childMachine: string | null, title: string): void {
-    detailError = '';
-    workbenchNavigationStore.jumpToSession({ id: childId, machine: childMachine, title });
-  }
-
-  async function loadChildTranscript(
-    parentSessionId: string,
-    childId: string,
-    childMachine: string | null
-  ): Promise<void> {
-    const signal = transcriptScope.next();
-    detailError = '';
-    transcriptLoading = true;
-    try {
-      const snapshot = await readChildAgentTranscript(
-        { parentSessionId, childId, machine: childMachine, limit: 40 },
-        { signal, key: `agents:childTranscript:${parentSessionId}:${childId}` }
-      );
-      if (signal.aborted || ownedId !== parentSessionId || selectedChildId !== childId) return;
-      transcript = snapshot;
-    } catch (cause) {
-      if (signal.aborted || isSocketAbort(cause)) return;
-      detailError = cause instanceof Error ? cause.message : String(cause);
-    } finally {
-      if (!signal.aborted && ownedId === parentSessionId && selectedChildId === childId) {
-        transcriptLoading = false;
+  async function resolveRemoteEngineRoutes(routes: readonly string[], signal: AbortSignal): Promise<void> {
+    for (const route of routes) {
+      if (signal.aborted) return;
+      const entry = machineDirectoryStore.getByName(route);
+      if (entry && !isMachineConnected(entry)) {
+        if (route in resolvedRouteEngines) {
+          const next = { ...resolvedRouteEngines };
+          delete next[route];
+          resolvedRouteEngines = next;
+        }
+        continue;
+      }
+      if (resolvedRouteEngines[route]) continue;
+      try {
+        const source = await resolveSessionSource(route, {
+          signal,
+          key: `agents:resolveSource:${route}`
+        });
+        if (signal.aborted) return;
+        const engineId = (source.machine ?? '').trim();
+        if (engineId && engineId !== 'local' && engineId !== localMachine && resolvedRouteEngines[route] !== engineId) {
+          resolvedRouteEngines = { ...resolvedRouteEngines, [route]: engineId };
+        }
+      } catch (cause) {
+        if (signal.aborted || isSocketAbort(cause)) return;
+        // Remote mirror is offline or not yet live: stay unmapped so watchScope never sends a route name.
       }
     }
   }
 
-  function transcriptRoleLabel(role: string, toolName: string | null | undefined = null): string {
-    if (role === 'tool') return toolName ? `Tool · ${toolName}` : 'Tool';
-    if (role === 'user') return 'Prompt';
-    if (role === 'assistant') return 'Agent';
-    if (role === 'system') return 'System';
-    return role || 'Entry';
+  $effect(() => {
+    if (!visible || !remoteRoutesKey) return;
+    void remoteRoutesReachableKey;
+    const routes = remoteRoutesKey.split('\0').filter(Boolean);
+    if (routes.length === 0) return;
+    return untrack(() => {
+      const signal = routeResolveScope.next();
+      void resolveRemoteEngineRoutes(routes, signal);
+      return () => {
+        routeResolveScope.next();
+      };
+    });
+  });
+
+  const remoteEngineMachinesKey = $derived.by(() => {
+    const ids = new Set<string>();
+    for (const candidate of [parentRouteMachine, selectedRowRouteMachine]) {
+      const engineId = resolveEngineMirrorMachine({
+        candidate,
+        localMachine,
+        resolvedByRoute: resolvedRouteEngines,
+        machines: machineDirectoryStore.list
+      });
+      if (engineId) ids.add(engineId);
+    }
+    return [...ids].sort().join('\0');
+  });
+
+  // Watch verified remote Engine mirror `sessions` streams (Engine machine IDs only, never raw route names).
+  $effect(() => {
+    if (!visible || !remoteEngineMachinesKey) return;
+    const targets = remoteEngineMachinesKey.split('\0').filter(Boolean);
+    if (targets.length === 0) return;
+    return untrack(() => {
+      const stops = targets.map((targetMachine) =>
+        engineStreamStore.watchScope({ machine: targetMachine, topic: 'sessions', key: null })
+      );
+      return () => {
+        for (const stop of stops) stop();
+      };
+    });
+  });
+
+  function openHelperChat(childId: string, childMachine: string | null, title: string): void {
+    workbenchNavigationStore.jumpToSession({ id: childId, machine: childMachine, title });
+  }
+
+  function selectAgentRow(row: AgentActivityRow): void {
+    if (row.isHelper) {
+      openHelperChat(row.childId, row.machine, row.label);
+      return;
+    }
+    selectedChildId = row.childId;
   }
 </script>
 
-<section class="agents-panel flex h-full min-h-0 flex-col" data-testid="agents-panel">
+<section class="agents-panel flex h-full min-h-0 min-w-0 w-full flex-col" data-testid="agents-panel">
   <PanelHeader title="Agents" count={view === 'session' && rows.length > 0 ? rows.length : null} />
   <div class="px-2 pb-2">
     <SegmentedControl
@@ -309,125 +494,31 @@
       }
     })}
   {:else if visible && selectedRow && ownedId}
-    <div class="flex min-w-0 items-center gap-2 px-2 pb-2" data-testid="agent-transcript-header">
-      <Button variant="ghost" size="sm" iconPosition="start" onclick={() => { selectedChildId = null; detailError = ''; }}>
+    <div class="flex min-w-0 items-center gap-1.5 px-2 pb-1.5" data-testid="agent-transcript-header">
+      <Button variant="ghost" size="sm" iconPosition="start" class="px-1.5" onclick={() => { selectedChildId = null; }}>
         <ArrowLeft data-icon="inline-start" />Back
       </Button>
-      <span class="min-w-0 flex-1 truncate">{selectedRow.label}</span>
+      <span class="min-w-0 flex-1 truncate text-[13px] font-medium" title={selectedRow.label}>{selectedRow.label}</span>
       <Chip tone={AGENT_STATUS_TONE[selectedRow.status]}>{AGENT_STATUS_WORD[selectedRow.status]}</Chip>
       {#if selectedRow.isHelper}
         <Button
           variant="ghost"
           size="sm"
           iconPosition="start"
+          class="px-1.5"
           onclick={() => openHelperChat(selectedRow.childId, selectedRow.machine, selectedRow.label)}
         >
           <MessageSquare data-icon="inline-start" />Open chat
         </Button>
       {/if}
     </div>
-    {#if detailError}
-      <p role="alert" class="px-3 pb-2 text-sm text-destructive">{detailError}</p>
-    {/if}
-    <ScrollArea class="min-h-0 flex-1">
-      <div class="flex flex-col gap-2 px-2 pb-3">
-        <Card.Root size="sm" class="gap-2 bg-foreground/8">
-          <Card.Content class="flex flex-col gap-2 text-[13px]">
-            {#if selectedRow.activity}
-              <p class="text-muted-foreground">{selectedRow.activity}</p>
-            {/if}
-            <dl class="flex flex-col">
-              {#if selectedRow.provider}
-                <div class="flex min-h-7 items-center gap-3 border-b py-1">
-                  <dt class="w-20 shrink-0 text-sm text-muted-foreground">Provider</dt>
-                  <dd class="min-w-0 flex-1 text-right">{selectedRow.provider}</dd>
-                </div>
-              {/if}
-              {#if selectedRow.branch}
-                <div class="flex min-h-7 items-center gap-3 border-b py-1">
-                  <dt class="w-20 shrink-0 text-sm text-muted-foreground">Branch</dt>
-                  <dd class="min-w-0 flex-1 truncate text-right font-mono text-xs">{selectedRow.branch}</dd>
-                </div>
-              {/if}
-              {#if selectedRow.updatedAtMs > 0}
-                <div class="flex min-h-7 items-center gap-3 py-1">
-                  <dt class="w-20 shrink-0 text-sm text-muted-foreground">Updated</dt>
-                  <dd class="min-w-0 flex-1 text-right tabular-nums">{formatRelativeAge(selectedRow.updatedAtMs, backendClockStore.nowMs)}</dd>
-                </div>
-              {/if}
-            </dl>
-            {#if selectedChildNeeds.length > 0}
-              <p class="rounded-md bg-(--color-attention-bg) px-2.5 py-1.5 text-xs text-(--color-attention)">
-                {selectedChildNeeds.length} {selectedChildNeeds.length === 1 ? 'item needs' : 'items need'} your attention in this helper session.
-              </p>
-            {/if}
-            <div class="flex flex-wrap gap-2 pt-1">
-              {#if selectedRow.isHelper}
-                <Button size="sm" onclick={() => openHelperChat(selectedRow.childId, selectedRow.machine, selectedRow.label)}>
-                  <MessageSquare />Open transcript in Chat
-                </Button>
-              {/if}
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={transcriptLoading}
-                onclick={() => void loadChildTranscript(ownedId, selectedRow.childId, selectedRow.machine ?? machine)}
-              >
-                {transcriptLoading ? 'Loading preview…' : 'Refresh preview'}
-              </Button>
-            </div>
-          </Card.Content>
-        </Card.Root>
-
-        <Card.Root size="sm" class="gap-2 bg-foreground/8" data-testid="agent-transcript-preview">
-          <Card.Header>
-            <div class="flex min-w-0 items-center gap-2">
-              <h3 class="min-w-0 flex-1 truncate text-[13px] leading-tight font-semibold text-foreground">
-                Transcript preview
-              </h3>
-              {#if transcript && transcript.entries.length > 0}
-                <Chip tone="count">{transcript.entries.length}</Chip>
-              {/if}
-            </div>
-          </Card.Header>
-          <Card.Content class="flex flex-col gap-2 text-[13px]">
-            {#if transcriptLoading && !transcript}
-              <p class="text-sm text-muted-foreground">Reading bounded child transcript…</p>
-            {:else if !transcript || transcript.entries.length === 0}
-              <p class="text-sm text-muted-foreground">No transcript entries recorded for this sub-agent yet.</p>
-            {:else}
-              {#if transcript.truncated}
-                <p class="text-xs text-muted-foreground">
-                  Showing latest {transcript.entries.length} of {transcript.totalEntries} entries.
-                </p>
-              {/if}
-              <ol class="m-0 flex list-none flex-col gap-2 p-0">
-                {#each transcript.entries as entry (entry.seq)}
-                  <li class="flex min-w-0 flex-col gap-1 rounded-md bg-background/60 px-2.5 py-2">
-                    <div class="flex min-w-0 items-center gap-2">
-                      <Chip tone={entry.role === 'tool' ? 'neutral' : entry.role === 'user' ? 'live' : 'good'}>
-                        {transcriptRoleLabel(entry.role, entry.toolName)}
-                      </Chip>
-                      {#if entry.toolState}
-                        <span class="truncate text-xs text-muted-foreground">{entry.toolState}</span>
-                      {/if}
-                      {#if entry.createdAtMs > 0}
-                        <span class="ml-auto shrink-0 text-xs text-muted-foreground tabular-nums">
-                          {formatRelativeAge(entry.createdAtMs, backendClockStore.nowMs)}
-                        </span>
-                      {/if}
-                    </div>
-                    {#if entry.text}
-                      <p class="leading-snug whitespace-pre-wrap [overflow-wrap:anywhere]">{entry.text}</p>
-                    {/if}
-                  </li>
-                {/each}
-              </ol>
-            {/if}
-          </Card.Content>
-        </Card.Root>
-      </div>
-    </ScrollArea>
+    <AgentTranscriptView
+      visible={visible && view === 'session'}
+      parentSessionId={ownedId}
+      row={selectedRow}
+      {machine}
+      attentionCount={selectedChildNeeds.length}
+    />
   {:else if rows.length === 0}
     <EmptyState
       title="No session agents yet"
@@ -441,7 +532,7 @@
       <ul class="flex flex-col gap-1 p-2">
         {#each rows as row (row.childId)}
           <li class="min-w-0">
-            <AgentRow {row} selected={false} onselect={(id) => (selectedChildId = id)} />
+            <AgentRow {row} selected={false} onselect={() => selectAgentRow(row)} />
           </li>
         {/each}
       </ul>

@@ -348,7 +348,7 @@
       {/if}
     </div>
 
-    {#if workbenchNavigationStore.rightPanelOpen}
+    {#if workbenchNavigationStore.rightPanelOpen && !workbenchNavigationStore.secondaryExpanded}
       <SplitSash
         ariaLabel="Resize right panel"
         onDragStart={() => (dragStartRightWidth = workbenchLayoutStore.rightPanelWidth)}

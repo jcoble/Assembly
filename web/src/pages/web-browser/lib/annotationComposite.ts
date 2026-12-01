@@ -19,6 +19,8 @@ export interface PlacedAnnotationShape {
 export interface AnnotationSurfaceSize {
   width: number;
   height: number;
+  offsetX?: number;
+  offsetY?: number;
 }
 
 export const STROKE_HIT_TOLERANCE = 8;
@@ -117,18 +119,23 @@ export function scaleShapes(
   layer: AnnotationSurfaceSize,
   image: AnnotationSurfaceSize
 ): AnnotationShape[] {
+  const offsetX = layer.offsetX ?? 0;
+  const offsetY = layer.offsetY ?? 0;
   const scaleX = layer.width > 0 ? image.width / layer.width : 1;
   const scaleY = layer.height > 0 ? image.height / layer.height : 1;
   return shapes.map((shape) => {
     if (shape.kind === 'stroke') {
       return {
         kind: 'stroke',
-        points: shape.points.map((point) => ({ x: point.x * scaleX, y: point.y * scaleY }))
+        points: shape.points.map((point) => ({
+          x: (point.x - offsetX) * scaleX,
+          y: (point.y - offsetY) * scaleY
+        }))
       };
     }
     const scaled = {
-      x: shape.x * scaleX,
-      y: shape.y * scaleY,
+      x: (shape.x - offsetX) * scaleX,
+      y: (shape.y - offsetY) * scaleY,
       width: shape.width * scaleX,
       height: shape.height * scaleY
     };

@@ -132,10 +132,15 @@ public sealed class SessionCutover(IAppDatabase db, SessionStore sessions, IAgen
             else
             {
                 var project = projectRoots?.Find(scope, checkout.Project);
-                if (project is null || project.Removed || project.Machine != "local")
+                if (project is not null)
+                {
+                    if (project.Removed || project.Machine != "local")
+                        throw new CallFailed("The selected project is unavailable on this owner.", "wrong_machine");
+                    if (projectUse is null) throw new CallFailed("Project usage is unavailable.", "configuration_unavailable");
+                    projectUse.Touched(scope, checkout.Project);
+                }
+                else if (!InheritsOwnedProject(scope, context.Machine, command.ParentId, checkout.Project))
                     throw new CallFailed("The selected project is unavailable on this owner.", "wrong_machine");
-                if (projectUse is null) throw new CallFailed("Project usage is unavailable.", "configuration_unavailable");
-                projectUse.Touched(scope, checkout.Project);
             }
             sessions.Assigned(scope, context.EntityId, checkout.Project);
             sessions.CheckoutChanged(scope, context.EntityId, checkout.Folder, checkout.Branch);
@@ -197,9 +202,14 @@ public sealed class SessionCutover(IAppDatabase db, SessionStore sessions, IAgen
             if (projectId is not null && preparation is null)
             {
                 var project = projectRoots?.Find(scope, projectId);
-                if (project is null || project.Removed || project.Machine != "local")
+                if (project is not null)
+                {
+                    if (project.Removed || project.Machine != "local")
+                        throw new CallFailed("The selected project is unavailable on this owner.", "wrong_machine");
+                    if (parentLocation is null) folder = project.RootPath;
+                }
+                else if (!InheritsOwnedProject(scope, _machine, session.ParentSessionId, projectId))
                     throw new CallFailed("The selected project is unavailable on this owner.", "wrong_machine");
-                if (parentLocation is null) folder = project.RootPath;
             }
             if (string.IsNullOrWhiteSpace(folder) || !Path.IsPathFullyQualified(folder) || session.WorkingFolder != folder)
                 throw new CallFailed("The owning folder is unavailable.", "configuration_unavailable");
@@ -275,6 +285,12 @@ public sealed class SessionCutover(IAppDatabase db, SessionStore sessions, IAgen
         var expected = parentId is null ? preparation.CanonicalRoot : Location(scope, parentId)?.Folder;
         if (expected != folder) throw new CallFailed("The prepared project folder changed.", "source_changed");
     }
+
+    private static bool InheritsOwnedProject(IReadScope scope, string? machine, string? parentId, string projectId) =>
+        machine is not null && parentId is not null && scope.QueryFirst("""
+            SELECT COUNT(*) FROM engine_session
+            WHERE id=$parent AND machine=$machine AND holder='local' AND state<>'foreign' AND project_id=$project
+            """, r => r.Long(0), new("$parent", parentId), new("$machine", machine), new("$project", projectId)) == 1;
 
     private sealed record OwningSession(long Version, long Epoch, string? Model, string Title);
     private OwningSession? Owning(IReadScope scope, string id) => scope.QueryFirst("""

@@ -244,7 +244,7 @@
     <button
       type="button"
       class="chrome-icon-btn"
-      class:active={workbenchNavigationStore.rightPanelOpen}
+      class:active={workbenchNavigationStore.rightPanelOpen && !workbenchNavigationStore.secondaryExpanded}
       title="Toggle right panel"
       onclick={() => workbenchNavigationStore.toggleRightPanel()}
     >

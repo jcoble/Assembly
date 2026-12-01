@@ -6,6 +6,17 @@ import {
   type PlacedAnnotationShape
 } from '../lib/annotationComposite.ts';
 import {
+  overlayPointToViewport,
+  overlayPointToViewportUnclamped,
+  overlayRectToViewport,
+  renderedImageBox,
+  resolveViewportSize,
+  viewportPointToOverlay,
+  viewportRectToOverlay,
+  type RenderedImageBox,
+  type Size2D
+} from '../lib/annotationGeometry.ts';
+import {
   addAnnotation,
   composeMarks,
   labelAnnotation,
@@ -30,10 +41,19 @@ import type {
 
 const NOTHING_ERASED: ReadonlySet<string> = new Set();
 
+function currentDevicePixelRatio(): number {
+  return typeof window !== 'undefined' &&
+    typeof window.devicePixelRatio === 'number' &&
+    window.devicePixelRatio > 0
+    ? window.devicePixelRatio
+    : 1;
+}
+
 export interface WebBrowserMarkupOptions {
   getActiveTab: () => BrowserTabState | null;
   getOwnedId: () => string | null;
   getRoot: () => string;
+  getViewportSize?: () => Size2D | null;
 }
 
 export function createWebBrowserMarkupState(options: WebBrowserMarkupOptions) {
@@ -42,24 +62,75 @@ export function createWebBrowserMarkupState(options: WebBrowserMarkupOptions) {
   let busy = $state(false);
   let failure = $state('');
 
+  // Stored in live-viewport CSS coordinates so marks stay locked to the screenshot on resize/expand.
   let annotations = $state<BrowserAnnotation[]>([]);
   let strokes = $state<PlacedAnnotationShape[]>([]);
   let editingId = $state<string | null>(null);
   let listOpen = $state(false);
-  let layerSize = $state({ width: 0, height: 0 });
+  let layerSize = $state<Size2D>({ width: 0, height: 0 });
+  let viewportSize = $state<Size2D>({ width: 0, height: 0 });
 
   let capture = $state<BrowserMarkupCapture | null>(null);
   let backdrop = $state<string | null>(null);
   let markupActive = $state(false);
-  let hovered = $state<BrowserRect | null>(null);
+  let hoveredViewport = $state<BrowserRect | null>(null);
 
   let askingPage = false;
   let pendingPoint: { x: number; y: number } | null = null;
   let hoverEpoch = 0;
   let nextMarkId = 0;
 
-  const marks = $derived(liveShapes(composeMarks(annotations, strokes), NOTHING_ERASED));
-  const numbered = $derived(numberAnnotations(annotations));
+  const captureSize = $derived<Size2D>(
+    capture && capture.width > 0 && capture.height > 0
+      ? { width: capture.width, height: capture.height }
+      : viewportSize
+  );
+  const effectiveViewportSize = $derived<Size2D>(
+    resolveViewportSize(viewportSize, captureSize, currentDevicePixelRatio())
+  );
+  const renderedBox = $derived<RenderedImageBox>(
+    renderedImageBox(layerSize, captureSize, 'top-center')
+  );
+
+  const overlayAnnotations = $derived<BrowserAnnotation[]>(
+    annotations.map((item) => {
+      const projected = viewportRectToOverlay(item.box, renderedBox, effectiveViewportSize);
+      const box: AnnotationBox =
+        item.box.kind === 'element'
+          ? { kind: 'element', ...projected, tag: item.box.tag }
+          : { kind: 'region', ...projected };
+      return {
+        ...item,
+        box,
+        pin: viewportPointToOverlay(item.pin, renderedBox, effectiveViewportSize)
+      };
+    })
+  );
+
+  const overlayStrokes = $derived<PlacedAnnotationShape[]>(
+    strokes.map((entry) => {
+      if (entry.shape.kind !== 'stroke') return entry;
+      return {
+        id: entry.id,
+        shape: {
+          kind: 'stroke',
+          points: entry.shape.points.map((point) =>
+            viewportPointToOverlay(point, renderedBox, effectiveViewportSize)
+          )
+        }
+      };
+    })
+  );
+
+  const hovered = $derived<BrowserRect | null>(
+    hoveredViewport
+      ? viewportRectToOverlay(hoveredViewport, renderedBox, effectiveViewportSize)
+      : null
+  );
+  const marks = $derived(
+    liveShapes(composeMarks(overlayAnnotations, overlayStrokes), NOTHING_ERASED)
+  );
+  const numbered = $derived(numberAnnotations(overlayAnnotations));
   const showsStill = $derived(backdrop !== null || markupActive);
   const canSend = $derived(
     Boolean(options.getOwnedId()) && Boolean(browser.url) && Boolean(options.getActiveTab())
@@ -88,19 +159,27 @@ export function createWebBrowserMarkupState(options: WebBrowserMarkupOptions) {
     failure = message;
   }
 
-  async function captureNow(): Promise<BrowserMarkupCapture> {
+  async function captureNow(): Promise<{ shot: BrowserMarkupCapture; viewport: Size2D }> {
     const activeTab = options.getActiveTab();
     if (!activeTab) throw new Error('Open a page before marking it up.');
-    return await browser.backend.capture_browser_viewport({
+    const hostViewport = options.getViewportSize?.() ?? null;
+    const shot = await browser.backend.capture_browser_viewport({
       workspaceId: activeTab.workspaceId,
       tabId: activeTab.id,
       generation: activeTab.generation
     });
+    const viewport = resolveViewportSize(
+      hostViewport,
+      { width: shot.width, height: shot.height },
+      currentDevicePixelRatio()
+    );
+    return { shot, viewport };
   }
 
-  function showStill(shot: BrowserMarkupCapture): void {
+  function showStill(shot: BrowserMarkupCapture, capturedViewport: Size2D): void {
     if (backdrop) URL.revokeObjectURL(backdrop);
     capture = shot;
+    viewportSize = capturedViewport;
     markupActive = true;
     backdrop = URL.createObjectURL(
       new Blob([Uint8Array.from(shot.bytes)], { type: shot.mimeType || 'image/png' })
@@ -110,7 +189,7 @@ export function createWebBrowserMarkupState(options: WebBrowserMarkupOptions) {
   function stopHover(): void {
     hoverEpoch += 1;
     pendingPoint = null;
-    hovered = null;
+    hoveredViewport = null;
   }
 
   function dropStill(): void {
@@ -118,6 +197,7 @@ export function createWebBrowserMarkupState(options: WebBrowserMarkupOptions) {
     if (backdrop) URL.revokeObjectURL(backdrop);
     backdrop = null;
     capture = null;
+    viewportSize = { width: 0, height: 0 };
     markupActive = false;
     annotations = [];
     strokes = [];
@@ -141,7 +221,8 @@ export function createWebBrowserMarkupState(options: WebBrowserMarkupOptions) {
     }
     if (!capture && !markupActive) {
       try {
-        showStill(await captureNow());
+        const captured = await captureNow();
+        showStill(captured.shot, captured.viewport);
       } catch (error) {
         say(error);
         tool = 'browse';
@@ -151,38 +232,20 @@ export function createWebBrowserMarkupState(options: WebBrowserMarkupOptions) {
     tool = next;
   }
 
-  async function addShape(
-    shape: AnnotationShape,
-    supplied?: BrowserElementMetadata | null,
+  function storeViewportAnnotation(
+    box: AnnotationBox,
+    metadata: BrowserElementMetadata | null,
     pin?: { x: number; y: number }
-  ): Promise<void> {
-    if (shape.kind === 'stroke') {
-      strokes = [...strokes, { id: markId(), shape }];
-      return;
-    }
-    const activeTab = options.getActiveTab();
-    let metadata = supplied ?? null;
-    if (!metadata && shape.width > 0 && shape.height > 0 && activeTab) {
-      try {
-        metadata = await browser.backend.inspect_browser_rect({
-          workspaceId: activeTab.workspaceId,
-          tabId: activeTab.id,
-          generation: activeTab.generation,
-          rect: { x: shape.x, y: shape.y, width: shape.width, height: shape.height }
-        });
-      } catch (error) {
-        say(error);
-      }
-    }
+  ): void {
     const id = markId();
     annotations = addAnnotation(annotations, {
       id,
-      box: shape as AnnotationBox,
-      pin: pin ?? { x: shape.x, y: shape.y },
+      box,
+      pin: pin ?? { x: box.x, y: box.y },
       label: '',
       tag:
-        shape.kind === 'element'
-          ? shape.tag
+        box.kind === 'element'
+          ? box.tag
           : elementTagFromSelector(metadata?.selector) ?? 'region',
       selector: metadata?.selector ?? null,
       role: metadata?.role ?? null,
@@ -191,6 +254,38 @@ export function createWebBrowserMarkupState(options: WebBrowserMarkupOptions) {
       classes: metadata?.classes ?? []
     });
     editingId = id;
+  }
+
+  async function addShape(shape: AnnotationShape): Promise<void> {
+    if (shape.kind === 'stroke') {
+      const vpPoints = shape.points.map((point) =>
+        overlayPointToViewportUnclamped(point, renderedBox, effectiveViewportSize)
+      );
+      strokes = [...strokes, { id: markId(), shape: { kind: 'stroke', points: vpPoints } }];
+      return;
+    }
+    const vpRect = overlayRectToViewport(shape, renderedBox, effectiveViewportSize);
+    if (!vpRect) return;
+
+    const activeTab = options.getActiveTab();
+    let metadata: BrowserElementMetadata | null = null;
+    if (vpRect.width > 0 && vpRect.height > 0 && activeTab) {
+      try {
+        metadata = await browser.backend.inspect_browser_rect({
+          workspaceId: activeTab.workspaceId,
+          tabId: activeTab.id,
+          generation: activeTab.generation,
+          rect: vpRect
+        });
+      } catch (error) {
+        say(error);
+      }
+    }
+    const box: AnnotationBox =
+      shape.kind === 'element'
+        ? { kind: 'element', ...vpRect, tag: shape.tag }
+        : { kind: 'region', ...vpRect };
+    storeViewportAnnotation(box, metadata, { x: vpRect.x, y: vpRect.y });
   }
 
   async function elementAt(point: { x: number; y: number }): Promise<BrowserElementMetadata | null> {
@@ -209,7 +304,12 @@ export function createWebBrowserMarkupState(options: WebBrowserMarkupOptions) {
       stopHover();
       return;
     }
-    pendingPoint = point;
+    const vpPoint = overlayPointToViewport(point, renderedBox, effectiveViewportSize);
+    if (!vpPoint) {
+      stopHover();
+      return;
+    }
+    pendingPoint = vpPoint;
     if (askingPage) return;
     void inspectPendingHoverPoints();
   }
@@ -223,10 +323,10 @@ export function createWebBrowserMarkupState(options: WebBrowserMarkupOptions) {
         pendingPoint = null;
         const found = await elementAt(asked);
         if (epoch !== hoverEpoch) return;
-        hovered = found?.rect ?? null;
+        hoveredViewport = found?.rect ?? null;
       }
     } catch {
-      hovered = null;
+      hoveredViewport = null;
     } finally {
       askingPage = false;
     }
@@ -234,10 +334,13 @@ export function createWebBrowserMarkupState(options: WebBrowserMarkupOptions) {
 
   async function pickAt(point: { x: number; y: number }): Promise<void> {
     pendingPoint = null;
+    const vpPoint = overlayPointToViewport(point, renderedBox, effectiveViewportSize);
+    if (!vpPoint) return;
+
     const epoch = hoverEpoch;
     let metadata: BrowserElementMetadata | null = null;
     try {
-      metadata = await elementAt(point);
+      metadata = await elementAt(vpPoint);
     } catch (error) {
       say(error);
       return;
@@ -247,8 +350,8 @@ export function createWebBrowserMarkupState(options: WebBrowserMarkupOptions) {
       failure = 'Nothing on the page answered for that spot.';
       return;
     }
-    if (epoch === hoverEpoch) hovered = rect;
-    await addShape(
+    if (epoch === hoverEpoch) hoveredViewport = rect;
+    storeViewportAnnotation(
       {
         kind: 'element',
         x: rect.x,
@@ -258,7 +361,7 @@ export function createWebBrowserMarkupState(options: WebBrowserMarkupOptions) {
         tag: elementTagFromSelector(metadata?.selector) ?? 'element'
       },
       metadata,
-      point
+      vpPoint
     );
   }
 
@@ -301,11 +404,13 @@ export function createWebBrowserMarkupState(options: WebBrowserMarkupOptions) {
           classes: item.classes
         }))
       });
-      const shot = capture ?? (await captureNow());
+      const shot = capture ?? (await captureNow()).shot;
       const surface =
-        layerSize.width > 0 && layerSize.height > 0
-          ? layerSize
-          : { width: shot.width, height: shot.height };
+        renderedBox.width > 0 && renderedBox.height > 0
+          ? renderedBox
+          : effectiveViewportSize.width > 0 && effectiveViewportSize.height > 0
+            ? effectiveViewportSize
+            : { width: shot.width, height: shot.height };
       const file = await compositeAnnotations(
         shot,
         marks.map((mark) => mark.shape),
@@ -355,6 +460,9 @@ export function createWebBrowserMarkupState(options: WebBrowserMarkupOptions) {
     get layerSize() {
       return layerSize;
     },
+    get renderedBox() {
+      return renderedBox;
+    },
     get backdrop() {
       return backdrop;
     },
@@ -401,7 +509,7 @@ export function createWebBrowserMarkupState(options: WebBrowserMarkupOptions) {
     setDescription(value: string) {
       description = value;
     },
-    setLayerSize(size: { width: number; height: number }) {
+    setLayerSize(size: Size2D) {
       layerSize = size;
     },
     send,

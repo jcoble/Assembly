@@ -64,6 +64,7 @@ public sealed partial class DesktopBackend
         // After the sessions, so a stop's cancel fails fast; before the database, which a write still finishing needs.
         await _work.DisposeAsync();
         _cliHttp.Dispose();
+        _agentsTranscript?.Dispose();
         _hub.Dispose();
         _activity.Hold(false);
         _db.Dispose();

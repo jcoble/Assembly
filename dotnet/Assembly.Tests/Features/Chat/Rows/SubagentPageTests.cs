@@ -164,6 +164,24 @@ public sealed class SubagentPageTests
         Assert.Equal(0, replica.Number("SELECT COUNT(*) FROM engine_session"));
     }
 
+    [Fact]
+    public void Empty_title_and_unknown_state_native_subagents_project_without_invalid_display_error()
+    {
+        using var fixture = new EngineFixture(); var store = RowStore.Open(fixture.Db);
+        Add(store, "p", "subagent:parent:subagent:child-1", "unknown", title: "");
+        var missingFields = new RowBatch();
+        missingFields.Rows.Add(new NewRow(null, "subagent:parent:subagent:child-2", RowKind.Subagent,
+            JsonDocument.Parse("""{"sessionId":"p","title":null,"state":null,"canStop":false}""").RootElement.Clone(), 1001));
+        store.Commit("p", missingFields);
+
+        var page = store.Subagents("p", null, 50, default);
+        Assert.Equal(2, page.Items.Count);
+        Assert.Equal(("subagent:parent:subagent:child-1", "", "unknown"),
+            (page.Items[0].ItemId, page.Items[0].Title, page.Items[0].State));
+        Assert.Equal(("subagent:parent:subagent:child-2", "", "unknown"),
+            (page.Items[1].ItemId, page.Items[1].Title, page.Items[1].State));
+    }
+
     private static void Add(RowStore store, string parent, string item, string state, bool? helper = null,
         string title = "Native title", string? description = null, string? error = null, bool canStop = false)
     {

@@ -4,6 +4,7 @@
    * floating mini-composer layered over the browser page while marking up.
    */
   import type { AnnotationShape, PlacedAnnotationShape } from '../lib/annotationComposite.ts';
+  import type { RenderedImageBox } from '../lib/annotationGeometry.ts';
   import type { NumberedAnnotation } from '../lib/annotationList.ts';
   import type { BrowserPanelTool, BrowserRect } from '../model/webBrowserTypes.ts';
   import AnnotationBadges from './AnnotationBadges.svelte';
@@ -19,6 +20,7 @@
     highlight: BrowserRect | null;
     editingId: string | null;
     layerSize: { width: number; height: number };
+    renderedBox?: RenderedImageBox;
     description: string;
     busy: boolean;
     listOpen: boolean;
@@ -47,6 +49,7 @@
     highlight,
     editingId,
     layerSize,
+    renderedBox,
     description,
     busy,
     listOpen,
@@ -108,6 +111,7 @@
         {inkCount}
         {backdrop}
         surface={layerSize}
+        {renderedBox}
         {busy}
         {listOpen}
         disabled={!canSend}

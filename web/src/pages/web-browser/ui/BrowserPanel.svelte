@@ -3,12 +3,13 @@
    * BrowserPanel.svelte — embedded browser tab pane with toolbar, URL bar,
    * native bounds coordination, and interactive annotation & mini-composer layer.
    */
-  import { untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import ArrowUp from '@lucide/svelte/icons/arrow-up';
   import Globe from '@lucide/svelte/icons/globe';
   import X from '@lucide/svelte/icons/x';
 
   import { hasNativeHostIpc } from '@/shared/native-host';
+  import { workbenchNavigationStore } from '@/shared/routing';
   import { Button } from '@/shared/ui/button';
   import { EmptyState } from '@/shared/ui/empty-state';
   import { IconButton } from '@/shared/ui/icon-button';
@@ -84,7 +85,22 @@
   const markup = createWebBrowserMarkupState({
     getActiveTab: () => activeTab,
     getOwnedId: () => ownedId,
-    getRoot: () => root
+    getRoot: () => root,
+    getViewportSize: () => {
+      const placement = wantedPlacement(true);
+      const base = placement.kind === 'bounds' ? placement.bounds : hostRect();
+      if (!base) return null;
+      const preset = activeTab?.viewport;
+      const width =
+        preset && typeof preset.width === 'number' && preset.width > 0
+          ? Math.min(base.width, preset.width)
+          : base.width;
+      const height =
+        preset && typeof preset.height === 'number' && preset.height > 0
+          ? Math.min(base.height, preset.height)
+          : base.height;
+      return { width, height };
+    }
   });
 
   const addressValue = $derived(addressEdited ? address : browser.inputUrl || browser.url);
@@ -253,10 +269,18 @@
     });
   });
 
+  async function bumpLayoutAfterTick(isCancelled: () => boolean): Promise<void> {
+    await tick();
+    if (!isCancelled()) layoutTick += 1;
+  }
+
   $effect(() => {
+    void workbenchNavigationStore.secondaryExpanded;
+    void workbenchNavigationStore.rightPanelOpen;
     if (!pageHost) return;
+    let cancelled = false;
     const observer = new ResizeObserver(() => {
-      layoutTick += 1;
+      if (!cancelled) layoutTick += 1;
     });
     observer.observe(pageHost);
     if (chromeHost) observer.observe(chromeHost);
@@ -267,7 +291,11 @@
         observer.observe(el);
       }
     }
-    return () => observer.disconnect();
+    void bumpLayoutAfterTick(() => cancelled);
+    return () => {
+      cancelled = true;
+      observer.disconnect();
+    };
   });
 
   $effect(() => {
@@ -404,6 +432,7 @@
         highlight={markup.hovered}
         editingId={markup.editingId}
         layerSize={markup.layerSize}
+        renderedBox={markup.renderedBox}
         description={markup.description}
         busy={markup.busy}
         listOpen={markup.listOpen}

@@ -66,6 +66,8 @@
     display: flex;
     flex-direction: column;
     gap: 8px;
+    min-width: 0;
+    max-width: 100%;
     font-size: 13px;
     line-height: 1.55;
     color: var(--color-text);
@@ -93,11 +95,15 @@
     background: var(--color-elevated);
     font: 12px var(--font-mono);
     color: var(--color-text);
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
 
   .md-pre {
     margin: 0;
     padding: 10px 12px;
+    max-width: 100%;
+    box-sizing: border-box;
     border-radius: 8px;
     border: 1px solid var(--color-border);
     background: var(--color-bg);

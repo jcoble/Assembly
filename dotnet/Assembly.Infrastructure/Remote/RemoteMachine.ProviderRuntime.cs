@@ -81,9 +81,9 @@ internal sealed partial class RemoteMachine
     }
     private readonly Dictionary<long, TopicForwardSubscription> _topicForwardSubscriptions = [];
 
-    /// <summary>Subscribes to a keyless topic (e.g. sourceIntelligence-diagnostics / lspStatus) on this remote host.</summary>
+    /// <summary>Subscribes to a keyless or keyed topic (e.g. sourceIntelligence-* / agents-*) on this remote host.</summary>
     internal async IAsyncEnumerable<JsonElement> TopicFramesAsync(string topic, OwnerConnectionBinding binding,
-        [EnumeratorCancellation] CancellationToken ct)
+        [EnumeratorCancellation] CancellationToken ct, string? key = null)
     {
         var id = Interlocked.Increment(ref _nextSub);
         var frames = Channel.CreateBounded<JsonElement>(64);
@@ -96,7 +96,10 @@ internal sealed partial class RemoteMachine
             subscription = new TopicForwardSubscription(binding, socket, frames);
             _topicForwardSubscriptions.Add(id, subscription);
             var topicJson = JsonSerializer.Serialize(topic, Assembly.Application.Features.Chat.Sessions.SessionsJson.Default.String);
-            await SendFrameAsync(socket, $"{{\"t\":\"sub\",\"id\":{id},\"topic\":{topicJson}}}", linked.Token);
+            var keyPart = key is null
+                ? string.Empty
+                : $",\"key\":{JsonSerializer.Serialize(key, Assembly.Application.Features.Chat.Sessions.SessionsJson.Default.String)}";
+            await SendFrameAsync(socket, $"{{\"t\":\"sub\",\"id\":{id},\"topic\":{topicJson}{keyPart}}}", linked.Token);
         }
         catch { _topicForwardSubscriptions.Remove(id); throw; }
         finally { _socketSend.Release(); }

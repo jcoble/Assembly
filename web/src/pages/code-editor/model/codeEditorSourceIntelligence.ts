@@ -30,6 +30,7 @@ import {
 import { readEditorFileOverSocket } from '../api/codeEditorSocket';
 import { sourceRecordFromPath } from './codeEditorLanguage';
 import type { LanguageServerStatusMessage } from './codeEditorLanguageServerStatus';
+import { normalizeLspPath, normalizeLspRoot, resolveLspMachine } from './codeEditorLspPath';
 import {
   createReferenceCountBatcher,
   createReferenceCountStore,
@@ -122,6 +123,7 @@ const wholeProjectDrawer = '__project__';
 export function createCodeEditorSourceIntelligence(): SourceIntelligence {
   let activeTarget: WorkbenchTarget | null = null;
   let projectRoot: string | null = null;
+  let rawProjectRoot: string | null = null;
   let generation = 0;
   let activePreview: SourcePreview | null = null;
   let draftContent = '';
@@ -144,8 +146,7 @@ export function createCodeEditorSourceIntelligence(): SourceIntelligence {
   }
 
   function routeOptions(signal?: AbortSignal): SourceTargetRouteOptions {
-    const machine =
-      activeTarget?.machine && activeTarget.machine !== 'local' ? activeTarget.machine : undefined;
+    const machine = resolveLspMachine(activeTarget?.machine, rawProjectRoot);
     const session = activeTarget ? workbenchTargetSessionField(activeTarget) : undefined;
     return { ...(machine ? { machine } : {}), ...(session ? { session } : {}), ...(signal ? { signal } : {}) };
   }
@@ -157,7 +158,7 @@ export function createCodeEditorSourceIntelligence(): SourceIntelligence {
       if (!projectRoot) return null;
       return await fetchSourceReferenceCounts(projectRoot, symbolNames, {
         ...routeOptions(),
-        path: activePreview?.path,
+        path: activePreview?.path ? normalizeLspPath(activePreview.path) : undefined,
         deadlineMs: 1_500
       });
     }
@@ -397,10 +398,11 @@ export function createCodeEditorSourceIntelligence(): SourceIntelligence {
       };
     },
     setProjectTarget(nextTarget, nextRoot) {
-      const normalized = nextRoot && nextRoot.trim().length > 0 ? nextRoot : null;
+      const normalized = normalizeLspRoot(nextRoot);
       if (normalized === projectRoot && activeTarget === nextTarget) return;
       generation += 1;
       activeTarget = nextTarget;
+      rawProjectRoot = nextRoot && nextRoot.trim().length > 0 ? nextRoot : null;
       projectRoot = normalized;
       externalPreviewCache.clear();
       referenceBatcher.forget();
@@ -421,12 +423,14 @@ export function createCodeEditorSourceIntelligence(): SourceIntelligence {
     releasePreview(path, options) {
       externalPreviewCache.delete(path);
       if (!options?.closeLspDocument) return;
-      const closeRoot = normalizeEditorPath(options.root ?? projectRoot ?? '');
+      const rawCloseRoot = options.root ?? rawProjectRoot ?? projectRoot ?? '';
+      const closeRoot = normalizeLspRoot(normalizeEditorPath(rawCloseRoot));
       if (!closeRoot) return;
+      const closePath = normalizeLspPath(path);
       const closeTarget = options.target ?? activeTarget;
-      const machine = closeTarget?.machine && closeTarget.machine !== 'local' ? closeTarget.machine : undefined;
+      const machine = resolveLspMachine(closeTarget?.machine, rawCloseRoot);
       const session = closeTarget ? workbenchTargetSessionField(closeTarget) : undefined;
-      void closeDocumentQuietly(closeRoot, path, {
+      void closeDocumentQuietly(closeRoot, closePath, {
         ...(options.language ? { language: options.language } : {}),
         ...(machine ? { machine } : {}),
         ...(session ? { session } : {})

@@ -6,6 +6,11 @@
 
 import { socketClient, type SourceTargetRouteOptions } from '@/shared/api';
 import type { LanguageServerStatusMessage } from '../model/codeEditorLanguageServerStatus';
+import {
+  normalizeLspPath,
+  normalizeLspPreview,
+  type NormalizedLspPreviewPayload
+} from '../model/codeEditorLspPath';
 import type {
   SourceCodeAction,
   SourceCodeActionDiagnostic,
@@ -60,26 +65,10 @@ export interface CsharpLanguageServerStatusDto {
   pid: number | null;
 }
 
-export interface SourceLspPreviewPayload {
-  path: string;
-  relativePath: string;
-  fileName: string;
-  language: string;
-  byteCount: number;
-  content: string;
-  lineCount: number;
-}
+export type SourceLspPreviewPayload = NormalizedLspPreviewPayload;
 
 function previewPayload(preview: SourcePreview): SourceLspPreviewPayload {
-  return {
-    path: preview.path,
-    relativePath: preview.relativePath,
-    fileName: preview.fileName,
-    language: preview.language,
-    byteCount: preview.byteCount,
-    content: preview.content,
-    lineCount: preview.lineCount
-  };
+  return normalizeLspPreview(preview);
 }
 
 function routeArgs(options?: SourceTargetRouteOptions): Record<string, unknown> {
@@ -94,11 +83,15 @@ export async function readSourceLspStatus(
   language: string,
   options: SourceTargetRouteOptions = {}
 ): Promise<SourceLspStatusDto> {
+  const normalizedRoot = normalizeLspPath(root);
   return await socketClient.call<SourceLspStatusDto>(
     'sourceIntelligence',
     'lspStatus',
-    { root, language, ...routeArgs(options) },
-    { signal: options.signal, key: options.key ?? `lsp:status:${options.machine ?? 'local'}:${root}:${language}` }
+    { root: normalizedRoot, language, ...routeArgs(options) },
+    {
+      signal: options.signal,
+      key: options.key ?? `lsp:status:${options.machine ?? 'local'}:${normalizedRoot}:${language}`
+    }
   );
 }
 
@@ -106,15 +99,19 @@ export async function warmSourceLspForRoot(
   root: string,
   options: SourceTargetRouteOptions & { language?: string } = {}
 ): Promise<WarmLspResultDto> {
+  const normalizedRoot = normalizeLspPath(root);
   return await socketClient.call<WarmLspResultDto>(
     'sourceIntelligence',
     'warmLsp',
     {
-      root,
+      root: normalizedRoot,
       ...(options.language ? { language: options.language } : {}),
       ...routeArgs(options)
     },
-    { signal: options.signal, key: options.key ?? `lsp:warm:${options.machine ?? 'local'}:${root}` }
+    {
+      signal: options.signal,
+      key: options.key ?? `lsp:warm:${options.machine ?? 'local'}:${normalizedRoot}`
+    }
   );
 }
 
@@ -124,10 +121,11 @@ export async function setWorkspaceLanguageIntelligence(
   language: string | null,
   options: SourceTargetRouteOptions = {}
 ): Promise<WorkspaceLanguageIntelligenceDto> {
+  const normalizedRoot = normalizeLspPath(root);
   return await socketClient.call<WorkspaceLanguageIntelligenceDto>(
     'sourceIntelligence',
     'setWorkspaceLanguageIntelligence',
-    { root, enabled, language, ...routeArgs(options) },
+    { root: normalizedRoot, enabled, language, ...routeArgs(options) },
     { signal: options.signal }
   );
 }
@@ -154,18 +152,19 @@ export async function lookupSourceLspDefinitions(
   args: { root: string; preview: SourcePreview; line: number; column: number; limit?: number },
   options: SourceTargetRouteOptions = {}
 ): Promise<SourceDefinitionTarget[]> {
+  const preview = previewPayload(args.preview);
   return await socketClient.call<SourceDefinitionTarget[]>(
     'sourceIntelligence',
     'definitions',
     {
-      root: args.root,
-      preview: previewPayload(args.preview),
+      root: normalizeLspPath(args.root),
+      preview,
       line: args.line,
       column: args.column,
       ...(args.limit !== undefined ? { limit: args.limit } : {}),
       ...routeArgs(options)
     },
-    { signal: options.signal, key: options.key ?? `lsp:def:${args.preview.path}` }
+    { signal: options.signal, key: options.key ?? `lsp:def:${preview.path}` }
   );
 }
 
@@ -173,18 +172,19 @@ export async function lookupSourceLspReferences(
   args: { root: string; preview: SourcePreview; line: number; column: number; limit?: number },
   options: SourceTargetRouteOptions = {}
 ): Promise<SourceReferenceTarget[]> {
+  const preview = previewPayload(args.preview);
   return await socketClient.call<SourceReferenceTarget[]>(
     'sourceIntelligence',
     'references',
     {
-      root: args.root,
-      preview: previewPayload(args.preview),
+      root: normalizeLspPath(args.root),
+      preview,
       line: args.line,
       column: args.column,
       ...(args.limit !== undefined ? { limit: args.limit } : {}),
       ...routeArgs(options)
     },
-    { signal: options.signal, key: options.key ?? `lsp:ref:${args.preview.path}:${args.line}:${args.column}` }
+    { signal: options.signal, key: options.key ?? `lsp:ref:${preview.path}:${args.line}:${args.column}` }
   );
 }
 
@@ -192,17 +192,18 @@ export async function lookupSourceLspHover(
   args: { root: string; preview: SourcePreview; line: number; column: number },
   options: SourceTargetRouteOptions = {}
 ): Promise<SourceLspHover | null> {
+  const preview = previewPayload(args.preview);
   return await socketClient.call<SourceLspHover | null>(
     'sourceIntelligence',
     'hover',
     {
-      root: args.root,
-      preview: previewPayload(args.preview),
+      root: normalizeLspPath(args.root),
+      preview,
       line: args.line,
       column: args.column,
       ...routeArgs(options)
     },
-    { signal: options.signal, key: options.key ?? `lsp:hover:${args.preview.path}` }
+    { signal: options.signal, key: options.key ?? `lsp:hover:${preview.path}` }
   );
 }
 
@@ -210,18 +211,19 @@ export async function lookupSourceLspCompletions(
   args: { root: string; preview: SourcePreview; line: number; column: number; limit?: number },
   options: SourceTargetRouteOptions = {}
 ): Promise<SourceCompletionItem[]> {
+  const preview = previewPayload(args.preview);
   return await socketClient.call<SourceCompletionItem[]>(
     'sourceIntelligence',
     'completions',
     {
-      root: args.root,
-      preview: previewPayload(args.preview),
+      root: normalizeLspPath(args.root),
+      preview,
       line: args.line,
       column: args.column,
       ...(args.limit !== undefined ? { limit: args.limit } : {}),
       ...routeArgs(options)
     },
-    { signal: options.signal, key: options.key ?? `lsp:comp:${args.preview.path}` }
+    { signal: options.signal, key: options.key ?? `lsp:comp:${preview.path}` }
   );
 }
 
@@ -238,12 +240,13 @@ export async function lookupSourceLspCodeActions(
   },
   options: SourceTargetRouteOptions = {}
 ): Promise<SourceCodeAction[]> {
+  const preview = previewPayload(args.preview);
   return await socketClient.call<SourceCodeAction[]>(
     'sourceIntelligence',
     'codeActions',
     {
-      root: args.root,
-      preview: previewPayload(args.preview),
+      root: normalizeLspPath(args.root),
+      preview,
       startLine: args.startLine,
       startColumn: args.startColumn,
       endLine: args.endLine,
@@ -252,7 +255,7 @@ export async function lookupSourceLspCodeActions(
       ...(args.limit !== undefined ? { limit: args.limit } : {}),
       ...routeArgs(options)
     },
-    { signal: options.signal, key: options.key ?? `lsp:actions:${args.preview.path}` }
+    { signal: options.signal, key: options.key ?? `lsp:actions:${preview.path}` }
   );
 }
 
@@ -268,12 +271,13 @@ export async function lookupSourceLspInlayHints(
   },
   options: SourceTargetRouteOptions = {}
 ): Promise<SourceInlayHint[]> {
+  const preview = previewPayload(args.preview);
   return await socketClient.call<SourceInlayHint[]>(
     'sourceIntelligence',
     'inlayHints',
     {
-      root: args.root,
-      preview: previewPayload(args.preview),
+      root: normalizeLspPath(args.root),
+      preview,
       startLine: args.startLine,
       startColumn: args.startColumn,
       endLine: args.endLine,
@@ -281,7 +285,7 @@ export async function lookupSourceLspInlayHints(
       ...(args.limit !== undefined ? { limit: args.limit } : {}),
       ...routeArgs(options)
     },
-    { signal: options.signal, key: options.key ?? `lsp:inlay:${args.preview.path}` }
+    { signal: options.signal, key: options.key ?? `lsp:inlay:${preview.path}` }
   );
 }
 
@@ -289,18 +293,19 @@ export async function lookupSourceLspSemanticTokens(
   args: { root: string; preview: SourcePreview; limit?: number },
   options: SourceTargetRouteOptions = {}
 ): Promise<SourceSemanticToken[]> {
+  const preview = previewPayload(args.preview);
   return await socketClient.call<SourceSemanticToken[]>(
     'sourceIntelligence',
     'semanticTokens',
     {
-      root: args.root,
-      preview: previewPayload(args.preview),
+      root: normalizeLspPath(args.root),
+      preview,
       line: 1,
       column: 1,
       ...(args.limit !== undefined ? { limit: args.limit } : {}),
       ...routeArgs(options)
     },
-    { signal: options.signal, key: options.key ?? `lsp:tokens:${args.preview.path}` }
+    { signal: options.signal, key: options.key ?? `lsp:tokens:${preview.path}` }
   );
 }
 
@@ -308,17 +313,18 @@ export async function lookupSourceLspDocumentSymbols(
   args: { root: string; language: string; path: string; content?: string },
   options: SourceTargetRouteOptions = {}
 ): Promise<SourceSymbol[]> {
+  const path = normalizeLspPath(args.path);
   return await socketClient.call<SourceSymbol[]>(
     'sourceIntelligence',
     'documentSymbols',
     {
-      root: args.root,
+      root: normalizeLspPath(args.root),
       language: args.language,
-      path: args.path,
+      path,
       ...(args.content !== undefined ? { content: args.content } : {}),
       ...routeArgs(options)
     },
-    { signal: options.signal, key: options.key ?? `lsp:symbols:${args.path}` }
+    { signal: options.signal, key: options.key ?? `lsp:symbols:${path}` }
   );
 }
 
@@ -326,17 +332,18 @@ export async function lookupSourceLspDocumentHighlights(
   args: { root: string; preview: SourcePreview; line: number; column: number },
   options: SourceTargetRouteOptions = {}
 ): Promise<SourceDocumentHighlight[]> {
+  const preview = previewPayload(args.preview);
   return await socketClient.call<SourceDocumentHighlight[]>(
     'sourceIntelligence',
     'documentHighlights',
     {
-      root: args.root,
-      preview: previewPayload(args.preview),
+      root: normalizeLspPath(args.root),
+      preview,
       line: args.line,
       column: args.column,
       ...routeArgs(options)
     },
-    { signal: options.signal, key: options.key ?? `lsp:hl:${args.preview.path}` }
+    { signal: options.signal, key: options.key ?? `lsp:hl:${preview.path}` }
   );
 }
 
@@ -344,17 +351,18 @@ export async function lookupSourceLspSignatureHelp(
   args: { root: string; preview: SourcePreview; line: number; column: number },
   options: SourceTargetRouteOptions = {}
 ): Promise<SourceSignatureHelp | null> {
+  const preview = previewPayload(args.preview);
   return await socketClient.call<SourceSignatureHelp | null>(
     'sourceIntelligence',
     'signatureHelp',
     {
-      root: args.root,
-      preview: previewPayload(args.preview),
+      root: normalizeLspPath(args.root),
+      preview,
       line: args.line,
       column: args.column,
       ...routeArgs(options)
     },
-    { signal: options.signal, key: options.key ?? `lsp:sig:${args.preview.path}` }
+    { signal: options.signal, key: options.key ?? `lsp:sig:${preview.path}` }
   );
 }
 
@@ -362,17 +370,18 @@ export async function lookupSourceFileDiagnostics(
   args: { root: string; path: string; language?: string; content?: string },
   options: SourceTargetRouteOptions = {}
 ): Promise<SourceDiagnostic[]> {
+  const path = normalizeLspPath(args.path);
   return await socketClient.call<SourceDiagnostic[]>(
     'sourceIntelligence',
     'fileDiagnostics',
     {
-      root: args.root,
-      path: args.path,
+      root: normalizeLspPath(args.root),
+      path,
       ...(args.language ? { language: args.language } : {}),
       ...(args.content !== undefined ? { content: args.content } : {}),
       ...routeArgs(options)
     },
-    { signal: options.signal, key: options.key ?? `lsp:fileDiag:${args.path}` }
+    { signal: options.signal, key: options.key ?? `lsp:fileDiag:${path}` }
   );
 }
 
@@ -380,10 +389,14 @@ export async function connectNativeCsharpLanguageServer(
   root: string,
   options: SourceTargetRouteOptions = {}
 ): Promise<CsharpLanguageServerStatusDto> {
+  const normalizedRoot = normalizeLspPath(root);
   return await socketClient.call<CsharpLanguageServerStatusDto>(
     'sourceIntelligence',
     'csharpLanguageServer',
-    { root, ...routeArgs(options) },
-    { signal: options.signal, key: options.key ?? `lsp:csharp:${options.machine ?? 'local'}:${root}` }
+    { root: normalizedRoot, ...routeArgs(options) },
+    {
+      signal: options.signal,
+      key: options.key ?? `lsp:csharp:${options.machine ?? 'local'}:${normalizedRoot}`
+    }
   );
 }
