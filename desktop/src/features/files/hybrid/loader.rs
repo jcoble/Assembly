@@ -1,25 +1,25 @@
 //! Async backend loading, warm/cold `files/listBatch` restore, `files/observe` leases, single-folder lazy loads,
-//! and debounced `workspaces/save` persistence for `HybridFilesPane`.
+//! and debounced/flushed `workspaces/save` persistence for `HybridFilesPane`.
 //!
 //! All async tasks live in owned fields on `HybridFilesPane` and check `pane.accepts_reply(generation)` before
-//! mutating state so rapid session switching drops stale replies and releases leaked leases immediately.
-
-use std::collections::{HashMap, HashSet};
+//! mutating state so rapid session switching drops stale replies, releases leaked leases, and preserves outgoing
+//! `workspaces/save` flushes in `flush_tasks`.
 
 use gpui_kit::*;
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::pane::{HybridFilesPane, is_unmaterialized_error};
 use super::persistence::{SAVE_DEBOUNCE, read_workspace_tree, save_workspace_tree};
+use super::rpc::{
+    RpcFailure, acquire_observe, fetch_all_batches, release_lease_now, resolve_source,
+    should_invalidate_source,
+};
 use crate::core::socket::client::SocketClient;
 use crate::core::socket::outcome::Outcome;
 use crate::core::socket::row_source::ExpectedRowSource;
 use crate::core::state::selected_session::SelectedSession;
-use crate::features::files::entry::{FileBatchListing, FileListing, ObservedRoot, PageCursor};
+use crate::features::files::entry::{FileListing, PageCursor};
 use crate::features::files::file_tree::FileTree;
-
-/// Hard ceiling on follow-up `files/listBatch` chunks per restore to avoid runaway loops on malformed replies.
-const MAX_BATCH_CHUNKS: usize = 16;
 
 impl HybridFilesPane {
     pub(super) fn sync_source_from_selected(
@@ -62,6 +62,7 @@ impl HybridFilesPane {
                 .restore_atomic(cached.listings, cached.expanded_paths);
             self.selected = cached.selected_path;
             self.set_scroll_y(cached.scroll_y);
+            self.last_saved_scroll_y = cached.scroll_y;
             self.emit_selected_path(cx);
             self.revalidate_in_background(cx);
             cx.notify();
@@ -107,11 +108,11 @@ impl HybridFilesPane {
             let source =
                 match resolve_source(&socket, route_machine.as_deref(), initial_source, cx).await {
                     Ok(source) => source,
-                    Err(error) => {
+                    Err(failure) => {
                         let _ = pane.update(cx, |pane, cx| {
                             if pane.accepts_reply(generation) {
                                 pane.batch_task = None;
-                                pane.apply_root_error(error, cx);
+                                pane.apply_root_failure(failure, cx);
                             }
                         });
                         return;
@@ -120,13 +121,22 @@ impl HybridFilesPane {
 
             let lease_id = match acquire_observe(&socket, &session, source.as_ref(), cx).await {
                 Ok(id) => Some(id),
-                Err(error) if is_unmaterialized_error(&error) => {
+                Err(failure) if is_unmaterialized_error(&failure.message) => {
                     let _ = pane.update(cx, |pane, cx| {
                         if pane.accepts_reply(generation) {
                             pane.batch_task = None;
                             pane.unmaterialized = true;
                             pane.tree = FileTree::default();
                             cx.notify();
+                        }
+                    });
+                    return;
+                }
+                Err(failure) if failure.invalidate_source => {
+                    let _ = pane.update(cx, |pane, cx| {
+                        if pane.accepts_reply(generation) {
+                            pane.batch_task = None;
+                            pane.apply_root_failure(failure, cx);
                         }
                     });
                     return;
@@ -177,11 +187,12 @@ impl HybridFilesPane {
                             .selected_path
                             .filter(|path| pane.tree.entry_state(path).is_some());
                         pane.set_scroll_y(saved_tree.scroll);
+                        pane.last_saved_scroll_y = saved_tree.scroll;
                         pane.snapshot_into_cache();
                         pane.emit_selected_path(cx);
                         pane.continue_reveal(cx);
                     }
-                    Err(error) => pane.apply_root_error(error, cx),
+                    Err(failure) => pane.apply_root_failure(failure, cx),
                 }
                 cx.notify();
             });
@@ -218,11 +229,12 @@ impl HybridFilesPane {
             let source =
                 match resolve_source(&socket, route_machine.as_deref(), initial_source, cx).await {
                     Ok(source) => source,
-                    Err(error) => {
+                    Err(failure) => {
                         let _ = pane.update(cx, |pane, cx| {
                             if pane.accepts_reply(generation) {
                                 pane.batch_task = None;
-                                pane.action_error = Some(error);
+                                pane.clear_source_if(failure.invalidate_source);
+                                pane.action_error = Some(failure.message);
                                 cx.notify();
                             }
                         });
@@ -280,11 +292,14 @@ impl HybridFilesPane {
                         }
                         pane.snapshot_into_cache();
                     }
-                    Err(error) if is_unmaterialized_error(&error) => {
+                    Err(failure) if is_unmaterialized_error(&failure.message) => {
                         pane.unmaterialized = true;
                         pane.tree = FileTree::default();
                     }
-                    Err(error) => pane.action_error = Some(error),
+                    Err(failure) => {
+                        pane.clear_source_if(failure.invalidate_source);
+                        pane.action_error = Some(failure.message);
+                    }
                 }
                 cx.notify();
             });
@@ -335,8 +350,12 @@ impl HybridFilesPane {
                         pane.refresh_keeping_state(cx);
                         return;
                     }
-                    Outcome::Failed(failure) => Err(failure.message),
+                    Outcome::Failed(failure) => {
+                        pane.clear_source_if(should_invalidate_source(&failure));
+                        Err(failure.message)
+                    }
                     Outcome::Aborted => {
+                        pane.clear_source_if(true);
                         Err("The connection dropped; reopen this folder to retry.".into())
                     }
                 };
@@ -360,6 +379,7 @@ impl HybridFilesPane {
         };
         self.save_dirty = true;
         let tree = self.current_tree_snapshot();
+        let saved_scroll_y = tree.scroll;
         let prefs = self.current_prefs();
         let revision = self.workspace_revision;
         let base_snapshot = self.workspace_snapshot.clone();
@@ -385,6 +405,7 @@ impl HybridFilesPane {
                         pane.workspace_revision = next_rev;
                         pane.workspace_snapshot = Some(merged);
                         pane.workspace_loaded = true;
+                        pane.last_saved_scroll_y = saved_scroll_y;
                         pane.save_dirty = false;
                     }
                 }
@@ -392,29 +413,32 @@ impl HybridFilesPane {
         }));
     }
 
-    /// Immediately flushes a pending debounced save when hiding or switching sessions.
+    /// Immediately flushes pending tree edits or scroll-only changes when hiding or switching sessions.
+    /// Outgoing flushes live in `flush_tasks` keyed by `WorkspaceKey` so acting in the next session
+    /// never cancels the previous session's in-flight `workspaces/save`.
     pub(super) fn flush_save_now(&mut self, cx: &mut Context<Self>) {
-        if !self.save_dirty {
+        if !self.save_dirty && !self.needs_scroll_flush() {
             return;
         }
         self.save_dirty = false;
+        self.save_task = None;
         let Some(key) = self.target.workspace_key() else {
-            self.save_task = None;
             return;
         };
         let Some(socket) = SocketClient::try_bulk(cx).or_else(|| SocketClient::try_global(cx))
         else {
-            self.save_task = None;
             return;
         };
         let tree = self.current_tree_snapshot();
+        let saved_scroll_y = tree.scroll;
         let prefs = self.current_prefs();
         let revision = self.workspace_revision;
         let base_snapshot = self.workspace_snapshot.clone();
-        self.save_task = Some(cx.spawn(async move |pane, cx| {
+        let key_for_task = key.clone();
+        let task = cx.spawn(async move |pane, cx| {
             let saved = save_workspace_tree(
                 socket,
-                key.clone(),
+                key_for_task.clone(),
                 revision,
                 base_snapshot,
                 tree,
@@ -423,15 +447,18 @@ impl HybridFilesPane {
             )
             .await;
             let _ = pane.update(cx, |pane, _| {
-                if pane.target.workspace_key().as_ref() == Some(&key)
+                pane.flush_tasks.remove(&key_for_task);
+                if pane.target.workspace_key().as_ref() == Some(&key_for_task)
                     && let Some((next_rev, merged)) = saved
                 {
                     pane.workspace_revision = next_rev;
                     pane.workspace_snapshot = Some(merged);
                     pane.workspace_loaded = true;
+                    pane.last_saved_scroll_y = saved_scroll_y;
                 }
             });
-        }));
+        });
+        self.flush_tasks.insert(key, task);
     }
 
     pub(super) fn replace_lease(&mut self, next: Option<String>, cx: &App) {
@@ -445,14 +472,24 @@ impl HybridFilesPane {
         self.replace_lease(None, cx);
     }
 
-    fn apply_root_error(&mut self, error: String, cx: &mut Context<Self>) {
-        if is_unmaterialized_error(&error) {
+    /// Clears cached remote `ExpectedRowSource` and `FileOwnership` after a reconnect or source refusal so the
+    /// next Retry/Refresh resolves fresh server authority instead of replaying a stale generation.
+    pub(super) fn clear_source_if(&mut self, invalidate: bool) {
+        if invalidate {
+            self.source = None;
+            self.owner = None;
+        }
+    }
+
+    fn apply_root_failure(&mut self, failure: RpcFailure, cx: &mut Context<Self>) {
+        self.clear_source_if(failure.invalidate_source);
+        if is_unmaterialized_error(&failure.message) {
             self.unmaterialized = true;
             self.tree = FileTree::default();
         } else {
             self.unmaterialized = false;
             self.tree.start();
-            self.tree.loaded("", Err(error));
+            self.tree.loaded("", Err(failure.message));
         }
         cx.notify();
     }
@@ -475,110 +512,4 @@ impl HybridFilesPane {
         }
         None
     }
-}
-
-fn release_lease_now(lease: String, cx: &App) {
-    if let Some(socket) = SocketClient::try_global(cx) {
-        socket
-            .read(cx)
-            .call::<Value>("files", "unobserve", json!({ "lease": lease }), None)
-            .ignore_reply();
-    }
-}
-
-async fn resolve_source(
-    socket: &Entity<SocketClient>,
-    route_machine: Option<&str>,
-    existing: Option<ExpectedRowSource>,
-    cx: &mut AsyncApp,
-) -> Result<Option<ExpectedRowSource>, String> {
-    if existing.is_some() {
-        return Ok(existing);
-    }
-    let Some(machine) = route_machine else {
-        return Ok(None);
-    };
-    let call = cx.update(|cx| {
-        socket.read(cx).call::<ExpectedRowSource>(
-            "sessions",
-            "resolve_source",
-            json!({ "routeMachine": machine }),
-            None,
-        )
-    });
-    match call.await {
-        Outcome::Ok(source) => Ok(Some(source)),
-        Outcome::Failed(error) => Err(error.message),
-        Outcome::Aborted => Err("The connection dropped while resolving the remote host.".into()),
-    }
-}
-
-async fn acquire_observe(
-    socket: &Entity<SocketClient>,
-    session: &str,
-    source: Option<&ExpectedRowSource>,
-    cx: &mut AsyncApp,
-) -> Result<String, String> {
-    let call = cx.update(|cx| {
-        socket.read(cx).call::<ObservedRoot>(
-            "files",
-            "observe",
-            json!({ "session": session, "expectedSource": source }),
-            None,
-        )
-    });
-    match call.await {
-        Outcome::Ok(observed) => Ok(observed.lease),
-        Outcome::Failed(error) => Err(error.message),
-        Outcome::Aborted => Err("The connection dropped.".into()),
-    }
-}
-
-async fn fetch_all_batches(
-    socket: &Entity<SocketClient>,
-    session: &str,
-    initial_dirs: Vec<String>,
-    include_excluded: bool,
-    descending: bool,
-    source: Option<&ExpectedRowSource>,
-    cx: &mut AsyncApp,
-) -> Result<(HashMap<String, FileListing>, Vec<String>), String> {
-    let mut directories = HashMap::new();
-    let mut missing = Vec::new();
-    let mut seen_missing = HashSet::new();
-    let mut pending = initial_dirs;
-
-    for _ in 0..MAX_BATCH_CHUNKS {
-        if pending.is_empty() {
-            break;
-        }
-        let args = json!({
-            "session": session,
-            "dirs": pending,
-            "includeExcluded": include_excluded,
-            "descending": descending,
-            "expectedSource": source,
-        });
-        let call = cx.update(|cx| {
-            socket
-                .read(cx)
-                .call::<FileBatchListing>("files", "listBatch", args, None)
-        });
-        match call.await {
-            Outcome::Ok(batch) => {
-                directories.extend(batch.directories);
-                for dir in batch.missing_dirs {
-                    if seen_missing.insert(dir.clone()) {
-                        missing.push(dir);
-                    }
-                }
-                pending = batch.remaining_dirs;
-            }
-            Outcome::Failed(error) => return Err(error.message),
-            Outcome::Aborted => {
-                return Err("The connection dropped; click Refresh to retry.".into());
-            }
-        }
-    }
-    Ok((directories, missing))
 }

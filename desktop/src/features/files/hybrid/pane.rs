@@ -134,9 +134,13 @@ pub struct HybridFilesPane {
     pub(super) workspace_revision: u64,
     pub(super) workspace_snapshot: Option<Value>,
     pub(super) workspace_loaded: bool,
+    pub(super) last_saved_scroll_y: f32,
     pub(super) save_dirty: bool,
-    /// Holds the 400ms debounced `workspaces/save` task; dropped on pane shutdown.
+    /// Holds the active target's 400ms debounced `workspaces/save` timer; dropped on switch/hide/shutdown.
     pub(super) save_task: Option<Task<()>>,
+    /// Holds outgoing session `workspaces/save` flushes keyed by `WorkspaceKey` so rapid session switching
+    /// never cancels an outgoing session's flush. Cleared cleanly in `shutdown`.
+    pub(super) flush_tasks: HashMap<WorkspaceKey, Task<()>>,
     socket_sub: Option<Subscription>,
     _heard: [Subscription; 3],
 }
@@ -192,8 +196,10 @@ impl HybridFilesPane {
             workspace_revision: 0,
             workspace_snapshot: None,
             workspace_loaded: false,
+            last_saved_scroll_y: 0.0,
             save_dirty: false,
             save_task: None,
+            flush_tasks: HashMap::new(),
             socket_sub: None,
             _heard: [heard_touched, heard_selected, release],
         };
@@ -208,6 +214,7 @@ impl HybridFilesPane {
         self.loads.clear();
         self.action_task = None;
         self.save_task = None;
+        self.flush_tasks.clear();
         self.release_watch(cx);
         self.release_search(cx);
     }
@@ -264,7 +271,9 @@ impl HybridFilesPane {
         self.workspace_revision = 0;
         self.workspace_snapshot = None;
         self.workspace_loaded = false;
+        self.last_saved_scroll_y = 0.0;
         self.save_dirty = false;
+        self.save_task = None;
         self.selected = None;
         self.tree = FileTree::default();
         self.target = next;
@@ -555,6 +564,13 @@ impl HybridFilesPane {
                 self.descending,
             ),
         );
+    }
+
+    /// True when the user scrolled more than 1px since the last restored/saved scroll offset, so hide or
+    /// session switch persists scroll-only changes without creating scroll-event churn.
+    pub(super) fn needs_scroll_flush(&self) -> bool {
+        self.tree.is_root_loaded()
+            && (self.current_scroll_y() - self.last_saved_scroll_y).abs() > 1.0
     }
 
     /// Guard checked by async callbacks before mutating `HybridFilesPane`: stale generations or hidden panes drop replies.

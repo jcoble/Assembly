@@ -9,6 +9,7 @@ use gpui_kit::*;
 use serde_json::json;
 
 use super::pane::HybridFilesPane;
+use super::rpc::should_invalidate_source;
 use crate::core::native_views::shared_webview::SharedWebView;
 use crate::core::socket::client::SocketClient;
 use crate::core::socket::outcome::Outcome;
@@ -368,13 +369,17 @@ impl HybridFilesPane {
                     match owner_call.await {
                         Outcome::Ok(owner) => owner,
                         outcome => {
-                            let message = match outcome {
-                                Outcome::Failed(error) => error.message,
-                                _ => "The owning checkout could not be verified.".into(),
+                            let (message, invalidate) = match outcome {
+                                Outcome::Failed(error) => {
+                                    let invalidate = should_invalidate_source(&error);
+                                    (error.message, invalidate)
+                                }
+                                _ => ("The owning checkout could not be verified.".into(), true),
                             };
                             let _ = pane.update(cx, |pane, cx| {
                                 if pane.generation == generation {
                                     pane.action_task = None;
+                                    pane.clear_source_if(invalidate);
                                     pane.set_action_failure(message, from_inline);
                                     cx.notify();
                                 }
@@ -438,8 +443,12 @@ impl HybridFilesPane {
                         pane.set_action_failure(msg, from_inline);
                         pane.refresh_keeping_state(cx);
                     }
-                    Outcome::Failed(error) => pane.set_action_failure(error.message, from_inline),
+                    Outcome::Failed(error) => {
+                        pane.clear_source_if(should_invalidate_source(&error));
+                        pane.set_action_failure(error.message, from_inline);
+                    }
                     Outcome::Aborted => {
+                        pane.clear_source_if(true);
                         pane.set_action_failure(
                             "The action result is unknown; the folder was refreshed.".into(),
                             from_inline,

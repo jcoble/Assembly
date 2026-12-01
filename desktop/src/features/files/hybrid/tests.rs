@@ -11,8 +11,12 @@ use serde_json::json;
 use super::cache::{CachedWorkspace, FilesTreeCache, MAX_TOTAL_ENTRIES, MAX_WORKSPACES};
 use super::pane::{FilesTarget, HybridFilesPane};
 use super::persistence::{FilesTreePrefs, merge_workspace_snapshot, parse_workspace_tree};
+use super::rpc::{is_missing_list_batch_error, should_invalidate_source};
+use crate::core::socket::call_failure::CallFailure;
+use crate::core::socket::error_code::ErrorCode;
 use crate::core::state::folder_touched::FolderTouched;
 use crate::core::state::selected_session::SelectedSession;
+use crate::core::state::workspace_panes::WorkspaceKey;
 use crate::features::files::entry::{FileEntry, FileListing};
 use crate::features::files::file_tree::{FileTree, HybridRow};
 use crate::features::files::tree_codec::TreeSnapshot;
@@ -300,4 +304,138 @@ fn hybrid_files_toolbar_icons_are_bundled_in_app_assets() {
         let svg = AppAssets.load(&path).expect("loads").expect("bundled");
         assert!(svg.starts_with(b"<svg"), "{path} must load as an SVG");
     }
+}
+
+/// Kind 2 regression test: fallback to single-dir `files/list` triggers ONLY when an older backend rejects
+/// `files/listBatch` with `ErrorCode::NotFound` naming `listBatch`, never on normal folder/source failures.
+#[test]
+fn older_remote_missing_list_batch_triggers_fallback_only_for_not_found_list_batch() {
+    assert!(is_missing_list_batch_error(&CallFailure {
+        code: ErrorCode::NotFound,
+        message: "there's no call files/listBatch".into(),
+    }));
+    assert!(!is_missing_list_batch_error(&CallFailure {
+        code: ErrorCode::Failed,
+        message: "there's no call files/listBatch".into(),
+    }));
+    assert!(!is_missing_list_batch_error(&CallFailure {
+        code: ErrorCode::NotFound,
+        message: "that folder isn't there".into(),
+    }));
+}
+
+/// Kind 2 regression test: stale remote source/reconnect refusals clear cached `source`/`owner` so Retry
+/// resolves a fresh `ExpectedRowSource`, while normal filesystem errors leave the valid source cached.
+#[test]
+fn source_invalidation_detects_reconnect_and_stale_source_errors() {
+    for failure in [
+        CallFailure {
+            code: ErrorCode::Refused {
+                code: "source_changed".into(),
+            },
+            message: "The file source changed.".into(),
+        },
+        CallFailure {
+            code: ErrorCode::ConnectionLost,
+            message: "connection lost".into(),
+        },
+        CallFailure {
+            code: ErrorCode::Unreachable {
+                machine: "workbox-test".into(),
+            },
+            message: "machine unreachable".into(),
+        },
+        CallFailure {
+            code: ErrorCode::Failed,
+            message: "The file connection closed (files_scope_changed)".into(),
+        },
+        CallFailure {
+            code: ErrorCode::Failed,
+            message: "the owning machine is disconnected".into(),
+        },
+    ] {
+        assert!(
+            should_invalidate_source(&failure),
+            "expected source invalidation for {failure:?}"
+        );
+    }
+
+    assert!(!should_invalidate_source(&CallFailure {
+        code: ErrorCode::Failed,
+        message: "that folder isn't there".into(),
+    }));
+}
+
+/// Kind 2 regression test: scrolling > 1px arms `needs_scroll_flush` even without `save_dirty`, and
+/// outgoing session `flush_tasks` survive rapid session switches until completion or `shutdown`.
+#[gpui::test]
+fn scroll_only_change_arms_flush_and_outgoing_flushes_survive_session_switch(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        SelectedSession::init(cx);
+        let _ = FolderTouched::global(cx);
+    });
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let content = cx.new(|_| EmptyView);
+        gpui_kit::base::Root::new(content, window, cx)
+    });
+
+    let pane = cx.update(|window, cx| cx.new(|cx| HybridFilesPane::new(window, cx)));
+    cx.update(|window, cx| {
+        pane.update(cx, |pane, cx| {
+            pane.set_visible(true, cx);
+            pane.set_target(
+                FilesTarget {
+                    session_id: Some("sess-a".into()),
+                    machine: Some("local".into()),
+                    checkout_root: Some("/repo-a".into()),
+                    folder_view_id: None,
+                    read_only_reason: None,
+                },
+                window,
+                cx,
+            );
+            let mut dirs = HashMap::new();
+            dirs.insert("".into(), listing(vec![entry("a.rs", false)]));
+            pane.tree.restore_atomic(dirs, Vec::<String>::new());
+            pane.last_saved_scroll_y = 0.0;
+            pane.set_scroll_y(0.0);
+            assert!(!pane.needs_scroll_flush());
+
+            // Scrolling > 1px without setting `save_dirty` must arm scroll-only persistence on switch/hide.
+            pane.set_scroll_y(-48.0);
+            assert!(!pane.save_dirty);
+            assert!(pane.needs_scroll_flush());
+
+            // Simulate an in-flight outgoing flush for sess-a; switching to sess-b must NOT drop it.
+            let key_a = WorkspaceKey {
+                machine: "local".into(),
+                session_id: "sess-a".into(),
+                checkout_root: "/repo-a".into(),
+            };
+            pane.flush_tasks
+                .insert(key_a.clone(), cx.spawn(async move |_, _| {}));
+            pane.set_target(
+                FilesTarget {
+                    session_id: Some("sess-b".into()),
+                    machine: Some("local".into()),
+                    checkout_root: Some("/repo-b".into()),
+                    folder_view_id: None,
+                    read_only_reason: None,
+                },
+                window,
+                cx,
+            );
+            assert!(
+                pane.flush_tasks.contains_key(&key_a),
+                "switching to sess-b must not cancel sess-a's outgoing save flush"
+            );
+
+            // Shutting down the pane cancels and clears all outgoing flush tasks cleanly.
+            pane.shutdown(cx);
+            assert!(pane.flush_tasks.is_empty());
+        });
+    });
 }

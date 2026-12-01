@@ -12,6 +12,7 @@ use gpui_kit::*;
 use serde_json::json;
 
 use super::pane::HybridFilesPane;
+use super::rpc::should_invalidate_source;
 use crate::core::native_views::shared_webview::SharedWebView;
 use crate::core::socket::client::SocketClient;
 use crate::core::socket::outcome::Outcome;
@@ -252,9 +253,11 @@ impl HybridFilesPane {
                         return;
                     }
                     Outcome::Failed(error) => {
+                        pane.clear_source_if(should_invalidate_source(&error));
                         pane.search.error = Some(error.message);
                     }
                     Outcome::Aborted => {
+                        pane.clear_source_if(true);
                         pane.search.error =
                             Some("The connection dropped; type again to retry.".into());
                     }

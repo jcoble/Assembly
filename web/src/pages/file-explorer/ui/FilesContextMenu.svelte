@@ -25,7 +25,7 @@
 
   interface Props {
     menu: NativeFilesContextMenuRequest;
-    onSelect: (actionId: string) => void;
+    onSelect: (actionId: string, menu: NativeFilesContextMenuRequest) => void;
     onClose: () => void;
   }
 
@@ -133,8 +133,9 @@
       disabled={item.disabled}
       role="menuitem"
       onclick={() => {
+        const snapshot = menu;
+        onSelect(item.id, snapshot);
         onClose();
-        onSelect(item.id);
       }}
     >
       {item.label}

@@ -12,6 +12,7 @@ mod pane;
 mod persistence;
 mod render;
 mod rows;
+mod rpc;
 mod search;
 
 #[cfg(test)]

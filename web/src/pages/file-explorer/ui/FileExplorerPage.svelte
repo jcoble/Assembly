@@ -171,14 +171,6 @@
   );
 
   $effect(() => {
-    if (nativeHost && visible && slotEl) {
-      nativeBridge?.setFilesSlotElement(slotEl);
-    } else {
-      nativeBridge?.setFilesSlotElement(null);
-    }
-  });
-
-  $effect(() => {
     const key = baseTarget ? workbenchTargetKey(baseTarget) : '';
     if (key === lastBaseTargetKey) return;
     lastBaseTargetKey = key;
@@ -190,20 +182,8 @@
     selectedIsDirectory = false;
   });
 
-  $effect(() => {
-    const activeBase = baseTarget;
-    const isVisible = visible;
-    const isViewing = viewing;
-    return untrack(() => {
-      const signal = checkoutScope.next();
-      if (!nativeHost || !isVisible || !activeBase || isViewing) {
-        checkouts = [];
-        return;
-      }
-      void loadCheckouts(activeBase, signal);
-    });
-  });
-
+  // Sync target BEFORE registering `#native-files-slot` so returning to Files after switching sessions
+  // never emits `Slot { files_hole }` ahead of `SetFilesTarget` (eliminating a 1-frame stale-session flash).
   $effect(() => {
     if (!nativeHost) return;
     const target = effectiveTarget;
@@ -235,6 +215,28 @@
     if (serialized === lastTargetPayload) return;
     lastTargetPayload = serialized;
     setNativeFilesTarget(payload);
+  });
+
+  $effect(() => {
+    if (nativeHost && visible && slotEl) {
+      nativeBridge?.setFilesSlotElement(slotEl);
+    } else {
+      nativeBridge?.setFilesSlotElement(null);
+    }
+  });
+
+  $effect(() => {
+    const activeBase = baseTarget;
+    const isVisible = visible;
+    const isViewing = viewing;
+    return untrack(() => {
+      const signal = checkoutScope.next();
+      if (!nativeHost || !isVisible || !activeBase || isViewing) {
+        checkouts = [];
+        return;
+      }
+      void loadCheckouts(activeBase, signal);
+    });
   });
 
   $effect(() => {
@@ -297,9 +299,8 @@
     }
   }
 
-  function handleMenuAction(actionId: string): void {
-    const active = contextMenu;
-    if (!active) return;
+  function handleMenuAction(actionId: string, active: NativeFilesContextMenuRequest): void {
+    contextMenu = null;
     const { path, isDirectory } = active;
     if (actionId === 'openTimeline' && path && !isDirectory) {
       selectedPath = path;

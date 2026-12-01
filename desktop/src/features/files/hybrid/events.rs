@@ -10,6 +10,7 @@ use gpui_kit::*;
 use serde_json::json;
 
 use super::pane::HybridFilesPane;
+use super::rpc::should_invalidate_source;
 use crate::core::native_views::shared_webview::SharedWebView;
 use crate::core::socket::client::SocketClient;
 use crate::core::socket::outcome::Outcome;
@@ -106,8 +107,12 @@ impl HybridFilesPane {
                         pane.owner = Some(owner.clone());
                         apply(pane, owner, cx);
                     }
-                    Outcome::Failed(error) => pane.action_error = Some(error.message),
+                    Outcome::Failed(error) => {
+                        pane.clear_source_if(should_invalidate_source(&error));
+                        pane.action_error = Some(error.message);
+                    }
                     Outcome::Aborted => {
+                        pane.clear_source_if(true);
                         pane.action_error = Some("The owning checkout could not be read.".into());
                     }
                 }
