@@ -45,6 +45,8 @@ public sealed class OpenAiAcpLinkTests : IAsyncDisposable
         var sessionCaps = init.Capabilities.GetProperty("session");
         Assert.Equal(JsonValueKind.Object, sessionCaps.GetProperty("mcp").GetProperty("http").ValueKind);
         Assert.Equal(JsonValueKind.Object, sessionCaps.GetProperty("prompt").ValueKind);
+        Assert.Equal(JsonValueKind.Object, sessionCaps.GetProperty("prompt").GetProperty("image").ValueKind);
+        Assert.True(init.AcceptsImages);
         Assert.False(init.Capabilities.TryGetProperty("mcp", out _));
         Assert.False(init.Capabilities.TryGetProperty("prompt", out _));
 
@@ -217,6 +219,105 @@ public sealed class OpenAiAcpLinkTests : IAsyncDisposable
         Assert.Contains("Start long reply", lastPayload);
         Assert.Contains("Partial hello ", lastPayload);
         Assert.Contains("Continue please", lastPayload);
+    }
+
+    [Fact]
+    public async Task Prompt_keeps_string_content_for_text_only_and_forwards_attached_images_across_resume()
+    {
+        await using var server = await MockOpenAiAndMcpServer.StartAsync();
+        using var secrets = new OsSecretStore(Path.Combine(_home, "secrets", "provider-keys.json"), TimeProvider.System, useOsKeyring: false);
+        await secrets.PutAsync(OpenAiAcpLink.SecretService, "oai-vision", Encoding.UTF8.GetBytes("sk-vision-key"), default);
+        var sessions = new OpenAiSessionStore(_home);
+        var descriptor = MakeDescriptor("oai-vision", server.BaseUrl, ["gpt-4o-mini"], "gpt-4o-mini", requiresKey: true);
+
+        var pngBytes = new byte[] { 137, 80, 78, 71, 13, 10, 26, 10, 0, 1, 2, 3 };
+        var expectedDataUrl = $"data:image/png;base64,{Convert.ToBase64String(pngBytes)}";
+        string sessionId;
+
+        server.EnqueueSimpleReply("Got plain text.");
+        server.EnqueueSimpleReply("I see a test PNG.");
+        await using (var link1 = new OpenAiAcpLink(
+            descriptor, secrets, sessions, new OpenAiEndpointClient(OpenAiEndpointClient.CreateSafeHttpClient()),
+            new AutoPermissionPolicy(allow: true), TranscriptLog.Discard(), TimeProvider.System))
+        {
+            var init = await link1.Client.InitializeAsync(new("test-client", "1.0"), default);
+            Assert.True(init.AcceptsImages);
+
+            sessionId = (await link1.Client.NewSessionAsync(new(_home, []), default)).SessionId;
+
+            var received = new List<SessionNotification>();
+            using var reading = new CancellationTokenSource();
+            var pump = DrainUpdatesAsync(link1.Client, received, reading.Token);
+
+            // 1. Text-only prompt sends plain JSON string content.
+            var textTurn = link1.Client.PromptAsync(sessionId, [TextBlock.Of("Plain text only")], default);
+            Assert.Equal("end_turn", (await textTurn.Ended.WaitAsync(TimeSpan.FromSeconds(10))).StopReason);
+
+            using (var firstReq = JsonDocument.Parse(server.CapturedRequests.ElementAt(0)))
+            {
+                var firstMsg = firstReq.RootElement.GetProperty("messages")[0];
+                Assert.Equal("user", firstMsg.GetProperty("role").GetString());
+                Assert.Equal(JsonValueKind.String, firstMsg.GetProperty("content").ValueKind);
+                Assert.Equal("Plain text only", firstMsg.GetProperty("content").GetString());
+            }
+
+            // 2. Multimodal prompt sends OpenAI content array with text + image_url data URI and emits both blocks on user_message.
+            var imageTurn = link1.Client.PromptAsync(sessionId, [
+                TextBlock.Of("What is in this image?"),
+                ImageBlock.Of(pngBytes, "image/png")
+            ], default);
+            var imageMsgId = await imageTurn.Inserted.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal("end_turn", (await imageTurn.Ended.WaitAsync(TimeSpan.FromSeconds(10))).StopReason);
+
+            reading.Cancel();
+            await pump;
+
+            var userUpdate = Assert.Single(received, u => u.Kind == "user_message" && u.Update.GetProperty("messageId").GetString() == imageMsgId);
+            var updateBlocks = userUpdate.Update.GetProperty("content");
+            Assert.Equal(2, updateBlocks.GetArrayLength());
+            Assert.Equal("text", updateBlocks[0].GetProperty("type").GetString());
+            Assert.Equal("What is in this image?", updateBlocks[0].GetProperty("text").GetString());
+            Assert.Equal("image", updateBlocks[1].GetProperty("type").GetString());
+            Assert.Equal("image/png", updateBlocks[1].GetProperty("mimeType").GetString());
+
+            using (var secondReq = JsonDocument.Parse(server.CapturedRequests.ElementAt(1)))
+            {
+                var userMsg = secondReq.RootElement.GetProperty("messages")[2];
+                Assert.Equal(JsonValueKind.Array, userMsg.GetProperty("content").ValueKind);
+                var parts = userMsg.GetProperty("content");
+                Assert.Equal(2, parts.GetArrayLength());
+                Assert.Equal("text", parts[0].GetProperty("type").GetString());
+                Assert.Equal("What is in this image?", parts[0].GetProperty("text").GetString());
+                Assert.Equal("image_url", parts[1].GetProperty("type").GetString());
+                Assert.Equal(expectedDataUrl, parts[1].GetProperty("image_url").GetProperty("url").GetString());
+            }
+        }
+
+        // 3. Saved session survives OpenAiSessionStore round-trip and replays both string + array messages on resume.
+        var reloaded = sessions.Load(sessionId, descriptor.Id);
+        Assert.NotNull(reloaded);
+        Assert.Equal(4, reloaded!.Messages.Count);
+        Assert.Equal(JsonValueKind.String, reloaded.Messages[0].Content!.Value.ValueKind);
+        Assert.Equal(JsonValueKind.Array, reloaded.Messages[2].Content!.Value.ValueKind);
+
+        server.EnqueueSimpleReply("Still remember the image.");
+        await using var link2 = new OpenAiAcpLink(
+            descriptor, secrets, sessions, new OpenAiEndpointClient(OpenAiEndpointClient.CreateSafeHttpClient()),
+            new AutoPermissionPolicy(allow: true), TranscriptLog.Discard(), TimeProvider.System);
+        await link2.Client.InitializeAsync(new("test-client", "1.0"), default);
+        await link2.Client.ResumeSessionAsync(new(sessionId, _home, []), default);
+        var resumedTurn = link2.Client.PromptAsync(sessionId, [TextBlock.Of("Describe it again")], default);
+        Assert.Equal("end_turn", (await resumedTurn.Ended.WaitAsync(TimeSpan.FromSeconds(10))).StopReason);
+
+        using var thirdReq = JsonDocument.Parse(server.CapturedRequests.ElementAt(2));
+        var messages = thirdReq.RootElement.GetProperty("messages");
+        Assert.Equal(5, messages.GetArrayLength());
+        Assert.Equal(JsonValueKind.String, messages[0].GetProperty("content").ValueKind);
+        Assert.Equal("Plain text only", messages[0].GetProperty("content").GetString());
+        Assert.Equal(JsonValueKind.Array, messages[2].GetProperty("content").ValueKind);
+        Assert.Equal(expectedDataUrl, messages[2].GetProperty("content")[1].GetProperty("image_url").GetProperty("url").GetString());
+        Assert.Equal(JsonValueKind.String, messages[4].GetProperty("content").ValueKind);
+        Assert.Equal("Describe it again", messages[4].GetProperty("content").GetString());
     }
 
     private static AgentDescriptor MakeDescriptor(string id, string baseUrl, IReadOnlyList<string> models, string defaultModel, bool requiresKey) =>

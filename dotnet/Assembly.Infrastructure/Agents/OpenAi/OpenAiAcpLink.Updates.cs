@@ -152,4 +152,95 @@ internal sealed partial class OpenAiAcpLink
             return JsonSerializer.SerializeToElement(raw, OpenAiJson.Default.String);
         }
     }
+
+    private static OpenAiStoredMessage BuildUserMessage(IReadOnlyList<ContentBlock> prompt)
+    {
+        var hasImage = prompt.Any(block => block.Type == "image" && !string.IsNullOrWhiteSpace(block.Data));
+        if (!hasImage)
+        {
+            var text = string.Join("\n\n", prompt.Where(block => block.Type == "text").Select(block => block.Text ?? ""));
+            return OpenAiStoredMessage.FromText("user", text);
+        }
+
+        using var buffer = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartArray();
+            foreach (var block in prompt)
+            {
+                if (block.Type == "text" && !string.IsNullOrEmpty(block.Text))
+                {
+                    writer.WriteStartObject();
+                    writer.WriteString("type", "text");
+                    writer.WriteString("text", block.Text);
+                    writer.WriteEndObject();
+                }
+                else if (block.Type == "image" && !string.IsNullOrWhiteSpace(block.Data))
+                {
+                    var mime = NormalizeImageMimeType(block.MimeType);
+                    writer.WriteStartObject();
+                    writer.WriteString("type", "image_url");
+                    writer.WriteStartObject("image_url");
+                    writer.WriteString("url", $"data:{mime};base64,{block.Data.Trim()}");
+                    writer.WriteEndObject();
+                    writer.WriteEndObject();
+                }
+            }
+            writer.WriteEndArray();
+        }
+        using var doc = JsonDocument.Parse(buffer.ToArray());
+        return new OpenAiStoredMessage("user", doc.RootElement.Clone());
+    }
+
+    private Task NotifyUserMessageAsync(string sessionId, string messageId, IReadOnlyList<ContentBlock> prompt, CancellationToken ct) =>
+        NotifyUpdateAsync(sessionId, writer =>
+        {
+            writer.WriteString("sessionUpdate", "user_message");
+            writer.WriteString("messageId", messageId);
+            writer.WriteStartArray("content");
+            var wroteAny = false;
+            foreach (var block in prompt)
+            {
+                if (block.Type == "text")
+                {
+                    writer.WriteStartObject();
+                    writer.WriteString("type", "text");
+                    writer.WriteString("text", block.Text ?? "");
+                    writer.WriteEndObject();
+                    wroteAny = true;
+                }
+                else if (block.Type == "image" && !string.IsNullOrWhiteSpace(block.Data))
+                {
+                    writer.WriteStartObject();
+                    writer.WriteString("type", "image");
+                    writer.WriteString("data", block.Data.Trim());
+                    writer.WriteString("mimeType", NormalizeImageMimeType(block.MimeType));
+                    writer.WriteEndObject();
+                    wroteAny = true;
+                }
+            }
+            if (!wroteAny)
+            {
+                writer.WriteStartObject();
+                writer.WriteString("type", "text");
+                writer.WriteString("text", "");
+                writer.WriteEndObject();
+            }
+            writer.WriteEndArray();
+        }, ct);
+
+    private static string NormalizeImageMimeType(string? mimeType)
+    {
+        var trimmed = mimeType?.Trim();
+        if (string.IsNullOrEmpty(trimmed)) return "image/png";
+        var slash = trimmed.IndexOf('/');
+        if (slash <= 0 || slash == trimmed.Length - 1 || trimmed.IndexOf('/', slash + 1) >= 0)
+            return "image/png";
+        foreach (var ch in trimmed)
+        {
+            if (ch is ';' or ',' or ' ' or '\t' or '\r' or '\n' or '\0')
+                return "image/png";
+        }
+        return trimmed;
+    }
 }

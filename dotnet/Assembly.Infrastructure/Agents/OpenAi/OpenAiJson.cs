@@ -16,9 +16,17 @@ internal sealed record OpenAiStoredToolCall(
 
 internal sealed record OpenAiStoredMessage(
     [property: JsonPropertyName("role")] string Role,
-    [property: JsonPropertyName("content")] string? Content = null,
+    [property: JsonPropertyName("content")] JsonElement? Content = null,
     [property: JsonPropertyName("tool_call_id")] string? ToolCallId = null,
-    [property: JsonPropertyName("tool_calls")] IReadOnlyList<OpenAiStoredToolCall>? ToolCalls = null);
+    [property: JsonPropertyName("tool_calls")] IReadOnlyList<OpenAiStoredToolCall>? ToolCalls = null)
+{
+    internal static OpenAiStoredMessage FromText(
+        string role,
+        string? text,
+        string? toolCallId = null,
+        IReadOnlyList<OpenAiStoredToolCall>? toolCalls = null) =>
+        new(role, text is null ? null : JsonSerializer.SerializeToElement(text, OpenAiJson.Default.String), toolCallId, toolCalls);
+}
 
 internal sealed record OpenAiSessionRecord(
     string SessionId,

@@ -86,7 +86,7 @@ internal sealed partial class OpenAiAcpLink : IAgentLink, IJsonRpcTarget
     private static JsonElement HandleInitialize()
     {
         var version = string.IsNullOrWhiteSpace(BackendBuild.Version) ? "1.0.0" : BackendBuild.Version;
-        using var capabilities = JsonDocument.Parse("""{"session":{"mcp":{"http":{}},"prompt":{}}}""");
+        using var capabilities = JsonDocument.Parse("""{"session":{"mcp":{"http":{}},"prompt":{"image":{}}}}""");
         var response = new InitializeResponse(
             AcpProtocol.Version,
             new Implementation("assembly-openai-compat", version),
@@ -176,17 +176,17 @@ internal sealed partial class OpenAiAcpLink : IAgentLink, IJsonRpcTarget
         if (!_active.TryGetValue(req.SessionId, out var session))
             throw new JsonRpcException(-32002, "Session not found.");
         var apiKey = await ReadRequiredApiKeyAsync(ct);
-        var userText = string.Join("\n\n", req.Prompt.Where(b => b.Type == "text").Select(b => b.Text ?? ""));
+        IReadOnlyList<ContentBlock> prompt = [.. req.Prompt];
         var messageId = "msg_" + Guid.NewGuid().ToString("N")[..16];
         var turnCts = session.BeginTurn();
-        _turns.Start("openai turn " + req.SessionId, stopping => RunTurnAsync(session, messageId, userText, apiKey, turnCts, stopping));
+        _turns.Start("openai turn " + req.SessionId, stopping => RunTurnAsync(session, messageId, prompt, apiKey, turnCts, stopping));
         return JsonSerializer.SerializeToElement(new PromptResponse(messageId), AcpJsonContext.Default.PromptResponse);
     }
 
     private async Task RunTurnAsync(
         ActiveSession session,
         string userMessageId,
-        string userText,
+        IReadOnlyList<ContentBlock> prompt,
         string? apiKey,
         CancellationTokenSource turnCts,
         CancellationToken hostStopping)
@@ -202,23 +202,13 @@ internal sealed partial class OpenAiAcpLink : IAgentLink, IJsonRpcTarget
         lock (session.Gate)
         {
             selectedModel = session.Model;
-            session.Messages.Add(new OpenAiStoredMessage("user", userText));
+            session.Messages.Add(BuildUserMessage(prompt));
             committedUser = true;
         }
 
         try
         {
-            await NotifyUpdateAsync(session.SessionId, writer =>
-            {
-                writer.WriteString("sessionUpdate", "user_message");
-                writer.WriteString("messageId", userMessageId);
-                writer.WriteStartArray("content");
-                writer.WriteStartObject();
-                writer.WriteString("type", "text");
-                writer.WriteString("text", userText);
-                writer.WriteEndObject();
-                writer.WriteEndArray();
-            }, ct);
+            await NotifyUserMessageAsync(session.SessionId, userMessageId, prompt, ct);
 
             await NotifyStateAsync(session.SessionId, "running", null, null, null, ct);
 
@@ -267,7 +257,7 @@ internal sealed partial class OpenAiAcpLink : IAgentLink, IJsonRpcTarget
                     hitRoundLimit = false;
                     lock (session.Gate)
                     {
-                        session.Messages.Add(new OpenAiStoredMessage("assistant", streamed.Content));
+                        session.Messages.Add(OpenAiStoredMessage.FromText("assistant", streamed.Content));
                         _sessions.Save(session.SnapshotRecord());
                     }
                     partialText.Clear();
@@ -276,10 +266,10 @@ internal sealed partial class OpenAiAcpLink : IAgentLink, IJsonRpcTarget
 
                 lock (session.Gate)
                 {
-                    session.Messages.Add(new OpenAiStoredMessage(
+                    session.Messages.Add(OpenAiStoredMessage.FromText(
                         "assistant",
                         string.IsNullOrEmpty(streamed.Content) ? null : streamed.Content,
-                        ToolCalls: streamed.ToolCalls));
+                        toolCalls: streamed.ToolCalls));
                     _sessions.Save(session.SnapshotRecord());
                 }
                 partialText.Clear();
@@ -290,7 +280,7 @@ internal sealed partial class OpenAiAcpLink : IAgentLink, IJsonRpcTarget
                     var toolResult = await ExecuteToolCallAsync(session, call, ct);
                     lock (session.Gate)
                     {
-                        session.Messages.Add(new OpenAiStoredMessage("tool", toolResult, ToolCallId: call.Id));
+                        session.Messages.Add(OpenAiStoredMessage.FromText("tool", toolResult, toolCallId: call.Id));
                         _sessions.Save(session.SnapshotRecord());
                     }
                 }
@@ -385,7 +375,7 @@ internal sealed partial class OpenAiAcpLink : IAgentLink, IJsonRpcTarget
             lock (session.Gate)
             {
                 if (partialText.Length > 0)
-                    session.Messages.Add(new OpenAiStoredMessage("assistant", partialText.ToString()));
+                    session.Messages.Add(OpenAiStoredMessage.FromText("assistant", partialText.ToString()));
                 _sessions.Save(session.SnapshotRecord());
             }
         }

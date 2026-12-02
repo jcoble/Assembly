@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using Assembly.Application.Common.Calls;
 using Assembly.Application.Common.Machines;
 
@@ -229,8 +230,11 @@ internal sealed class MachinesFeature : IFeature, IAsyncDisposable
 
     internal sealed record Agent(string Id, string Name, string? TargetId = null,
         string? AccountContext = null, string? ProviderTargetId = null, string? Icon = null,
-        string? Origin = null, bool? IsApiKey = null, bool? HasKey = null, int? AcpVersion = null,
-        Assembly.Application.Common.Agents.OpenAiCompatibleConfig? Api = null);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Origin = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? IsApiKey = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? HasKey = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? AcpVersion = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Assembly.Application.Common.Agents.OpenAiCompatibleConfig? Api = null);
 
     internal sealed record AgentList(IReadOnlyList<Agent> Agents);
 }
