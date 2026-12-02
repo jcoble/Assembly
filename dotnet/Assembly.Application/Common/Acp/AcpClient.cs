@@ -4,6 +4,7 @@ using System.Text.Json.Serialization.Metadata;
 using System.Threading.Channels;
 using Assembly.Application.Common.Acp.JsonRpc;
 using Assembly.Application.Common.Acp.Messages;
+using Assembly.Application.Common.Acp.Quirks;
 using Assembly.Application.Common.Acp.V1;
 using Assembly.Application.Common.Acp.V2;
 
@@ -11,11 +12,13 @@ namespace Assembly.Application.Common.Acp;
 
 /// <summary>
 /// One ACP connection, read as version 2. A version 1 agent's traffic is turned into the version 2 shape here
-/// (<c>AcpClient.V1.cs</c>), so nothing above the client learns the version. Adapter differences stay outside this client.
+/// (<c>AcpClient.V1.cs</c>), and per-provider adapter quirks are resolved at the boundary (<c>Common/Acp/Quirks/</c>),
+/// so nothing above the client learns the protocol version or adapter quirks.
 /// </summary>
 public sealed partial class AcpClient : IJsonRpcTarget, IAsyncDisposable
 {
     private readonly IPermissionPolicy _permissions;
+    private readonly IAcpPolicyDirectory? _policyDirectory;
     private readonly ConcurrentDictionary<string, IPermissionPolicy> _sessionPolicies = new();
     private sealed record NativeParent(string Id, bool Conflicted = false);
     private readonly ConcurrentDictionary<string, NativeParent> _nativeParents = new();
@@ -23,18 +26,27 @@ public sealed partial class AcpClient : IJsonRpcTarget, IAsyncDisposable
     private readonly Channel<SessionNotification> _updates =
         Channel.CreateUnbounded<SessionNotification>(new UnboundedChannelOptions { SingleWriter = true });
     private readonly JsonRpcConnection _rpc;
-    private sealed class ResumeState { public SessionNotification? Snapshot; }
+    private sealed class ResumeState(bool replaying)
+    {
+        public bool Replaying { get; } = replaying;
+        public SessionNotification? Snapshot;
+        public readonly ConcurrentDictionary<string, byte> SuppressedChildren = new(StringComparer.Ordinal);
+    }
     private readonly ConcurrentDictionary<string, ResumeState> _resuming = new();
     public event Action<string>? SessionResumed;
     private readonly BackgroundWork _prompts = new(TimeProvider.System, Console.Error);
+    private AcpQuirk _quirk = AcpQuirk.Default;
     private SteerRoute _steering;
     /// <summary>The update kind of a steer's insertion, written in pipe order where its reply sat; never on the wire.</summary>
     public const string SteerInsertedKind = "_assembly/steer_inserted";
 
-    public AcpClient(Stream fromAgent, Stream toAgent, IPermissionPolicy permissions, TranscriptLog transcript)
+    public AcpClient(Stream fromAgent, Stream toAgent, IPermissionPolicy permissions, TranscriptLog transcript,
+        IAcpPolicyDirectory? policyDirectory = null)
     {
         _permissions = permissions;
-        _rpc = new JsonRpcConnection(fromAgent, toAgent, this, transcript);
+        _policyDirectory = policyDirectory;
+        _updatesV1 = new UpdateNormalizer(_sessionsV1, _subagentsV1, _terminalsV1);
+        _rpc = new JsonRpcConnection(fromAgent, toAgent, this, transcript, error => _quirk.FormatError(error));
     }
 
     public ChannelReader<SessionNotification> Updates => _updates.Reader;
@@ -54,46 +66,89 @@ public sealed partial class AcpClient : IJsonRpcTarget, IAsyncDisposable
     }
 
     public Task<InitializeResponse> InitializeAsync(Implementation clientInfo, CancellationToken cancellationToken) =>
-        InitializeAsync(clientInfo, false, cancellationToken);
+        InitializeAsync(clientInfo, false, null, cancellationToken);
 
-    public async Task<InitializeResponse> InitializeAsync(Implementation clientInfo, bool terminalAuthentication,
+    public Task<InitializeResponse> InitializeAsync(Implementation clientInfo, bool terminalAuthentication,
+        CancellationToken cancellationToken) =>
+        InitializeAsync(clientInfo, terminalAuthentication, null, cancellationToken);
+
+    public Task<InitializeResponse> InitializeAsync(Implementation clientInfo, bool terminalAuthentication,
+        string? vendorHint, CancellationToken cancellationToken) =>
+        InitializeCoreAsync(
+            JsonSerializer.SerializeToElement(
+                new InitializeRequest(AcpProtocol.Version, clientInfo, ClientCapabilities.WithTerminalAuthentication(terminalAuthentication)),
+                AcpJsonContext.Default.InitializeRequest),
+            vendorHint, cancellationToken);
+
+    /// <summary>Sends a canonical ACP v1 initialize request for opt-in V1 reconnect when V1 clientCapabilities are needed.</summary>
+    public Task<InitializeResponse> InitializeV1Async(Implementation clientInfo, bool terminalAuthentication,
+        string? vendorHint, CancellationToken cancellationToken) =>
+        InitializeCoreAsync(
+            InitializeNormalizer.BuildV1InitializeRequest(clientInfo, terminalAuthentication),
+            vendorHint, cancellationToken);
+
+    private async Task<InitializeResponse> InitializeCoreAsync(JsonElement requestParams, string? vendorHint,
         CancellationToken cancellationToken)
     {
-        var reply = await _rpc.RequestAsync(AcpMethods.Initialize, JsonSerializer.SerializeToElement(
-            new InitializeRequest(AcpProtocol.Version, clientInfo, ClientCapabilities.WithTerminalAuthentication(terminalAuthentication)),
-            AcpJsonContext.Default.InitializeRequest), cancellationToken);
+        var reply = await _rpc.RequestAsync(AcpMethods.Initialize, requestParams, cancellationToken);
         _version = ProtocolShape.Of(reply);
-        var response = (_version == ProtocolShape.Version1 ? InitializeNormalizer.Normalize(reply) : reply)
-            .Deserialize(AcpJsonContext.Default.InitializeResponse)
+        if (_version != ProtocolShape.Version1 && _version != AcpProtocol.Version)
+            throw new JsonRpcException(-32022, $"ACP version {_version} is unsupported; Assembly accepts versions 1 and 2.");
+
+        JsonElement normalized;
+        if (_version == ProtocolShape.Version1)
+            (normalized, _v1Caps) = InitializeNormalizer.NormalizeWithCapabilities(reply);
+        else
+        {
+            normalized = reply;
+            _v1Caps = V1Capabilities.Empty;
+        }
+
+        _quirk = AcpQuirksRegistry.For(normalized, vendorHint, _policyDirectory);
+        normalized = _quirk.NormalizeInitialize(normalized, _version);
+
+        var response = normalized.Deserialize(AcpJsonContext.Default.InitializeResponse)
             ?? throw new JsonRpcException(JsonRpcException.InternalError, $"{AcpMethods.Initialize} returned no result.");
         if (_version != ProtocolShape.Version1 && response.ProtocolVersion != AcpProtocol.Version)
             throw new JsonRpcException(-32022, $"ACP version {response.ProtocolVersion} is unsupported; Assembly accepts versions 1 and 2.");
         _authMethods = response.AuthMethods;
-        _logoutV1 = _version == ProtocolShape.Version1 && response.CanLogout;
+        _logoutV1 = _version == ProtocolShape.Version1 && (_v1Caps.CanLogout || response.CanLogout);
         _steering = response.Steering;
         return response;
     }
 
-    public Task<NewSessionResponse> NewSessionAsync(NewSessionRequest request, CancellationToken cancellationToken) =>
-        RequestAsync(AcpMethods.SessionNew, request, AcpJsonContext.Default.NewSessionRequest,
-            AcpJsonContext.Default.NewSessionResponse, cancellationToken);
+    public async Task<NewSessionResponse> NewSessionAsync(NewSessionRequest request, CancellationToken cancellationToken)
+    {
+        if (_version == ProtocolShape.Version1)
+            return await NewSessionV1Async(request, cancellationToken);
+        var parameters = _quirk.NormalizeNewSessionRequest(
+            JsonSerializer.SerializeToElement(request, AcpJsonContext.Default.NewSessionRequest));
+        var result = await _rpc.RequestAsync(AcpMethods.SessionNew, parameters, cancellationToken);
+        return result.Deserialize(AcpJsonContext.Default.NewSessionResponse)
+            ?? throw new JsonRpcException(JsonRpcException.InternalError, $"{AcpMethods.SessionNew} returned no result.");
+    }
 
     public async Task<ResumeSessionResponse> ResumeSessionAsync(ResumeSessionRequest request, CancellationToken cancellationToken)
     {
-        if (!_resuming.TryAdd(request.SessionId, new ResumeState()))
+        if (!_resuming.TryAdd(request.SessionId, new ResumeState(request.ReplayFrom is not null)))
             throw new InvalidOperationException("This session is already resuming.");
         try
         {
-            return await RequestAsync(AcpMethods.SessionResume, request, AcpJsonContext.Default.ResumeSessionRequest,
-                AcpJsonContext.Default.ResumeSessionResponse, cancellationToken, _ =>
+            if (_version == ProtocolShape.Version1)
+                return await ResumeSessionV1Async(request, cancellationToken);
+            var parameters = _quirk.NormalizeResumeSessionRequest(
+                JsonSerializer.SerializeToElement(request, AcpJsonContext.Default.ResumeSessionRequest));
+            var result = await _rpc.RequestAsync(AcpMethods.SessionResume, parameters, cancellationToken, _ =>
+            {
+                _resuming.TryRemove(request.SessionId, out var resumed);
+                SessionResumed?.Invoke(request.SessionId);
+                if (resumed?.Snapshot is { } snapshot)
                 {
-                    _resuming.TryRemove(request.SessionId, out var resumed);
-                    SessionResumed?.Invoke(request.SessionId);
-                    if (resumed?.Snapshot is { } snapshot)
-                    {
-                        For(request.SessionId).Read(snapshot, () => _updates.Writer.TryWrite(snapshot));
-                    }
-                });
+                    For(request.SessionId).Read(snapshot, () => _updates.Writer.TryWrite(snapshot));
+                }
+            });
+            return result.Deserialize(AcpJsonContext.Default.ResumeSessionResponse)
+                ?? throw new JsonRpcException(JsonRpcException.InternalError, $"{AcpMethods.SessionResume} returned no result.");
         }
         finally { _resuming.TryRemove(request.SessionId, out _); }
     }
@@ -107,18 +162,22 @@ public sealed partial class AcpClient : IJsonRpcTarget, IAsyncDisposable
         }
         catch (JsonRpcException error) when (_version == ProtocolShape.Version1 && error.Code == JsonRpcException.MethodNotFound)
         {
-            // Some version 1 adapters (Muse) have no session/close; the session is closed on our side all the same.
+            // Some version 1 adapters do not implement session/close; the session is closed on our side all the same.
         }
         finally
         {
             if (_foreground.TryRemove(sessionId, out var foreground)) foreground.Dispose();
             SetSessionPolicy(sessionId, null);
+            if (_version == ProtocolShape.Version1) ClearSessionV1(sessionId);
+            _quirk.OnSessionClosed(sessionId);
         }
     }
 
     public Task<SetConfigOptionResponse> SetConfigOptionAsync(string sessionId, string configId, string value, CancellationToken cancellationToken) =>
-        RequestAsync(AcpMethods.SessionSetConfigOption, new SetConfigOptionRequest(sessionId, configId, value),
-            AcpJsonContext.Default.SetConfigOptionRequest, AcpJsonContext.Default.SetConfigOptionResponse, cancellationToken);
+        _version == ProtocolShape.Version1
+            ? SetConfigOptionV1Async(sessionId, configId, value, cancellationToken)
+            : RequestAsync(AcpMethods.SessionSetConfigOption, new SetConfigOptionRequest(sessionId, configId, value),
+                AcpJsonContext.Default.SetConfigOptionRequest, AcpJsonContext.Default.SetConfigOptionResponse, cancellationToken);
 
     public PromptRun PromptAsync(string sessionId, IReadOnlyList<ContentBlock> prompt, CancellationToken cancellationToken)
     {
@@ -254,6 +313,7 @@ public sealed partial class AcpClient : IJsonRpcTarget, IAsyncDisposable
         if (_nativeParents.TryGetValue(sessionId, out var parent) && !parent.Conflicted
             && _sessionPolicies.TryGetValue(parent.Id, out var policy))
             policy.Cancelling(sessionId);
+        _quirk.OnCancel(sessionId);
         var foreground = For(sessionId);
         var waiting = foreground.Cancelling();
         try
@@ -280,8 +340,9 @@ public sealed partial class AcpClient : IJsonRpcTarget, IAsyncDisposable
         switch (method)
         {
             case AcpMethods.SessionRequestPermission:
-                var request = (_version == ProtocolShape.Version1 ? PermissionNormalizer.Normalize(parameters) : parameters)
-                    .Deserialize(AcpJsonContext.Default.RequestPermissionRequest)
+                var normalized = _version == ProtocolShape.Version1 ? PermissionNormalizer.Normalize(parameters) : parameters;
+                normalized = _quirk.NormalizePermission(normalized);
+                var request = normalized.Deserialize(AcpJsonContext.Default.RequestPermissionRequest)
                     ?? throw new JsonRpcException(JsonRpcException.InvalidParams, "Missing permission request.");
                 if (_version == ProtocolShape.Version1) Taken(request.SessionId);
                 var outcome = await AskAsync(request.SessionId, PermissionOutcome.Cancelled,
@@ -290,10 +351,9 @@ public sealed partial class AcpClient : IJsonRpcTarget, IAsyncDisposable
                         ? Task.FromResult(PermissionOutcome.Selected(allow.OptionId))
                         : context is null ? policy.DecideAsync(request, token) : policy.DecideAsync(request, context, token),
                     cancellationToken, context, method, value => JsonSerializer.SerializeToElement(value, AcpJsonContext.Default.PermissionOutcome));
-                // Noted before the answer goes out, so the call the agent runs next is read as this one's run.
-                if (_version == ProtocolShape.Version1)
-                    _openTools.Answered(request.SessionId, parameters, outcome.Outcome == "selected"
-                        && request.Options.Any(option => option.OptionId == outcome.OptionId && option.Kind is "allow_once" or "allow_always"));
+                // Noted before the answer goes out, so adapter quirks can correlate the call that runs next.
+                _quirk.AfterPermissionAnswered(request.SessionId, parameters, outcome.Outcome == "selected"
+                    && request.Options.Any(option => option.OptionId == outcome.OptionId && option.Kind is "allow_once" or "allow_always"));
                 return JsonSerializer.SerializeToElement(new RequestPermissionResponse(outcome), AcpJsonContext.Default.RequestPermissionResponse);
             case AcpMethods.ElicitationCreate:
                 var question = parameters.Deserialize(AcpJsonContext.Default.ElicitationRequest)
@@ -324,17 +384,23 @@ public sealed partial class AcpClient : IJsonRpcTarget, IAsyncDisposable
     {
         try
         {
-            var owner = sessionId;
             IPermissionPolicy policy;
+            Foreground? foreground;
             if (_nativeParents.TryGetValue(sessionId, out var parent))
             {
                 if (parent.Conflicted || !_sessionPolicies.TryGetValue(parent.Id, out var parentPolicy)) return cancelled;
-                owner = parent.Id;
                 policy = parentPolicy;
+                // Prefer the child's own foreground when active so child asks still work after parent prompt ends.
+                if (!(_foreground.TryGetValue(sessionId, out foreground) && foreground.Running)
+                    && !(_foreground.TryGetValue(parent.Id, out foreground) && foreground.Running))
+                    return cancelled;
             }
-            else policy = _sessionPolicies.GetValueOrDefault(sessionId) ?? _permissions;
-            if (!_foreground.TryGetValue(owner, out var foreground) || !foreground.Running)
-                return cancelled;
+            else
+            {
+                policy = _sessionPolicies.GetValueOrDefault(sessionId) ?? _permissions;
+                if (!_foreground.TryGetValue(sessionId, out foreground) || !foreground.Running)
+                    return cancelled;
+            }
             // This selection runs inline in request arrival order. Retain both through the await.
             using var either = CancellationTokenSource.CreateLinkedTokenSource(connectionClosing, foreground.Work);
             var result = await ask(policy, either.Token);
@@ -359,17 +425,19 @@ public sealed partial class AcpClient : IJsonRpcTarget, IAsyncDisposable
             OnUpdateV1(update);
             return;
         }
-        if (_resuming.TryGetValue(update.SessionId, out var resuming))
+        if (_quirk.NormalizeUpdate(update) is not { } canonical)
+            return;
+        if (_resuming.TryGetValue(canonical.SessionId, out var resuming) && !resuming.Replaying)
         {
             // Replay text is not live traffic, but v2's required current-state snapshot remains authoritative.
-            if (update.Kind == "state_update") resuming.Snapshot = update;
+            if (canonical.Kind == "state_update") resuming.Snapshot = canonical;
             return;
         }
-        if (update.Kind == "state_update")
-            For(update.SessionId).Read(update, () => PublishAccepted(update), () => PublishAccepted(update with { EndsPrompt = true }));
-        else if (_foreground.TryGetValue(update.SessionId, out var foreground))
-            foreground.Read(update, () => PublishAccepted(update));
-        else PublishAccepted(update);
+        if (canonical.Kind == "state_update")
+            For(canonical.SessionId).Read(canonical, () => PublishAccepted(canonical), () => PublishAccepted(canonical with { EndsPrompt = true }));
+        else if (_foreground.TryGetValue(canonical.SessionId, out var foreground))
+            foreground.Read(canonical, () => PublishAccepted(canonical));
+        else PublishAccepted(canonical);
     }
 
     private void PublishAccepted(SessionNotification update)
@@ -416,5 +484,7 @@ public sealed partial class AcpClient : IJsonRpcTarget, IAsyncDisposable
         _foreground.Clear();
         _nativeParents.Clear();
         _sessionPolicies.Clear();
+        ClearAllV1();
+        _quirk.Clear();
     }
 }

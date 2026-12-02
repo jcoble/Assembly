@@ -127,17 +127,6 @@ public sealed partial class SessionHost
         Apply(task, collector);
     }
 
-    // Called with the lock held: the agent says a cycle of its work is over.
-    private void EndCycle(CycleEnded cycle, RowBatch? collector = null, List<TerminalTurn>? terminals = null)
-    {
-        // Claude's tag names no task, so its end ends all the untracked ones.
-        if (cycle.EndsUntracked)
-            foreach (var task in _tasks.Values.Where(task => !task.Tracked).ToList())
-                Track(task with { At = cycle.At, State = "completed" }, collector);
-        if (_turn is { SelfStarted: true })
-            EndSelfRun(new TurnEnded(cycle.At, "end_turn", null), collector, terminals);
-    }
-
     // Called with the lock held. A run started while a message waits has no note: it may be that message's run.
     private void StartSelfRun(long at, RowBatch? collector = null)
     {
@@ -333,16 +322,13 @@ public sealed partial class SessionHost
                     case TaskChanged task:
                         Track(task, batch);
                         break;
-                    case CycleEnded cycle:
-                        EndCycle(cycle, batch, terminals);
-                        break;
                     case SteerInserted steerInserted:
                         if (Insert(steerInserted, batch, ref facts) is { } steer) inserted.Add(steer);
                         observed ??= _turn?.Observation;
                         break;
                     default:
                         // New work the agent does with no prompt running, on a session kept for background work. A
-                        // late update to an earlier tool call (Codex's backgrounded command finishing) isn't.
+                        // late update to an earlier tool call (a backgrounded command finishing) isn't.
                         if (_turn is null && _kept is not null
                             && agentEvent is TextChunk or ThoughtChunk or PlanChanged or ToolCallChanged { Started: true })
                             StartSelfRun(agentEvent.At, batch);

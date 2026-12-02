@@ -264,7 +264,7 @@ public sealed class RowConverter
         if (_finishedTools.Remove(change.ToolCallId, out var finished))
             _tools[change.ToolCallId] = finished;
         // A tool the turn's end failed may still finish (a backgrounded command); any other word on it after the end
-        // (Codex's bare update for a command stopped as the turn ended) leaves it as it ended.
+        // (a bare update for a command stopped as the turn ended) leaves it as it ended.
         if (_endedTools.TryGetValue(change.ToolCallId, out var ended))
         {
             var newProvider = change.Fields.AcpSessionId is { } current && ended.AcpSessionId is { } previous && current != previous;

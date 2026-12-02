@@ -2,6 +2,7 @@ using Assembly.Application.Common.Acp;
 using Assembly.Infrastructure.Transcript;
 
 using Assembly.Application.Common.Agents;
+
 namespace Assembly.Infrastructure.Agents;
 
 /// <summary>
@@ -30,7 +31,7 @@ public sealed class AgentConnection : IAgentLink
     public static AgentConnection Start(AgentCommand command, IPermissionPolicy permissions, TranscriptLog transcript)
     {
         var process = AgentProcess.Start(command, transcript);
-        var client = new AcpClient(process.Output, process.Input, permissions, transcript);
+        var client = new AcpClient(process.Output, process.Input, permissions, transcript, LocalAcpPolicyDirectory.Shared);
         return new AgentConnection(process, client);
     }
 

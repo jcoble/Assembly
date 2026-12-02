@@ -126,7 +126,7 @@ public sealed class SignInRunner(ChallengeBoard board, IProgramTerminals termina
             token.ThrowIfCancellationRequested();
             _link = await LaunchAsync(token);
             token.ThrowIfCancellationRequested();
-            var initialized = await _link.Client.InitializeAsync(ClientInfo, _runner._launcher.CanRunTerminalAuthentication, token);
+            var initialized = await _link.Client.InitializeAsync(ClientInfo, _runner._launcher.CanRunTerminalAuthentication, agent.VendorFamily, token);
             var methods = SignInMethods.Runnable(initialized.AuthMethods);
             var method = selectedMethodId is null ? SignInMethods.Choose(methods) : methods.FirstOrDefault(m => m.MethodId == selectedMethodId);
             if (method is null) return SignInEnd.Refused;
@@ -166,7 +166,7 @@ public sealed class SignInRunner(ChallengeBoard board, IProgramTerminals termina
             var authRequired = false;
             try
             {
-                initialized = await _link.Client.InitializeAsync(ClientInfo, _runner._launcher.CanRunTerminalAuthentication, token);
+                initialized = await _link.Client.InitializeAsync(ClientInfo, _runner._launcher.CanRunTerminalAuthentication, agent.VendorFamily, token);
                 try { session = await _link.Client.NewSessionAsync(new(_runner._probeFolder, []), token); }
                 catch (JsonRpcException error) when (error.Error.IsAuthRequired) { authRequired = true; }
                 var facts = ProviderFactsClassifier.Classify(agent,

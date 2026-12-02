@@ -210,7 +210,7 @@ public sealed class ComposerConfigDiscovery(
         {
             link = await launcher.LaunchConfiguredAsync(captured.Descriptor, captured.Environment, new StageTimes(time), token);
             token.ThrowIfCancellationRequested();
-            await link.Client.InitializeAsync(new Implementation("assembly-backend", "0.1.0"), launcher.CanRunTerminalAuthentication, token);
+            await link.Client.InitializeAsync(new Implementation("assembly-backend", "0.1.0"), launcher.CanRunTerminalAuthentication, captured.Descriptor.VendorFamily, token);
             updates = new UpdateRouter(link.Client);
             var opened = await link.Client.NewSessionAsync(new NewSessionRequest(cwd, []), token);
             var initial = ConfigObservation.Read(updates, opened.SessionId, opened.ConfigOptions,

@@ -60,7 +60,7 @@ public sealed partial class SessionStore
         SaveOptions(scope, sessionId, optionsJson);
         using var returned = JsonDocument.Parse(optionsJson);
         var confirmsModel = returned.RootElement.ValueKind == JsonValueKind.Array && returned.RootElement.EnumerateArray().Any(option =>
-            option.ValueKind == JsonValueKind.Object && option.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String && id.GetString() == optionId &&
+            HasOptionId(option, optionId) &&
             option.TryGetProperty("category", out var category) && category.ValueKind == JsonValueKind.String && category.GetString() == "model" && option.TryGetProperty("currentValue", out var current) &&
             current.ValueKind == JsonValueKind.String && current.GetString() == selectedValue);
         if (HasPendingModel && confirmsModel)
@@ -92,7 +92,7 @@ public sealed partial class SessionStore
                 {
                     using var options = JsonDocument.Parse(raw);
                     var modelChoice = options.RootElement.ValueKind == JsonValueKind.Array && options.RootElement.EnumerateArray().Any(option =>
-                        option.ValueKind == JsonValueKind.Object && option.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String && id.GetString() == configId &&
+                        HasOptionId(option, configId) &&
                         option.TryGetProperty("category", out var category) && category.ValueKind == JsonValueKind.String && category.GetString() == "model");
                     if (modelChoice)
                         scope.Execute("UPDATE session_config SET pending_model=NULL WHERE session_id=$id", new SqlArg("$id", sessionId));
@@ -100,6 +100,11 @@ public sealed partial class SessionStore
             }
             return 0;
         });
+
+    private static bool HasOptionId(JsonElement option, string expected) =>
+        option.ValueKind == JsonValueKind.Object
+        && ((option.TryGetProperty("configId", out var configId) && configId.ValueKind == JsonValueKind.String && configId.GetString() == expected)
+            || (option.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String && id.GetString() == expected));
 
     private static void SaveChoice(IWriteScope scope, string sessionId, string configId, string value)
     {

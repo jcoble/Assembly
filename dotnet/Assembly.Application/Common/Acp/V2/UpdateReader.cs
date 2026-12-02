@@ -100,7 +100,7 @@ public sealed class UpdateReader(ContextLimitPolicy? contextLimit = null)
                 }
                 string? Patch(string key, string? prior) => update.TryGetProperty(key, out _) ? String(update, key) : prior;
                 var fields = new ToolCallFields(
-                    update.TryGetProperty("name", out _) ? String(update, "name") : ClaudeToolName(update) ?? previous?.Name,
+                    update.TryGetProperty("name", out _) ? String(update, "name") : previous?.Name,
                     Patch("kind", previous?.Kind) ?? "other", Patch("title", previous?.Title),
                     Patch("status", previous?.Status) ?? "pending",
                     update.TryGetProperty("rawInput", out var input) ? input.ValueKind == JsonValueKind.Null ? null : input.Clone() : previous?.Input,
@@ -184,9 +184,9 @@ public sealed class UpdateReader(ContextLimitPolicy? contextLimit = null)
                     if (state.StopReason == "error")
                         events.Add(new TurnFailed(at, state.Error?.Message ?? "The agent failed.", state.Error?.Code.ToString(CultureInfo.InvariantCulture)));
                     else if (state.StopReason is { } reason)
-                        events.Add(new TurnEnded(at, reason, state.ReportedUsage is { } usage
+                        events.Add(new TurnEnded(at, reason, state.Usage is { } usage
                             ? new TokenUsage(usage.InputTokens, usage.OutputTokens, usage.CachedReadTokens, usage.CachedWriteTokens, usage.TotalTokens) : null));
-                    if (state.ReportedUsage is { } report)
+                    if (state.Usage is { } report)
                         events.Add(NormalizeUsage(new UsageReported(at, report.CostUsd, report.Model, report.Used, report.Size, report.InputTokens, report.OutputTokens)));
                 }
                 else if (state.State == "unknown")
@@ -258,10 +258,7 @@ public sealed class UpdateReader(ContextLimitPolicy? contextLimit = null)
             && String(amount, "currency") == "USD" && amount.TryGetProperty("amount", out var value) && value.TryGetDouble(out var usd))
             // The agent sums costs as doubles (0.15624559999999998); a double's 15 digits as a decimal drop the noise.
             cost = (decimal)usd;
-        string? model = null;
-        if (update.TryGetProperty("_meta", out var meta) && meta.ValueKind == JsonValueKind.Object)
-            model = String(meta, "_claude/model");
-        return new UsageReported(at, cost, model, Long(update, "used"), Long(update, "size"));
+        return new UsageReported(at, cost, String(update, "model"), Long(update, "used"), Long(update, "size"));
     }
 
     private UsageReported NormalizeUsage(UsageReported usage)
@@ -298,13 +295,6 @@ public sealed class UpdateReader(ContextLimitPolicy? contextLimit = null)
     private static string? ChunkText(JsonElement update) =>
         update.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.Object && String(content, "type") == "text"
             ? String(content, "text")
-            : null;
-
-    /// <summary>Claude's adapter names the tool in <c>_meta.claudeCode.toolName</c>; ACP itself only has a title.</summary>
-    private static string? ClaudeToolName(JsonElement update) =>
-        update.TryGetProperty("_meta", out var meta) && meta.ValueKind == JsonValueKind.Object
-        && meta.TryGetProperty("claudeCode", out var claude) && claude.ValueKind == JsonValueKind.Object
-            ? String(claude, "toolName")
             : null;
 
     private static string? ContentText(IEnumerable<JsonElement> content)
