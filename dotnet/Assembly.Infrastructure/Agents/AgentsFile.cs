@@ -12,7 +12,7 @@ using Assembly.Application.Features.Agents;
 namespace Assembly.Infrastructure.Agents;
 
 /// <summary>The actual descriptor file and its live catalogue. All descriptor writers share its permanent .lock sidecar.</summary>
-public sealed class AgentsFile : IReadOnlyList<AgentDescriptor>
+public sealed partial class AgentsFile : IReadOnlyList<AgentDescriptor>
 {
     private sealed record Snapshot(string Revision, IReadOnlyList<AgentDescriptor> Agents);
     private sealed record Owner(string Machine, ITopics Topics);
@@ -147,9 +147,21 @@ public sealed class AgentsFile : IReadOnlyList<AgentDescriptor>
         var variable = AccountContext.ConfigHomeVariable(agent.VendorFamily);
         var home = variable is not null && agent.Env?.TryGetValue(variable, out var value) == true ? value : null;
         var environment = ConfigTargetIdentity.EnvironmentOf(agent);
-        return new(RequireOwner().Machine, agent.Id, revision, ConfigTargetIdentity.Of(agent, environment),
-            AccountContext.Of(agent, key => environment.GetValueOrDefault(key)),
-            new(agent.Cli, home, agent.ShadowHome, agent.CliArgs?.ToArray() ?? []));
+        var settings = new ProviderRuntimeSettings(agent.Cli, home, agent.ShadowHome, agent.CliArgs?.ToArray() ?? []);
+        var targetId = ConfigTargetIdentity.Of(agent, environment);
+        var account = AccountContext.Of(agent, key => environment.GetValueOrDefault(key));
+        if (!agent.IsCustom && agent.Api is null && agent.ProtocolVersion is null)
+            return new(RequireOwner().Machine, agent.Id, revision, targetId, account, settings);
+        return new(RequireOwner().Machine, agent.Id, revision, targetId, account, settings,
+            Name: agent.Name,
+            Origin: agent.Origin,
+            Command: agent.Api is null ? agent.Command : null,
+            Args: agent.Api is null ? agent.Args.ToArray() : null,
+            Env: agent.Env is null ? null : new Dictionary<string, string>(agent.Env, ConfigTargetIdentity.EnvironmentComparer),
+            IsApiKey: agent.Api is not null ? true : null,
+            HasKey: agent.Api is not null ? !string.IsNullOrEmpty(agent.KeyRevision) : null,
+            AcpVersion: agent.ProtocolVersion,
+            Api: agent.Api);
     }
 
     private void SetSnapshot(Snapshot snapshot)
@@ -191,6 +203,7 @@ public sealed class AgentsFile : IReadOnlyList<AgentDescriptor>
             Args = Array.AsReadOnly(agent.Args.ToArray()),
             Air = agent.Air is null ? null : Array.AsReadOnly(agent.Air.ToArray()),
             CliArgs = agent.CliArgs is null ? null : Array.AsReadOnly(agent.CliArgs.ToArray()),
+            Api = agent.Api is null ? null : agent.Api with { Models = Array.AsReadOnly(agent.Api.Models.ToArray()) },
             Env = agent.Env is null ? null : new ReadOnlyDictionary<string, string>(
                 agent.Env.ToDictionary(pair => pair.Key, pair => pair.Value, ConfigTargetIdentity.EnvironmentComparer))
         }).ToArray();

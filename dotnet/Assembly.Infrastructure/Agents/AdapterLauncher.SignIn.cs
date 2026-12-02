@@ -22,6 +22,12 @@ public sealed partial class AdapterLauncher
     {
         ct.ThrowIfCancellationRequested();
         ConfigTargetIdentity.Validate(this, descriptor, effectiveEnvironment);
+        if (descriptor.Api is not null)
+        {
+            var openAiLink = CreateLink(descriptor, checkouts, policy);
+            stages.Mark("adapter");
+            return Task.FromResult(openAiLink);
+        }
         // Node can start successfully even when its adapter entry was removed. Refuse before opening that dead link.
         var entry = descriptor.Args.FirstOrDefault();
         if (entry is not null && Path.IsPathFullyQualified(entry) &&

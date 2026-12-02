@@ -1,13 +1,25 @@
 using System.Text.Json;
+using Assembly.Application.Common.Agents;
 using Assembly.Application.Common.Calls;
+using Assembly.Application.Common.Security;
 using Assembly.Application.Features.Agents;
+using Assembly.Infrastructure.Agents.OpenAi;
 using Assembly.Infrastructure.Engine;
 
 namespace Assembly.Infrastructure.Agents;
 
-/// <summary>Owner-only settings on the selected engine's existing connection and descriptor authority.</summary>
-internal sealed class ProviderRuntimeCalls(string localMachine, AgentsFile? store, MachineForward? forward = null,
-    ProviderRuntimeSubscriptions? subscriptions = null) : IFeature
+/// <summary>Owner-only settings and custom provider lifecycle calls on the selected engine's authority.</summary>
+internal sealed partial class ProviderRuntimeCalls(
+    string localMachine,
+    AgentsFile? store,
+    MachineForward? forward = null,
+    ProviderRuntimeSubscriptions? subscriptions = null,
+    ISecretStore? secrets = null,
+    IProviderAdapters? adapters = null,
+    OpenAiSessionStore? openAiSessions = null,
+    HttpClient? openAiHttp = null,
+    string? probeFolder = null,
+    TimeProvider? time = null) : IFeature
 {
     public void Register(ICallRegistry calls)
     {
@@ -19,6 +31,7 @@ internal sealed class ProviderRuntimeCalls(string localMachine, AgentsFile? stor
                 var reply = await SaveAsync(args, call);
                 return _ => reply;
             }, order: args => $"providers/runtime/{args?.Machine?.Length ?? 0}:{args?.Machine}/{args?.Provider?.Length ?? 0}:{args?.Provider}");
+        RegisterCustomCalls(calls);
         if (subscriptions is null)
             calls.Topic(AgentsFile.Topic, json.ProviderRuntimeChanged, item => item.Machine, State);
         else
@@ -55,7 +68,13 @@ internal sealed class ProviderRuntimeCalls(string localMachine, AgentsFile? stor
         RequireCaller(call);
         if (args is null || string.IsNullOrEmpty(args.Machine) || string.IsNullOrEmpty(args.Provider))
             throw Refusal("bad_args");
-        if (args.Machine == localMachine) return LocalStore().Read(args.Provider, call.Cancellation);
+        if (args.Machine == localMachine)
+        {
+            var reply = LocalStore().Read(args.Provider, call.Cancellation);
+            if (reply.IsApiKey == true && secrets is not null)
+                reply = reply with { HasKey = await HasStoredSecretAsync(args.Provider, call.Cancellation) };
+            return reply;
+        }
         if (forward is null) throw Refusal("wrong_machine");
         var value = await forward.CallAsync(args.Machine, "providers", "runtimeRead",
             JsonSerializer.SerializeToElement(args, ProviderRuntimeJson.Default.ProviderRuntimeReadArgs), false, call.Cancellation);

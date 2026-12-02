@@ -151,6 +151,23 @@ public sealed partial class SharedAdapter(IAgentLauncher launcher, string agentI
         return stopping is not null;
     }
 
+    /// <summary>Retires the current adapter instance (if any) when a provider's configuration changes or is removed.</summary>
+    internal async Task RetireCurrentAsync(CancellationToken ct)
+    {
+        Task? stopping;
+        Task? idle;
+        await _gate.WaitAsync(ct);
+        try
+        {
+            if (_disposed || _running is not { } running) return;
+            idle = _idleTask;
+            stopping = RetireLocked(running);
+        }
+        finally { _gate.Release(); }
+        if (idle is not null) await idle.WaitAsync(ct);
+        if (stopping is not null) await stopping.WaitAsync(ct);
+    }
+
     internal async Task ReleaseWarmAsync(RunningAdapter expected, string? nativeId)
     {
         Task? stopping = null;

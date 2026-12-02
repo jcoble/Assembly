@@ -17,6 +17,9 @@ public sealed partial class AcpClient
     public const string Version1MessageIdPrefix = "v1:";
 
     private int _version = AcpProtocol.Version;
+
+    /// <summary>The ACP protocol version detected from the agent's <c>initialize</c> response (1 or 2).</summary>
+    public int DetectedProtocolVersion => _version;
     private sealed record UntakenPrompt(Foreground Foreground, Foreground.Pending Pending, string MessageId);
     // Sent but not yet taken, by session. A version 1 agent runs one prompt per session at a time.
     private readonly ConcurrentDictionary<string, UntakenPrompt> _untaken = new();

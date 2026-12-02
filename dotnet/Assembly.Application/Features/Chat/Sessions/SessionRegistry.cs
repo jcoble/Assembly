@@ -71,7 +71,12 @@ public sealed partial class SessionRegistry : IAsyncDisposable, Assembly.Applica
         var account = AccountContext.Of(captured.Descriptor, key => captured.Environment.GetValueOrDefault(key));
         return new ConfigTarget(captured.Descriptor.Id, captured.Descriptor.Name, captured.TargetId,
             account, captured.Descriptor.Id + "/" + account,
-            ProviderGlyph.Of(captured.Descriptor.VendorFamily ?? captured.Descriptor.Id));
+            ProviderGlyph.Of(captured.Descriptor.VendorFamily ?? captured.Descriptor.Id),
+            captured.Descriptor.Origin,
+            captured.Descriptor.Api is not null ? true : null,
+            captured.Descriptor.Api is not null ? !string.IsNullOrEmpty(captured.Descriptor.KeyRevision) : null,
+            captured.Descriptor.ProtocolVersion,
+            captured.Descriptor.Api);
     }).ToList();
 
     /// <summary>The composer's settings for one configuration and folder: a saved answer can return immediately, with one background refresh per backend run.</summary>

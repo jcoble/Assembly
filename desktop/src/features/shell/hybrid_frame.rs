@@ -275,6 +275,12 @@ impl HybridFrame {
                             form.update(cx, |form, cx| form.refresh_after_sign_in(cx));
                         }
                     }
+                    HybridIpcMessage::ProvidersChanged => {
+                        // Reload the open draft's agent list so added, edited, or removed providers appear without restarting.
+                        if let Some((form, _)) = &frame.creating {
+                            form.update(cx, |form, cx| form.refresh_agents(cx));
+                        }
+                    }
                     HybridIpcMessage::BrowserCommand {
                         request_id,
                         command,

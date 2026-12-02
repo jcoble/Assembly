@@ -6,7 +6,9 @@ using Assembly.Application.Common.Calls;
 namespace Assembly.Application.Common.Agents;
 
 public sealed record ConfigTarget(string Id, string Name, string? TargetId = null,
-    string? AccountContext = null, string? ProviderTargetId = null, string? Icon = null);
+    string? AccountContext = null, string? ProviderTargetId = null, string? Icon = null,
+    string? Origin = null, bool? IsApiKey = null, bool? HasKey = null, int? AcpVersion = null,
+    OpenAiCompatibleConfig? Api = null);
 
 /// <summary>
 /// Opaque identity of the exact descriptor and the launch values of the variables it declares. Inherited variables
@@ -46,6 +48,29 @@ public static class ConfigTargetIdentity
             writer.Write(OperatingSystem.IsWindows() ? key.ToUpperInvariant() : key);
             writer.Write(value);
         }
+        // Preserve the frozen C3 target-id vector for built-in descriptors that set none of these fields.
+        if (descriptor.Origin is not null || descriptor.ProtocolVersion is not null
+            || descriptor.KeyRevision is not null || descriptor.Api is not null)
+        {
+            writer.Write("assembly-composer-target-custom-v1");
+            writer.Write(descriptor.Origin ?? "");
+            writer.Write(descriptor.ProtocolVersion ?? 0);
+            writer.Write(descriptor.KeyRevision ?? "");
+            if (descriptor.Api is { } api)
+            {
+                writer.Write(true);
+                writer.Write(api.Preset ?? "");
+                writer.Write(api.BaseUrl);
+                writer.Write(api.DefaultModel ?? "");
+                writer.Write(api.RequiresKey);
+                writer.Write(api.Models.Count);
+                foreach (var model in api.Models) writer.Write(model);
+            }
+            else
+            {
+                writer.Write(false);
+            }
+        }
         writer.Flush();
         return Convert.ToHexStringLower(SHA256.HashData(stream.ToArray()));
     }
@@ -66,11 +91,26 @@ public static class ConfigTargetIdentity
         var current = launcher.Agents.FirstOrDefault(agent => agent.Id == descriptor.Id);
         if (current is null || current.Cli != descriptor.Cli
             || current.VendorFamily != descriptor.VendorFamily
+            || current.Origin != descriptor.Origin
+            || current.ProtocolVersion != descriptor.ProtocolVersion
+            || current.KeyRevision != descriptor.KeyRevision
+            || !SameApi(current.Api, descriptor.Api)
             // A configured descriptor declares its Env, as Capture and SameDeclaredEnvironment read it.
             || Of(current with { DeclaredEnv = current.Env }, effectiveEnvironment) != Of(descriptor, effectiveEnvironment)
             || !SameDeclaredEnvironment(current.Env, descriptor.DeclaredEnv))
             throw new CallFailed("The selected agent configuration changed. Select it again.");
         return current;
+    }
+
+    private static bool SameApi(OpenAiCompatibleConfig? current, OpenAiCompatibleConfig? captured)
+    {
+        if (current is null && captured is null) return true;
+        if (current is null || captured is null) return false;
+        return current.BaseUrl == captured.BaseUrl
+            && current.DefaultModel == captured.DefaultModel
+            && current.Preset == captured.Preset
+            && current.RequiresKey == captured.RequiresKey
+            && current.Models.SequenceEqual(captured.Models, StringComparer.Ordinal);
     }
 
     private static bool SameDeclaredEnvironment(IReadOnlyDictionary<string, string>? current,
@@ -91,6 +131,7 @@ public static class ConfigTargetIdentity
             Args = descriptor.Args.ToArray(),
             Air = descriptor.Air?.ToArray(),
             CliArgs = descriptor.CliArgs?.ToArray(),
+            Api = descriptor.Api is null ? null : descriptor.Api with { Models = descriptor.Api.Models.ToArray() },
             DeclaredEnv = descriptor.Env,
             Env = descriptor.Env?.ToDictionary(x => x.Key, x => x.Value, EnvironmentComparer)
         };
