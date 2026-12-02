@@ -125,6 +125,7 @@ impl WorkspaceCoordinator {
     pub fn current_key(&self) -> Option<&WorkspaceKey> {
         self.current.as_ref().map(|current| &current.key)
     }
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn layout_to_save(
         &self,
         state: &gpui_kit::component::dock::DockAreaState,

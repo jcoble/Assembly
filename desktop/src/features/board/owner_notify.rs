@@ -81,6 +81,7 @@ impl OwnerNotify {
         notify
     }
 
+    /// Returns the running `OwnerNotify` entity so the window shell can subscribe to `OpenNeed` clicks.
     pub fn try_global(cx: &App) -> Option<Entity<Self>> {
         cx.try_global::<GlobalNotify>()
             .map(|global| global.0.clone())

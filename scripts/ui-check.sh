@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Native GPUI hybrid window on a private Xvfb display (ASSEMBLY_HYBRID_SHELL defaults to 1; set 0/false to opt out).
+# Native GPUI hybrid window on a private Xvfb display.
 # Run from this lane's checkout.
 # scripts/bench.sh up does all of the below and more (accessibility, a window manager, the machine and both projects,
 # logins) and is the usual way to start it; journeys (scripts/journey.sh) then drive it by accessibility id.
@@ -200,35 +200,26 @@ JSON
     [ -s "$home/display" ]
     export DISPLAY=:$(cat "$home/display")
     printf 'DISPLAY=%s\n' "$DISPLAY" >> "$state"
-    hybrid_shell=${ASSEMBLY_HYBRID_SHELL:-1}
-    case "$hybrid_shell" in
-      0|false|FALSE|False|no|NO|No)
-        unset ASSEMBLY_WEBVIEW_URL ASSEMBLY_HYBRID_URL
-        ;;
-      *)
-        export ASSEMBLY_HYBRID_SHELL=1
-        if [ "$release_mode" = 1 ]; then
-          unset ASSEMBLY_WEBVIEW_URL ASSEMBLY_HYBRID_URL
-        else
-          hybrid_port=${ASSEMBLY_HYBRID_PORT:-$((5180 + ${LANE_NUMBER:-0}))}
-          if [ ! -d "$root/web/node_modules" ]; then
-            pnpm --dir "$root/web" install --frozen-lockfile --prefer-offline > "$home/vite-install.log" 2>&1
-          fi
-          setsid pnpm --dir "$root/web" dev --host 127.0.0.1 --port "$hybrid_port" --strictPort > "$home/vite.log" 2>&1 < /dev/null &
-          vite=$!
-          printf 'vite=%s\n' "$vite" >> "$state"
-          for _ in {1..150}; do
-            curl -fsS "http://127.0.0.1:$hybrid_port/" >/dev/null 2>&1 && break
-            kill -0 "$vite"
-            sleep 0.2
-          done
-          kill -0 "$vite"
-          curl -fsS "http://127.0.0.1:$hybrid_port/" >/dev/null 2>&1
-          unset ASSEMBLY_HYBRID_URL
-          export ASSEMBLY_WEBVIEW_URL="http://127.0.0.1:$hybrid_port/"
-        fi
-        ;;
-    esac
+    if [ "$release_mode" = 1 ]; then
+      unset ASSEMBLY_WEBVIEW_URL ASSEMBLY_HYBRID_URL
+    else
+      hybrid_port=${ASSEMBLY_HYBRID_PORT:-$((5180 + ${LANE_NUMBER:-0}))}
+      if [ ! -d "$root/web/node_modules" ]; then
+        pnpm --dir "$root/web" install --frozen-lockfile --prefer-offline > "$home/vite-install.log" 2>&1
+      fi
+      setsid pnpm --dir "$root/web" dev --host 127.0.0.1 --port "$hybrid_port" --strictPort > "$home/vite.log" 2>&1 < /dev/null &
+      vite=$!
+      printf 'vite=%s\n' "$vite" >> "$state"
+      for _ in {1..150}; do
+        curl -fsS "http://127.0.0.1:$hybrid_port/" >/dev/null 2>&1 && break
+        kill -0 "$vite"
+        sleep 0.2
+      done
+      kill -0 "$vite"
+      curl -fsS "http://127.0.0.1:$hybrid_port/" >/dev/null 2>&1
+      unset ASSEMBLY_HYBRID_URL
+      export ASSEMBLY_WEBVIEW_URL="http://127.0.0.1:$hybrid_port/"
+    fi
     setsid nohup nice -n 10 "$desktop_bin" > "$home/app.log" 2>&1 &
     app=$!
     printf 'app=%s\n' "$app" >> "$state"

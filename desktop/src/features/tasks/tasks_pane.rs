@@ -17,7 +17,9 @@ use crate::core::socket::update::Update;
 use crate::core::state::selected_session::SelectedSession;
 use crate::core::ui::center_panes::CenterPanes;
 use crate::core::ui::filter_pills::{FilterPills, FilterPillsChanged};
-use crate::features::shell::default_layout::TASKS;
+
+/// The pane's registered tab name.
+const TASKS: &str = "Tasks";
 
 use super::notion_client::NotionClient;
 use super::notion_setup::NotionSetup;

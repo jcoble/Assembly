@@ -1,11 +1,8 @@
 //! `NativeViews` owns every native view in the window and keeps each one hidden or placed, from the window's state
 //! once a frame.
 //!
-//! - Each view's pane draws `host(id)`, an empty element that records its bounds, clipped to what's visible, when it
-//!   lays out. The dock reuses an unchanged pane's last layout without running its host, so a view keeps its last
-//!   bounds until the dock changes (the shell's Frame observes it). Then `layout_changed` forgets every view's bounds and has the window
-//!   draw every pane afresh: a view whose host doesn't lay out (its tab isn't in front, its dock is closed, another
-//!   group is zoomed, its pane is gone) is hidden (821ec040).
+//! - Each view's host draws `host(id)`, an empty element that records its bounds, clipped to what's visible, when it
+//!   lays out. A view keeps its last bounds until its host lays out again or `close` removes it.
 //! - The window draws `placer()` once; after every element has laid out, it places or hides every view. All views
 //!   hide while anything covers the window: a kit dialog or sheet (the palette and settings are dialogs) and its
 //!   fade-out, a popover or menu (the kit's deferred layer), or a drag (`cx.has_active_drag()`: tab, dock and divider
@@ -62,16 +59,6 @@ impl NativeViews {
                 view.laid_out(visible);
             }
         })
-    }
-
-    /// The dock's layout changed (a tab chosen, a pane moved, closed or zoomed, a dock opened or closed): every view
-    /// hides unless its host lays out again, and the window draws every pane afresh so each shown host does. The shell
-    /// calls it on the dock's `LayoutChanged`.
-    pub fn layout_changed(window: &mut Window, cx: &mut App) {
-        for (view, _) in cx.default_global::<Self>().views.values_mut() {
-            view.forget();
-        }
-        window.refresh();
     }
 
     /// The element the window draws once, which places every view after layout.

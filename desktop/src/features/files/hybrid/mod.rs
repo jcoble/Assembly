@@ -1,4 +1,4 @@
-//! Native GPUIKit Files pane for the hybrid workbench (`ASSEMBLY_HYBRID_SHELL=1`).
+//! Native GPUIKit Files pane for the hybrid workbench (`HybridFrame`).
 //!
 //! Hosted by `HybridFrame` inside SvelteKit's transparent `#native-files-slot` cutout. Uses `gpui::uniform_list`
 //! directly over `FileTree` for zero-clone virtualized rendering, bounded LRU warm session switching, single-RTT
