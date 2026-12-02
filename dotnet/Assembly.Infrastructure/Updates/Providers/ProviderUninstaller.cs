@@ -187,11 +187,9 @@ internal sealed class ProviderUninstaller(
         foreach (var template in recipe.SafeOptionalWipeFiles)
         {
             var expanded = BuiltinProviderCatalog.ExpandUserPath(template, owningHome);
-            if (!File.Exists(expanded)) continue;
-            var canonicalFile = AgentsFile.CanonicalPath(expanded);
-            if (!IsStrictlyInsideHome(canonicalFile, canonicalHome)) continue;
-            // Never delete config root directories or instruction files; only explicit auth files.
-            File.Delete(canonicalFile);
+            // Never delete config root directories, instruction files, or symlink targets;
+            // only delete explicit auth files or unlink the symlink itself.
+            DeleteSafeFileOrSymlink(expanded, canonicalHome);
         }
     }
 
@@ -202,9 +200,9 @@ internal sealed class ProviderUninstaller(
         var parent = Path.GetDirectoryName(candidatePath);
         if (string.IsNullOrEmpty(parent) || !Directory.Exists(parent)) return;
         var canonicalParent = AgentsFile.CanonicalPath(parent);
-        if (!IsStrictlyInsideHome(canonicalParent, canonicalHome)) return;
+        if (!IsInsideOrEqualHome(canonicalParent, canonicalHome)) return;
 
-        // If candidate is a symlink pointing to an allowlisted standalone/local bin path, remove symlink first cleanly.
+        // If candidate is a symlink, remove only the symlink itself — never delete its target.
         var fileInfo = new FileInfo(candidatePath);
         if (fileInfo.LinkTarget is not null)
         {
@@ -237,6 +235,10 @@ internal sealed class ProviderUninstaller(
             return false;
         return !rel.StartsWith("../", StringComparison.Ordinal);
     }
+
+    private static bool IsInsideOrEqualHome(string canonicalPath, string canonicalHome) =>
+        string.Equals(canonicalPath, canonicalHome, StringComparison.Ordinal) ||
+        IsStrictlyInsideHome(canonicalPath, canonicalHome);
 
     private static bool IsStrictlyInsideHome(string canonicalPath, string canonicalHome)
     {

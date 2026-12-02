@@ -310,7 +310,12 @@ internal sealed partial class ProviderProvisioningService(
 
                     if (result.Succeeded)
                     {
-                        policyStore.SetCliOwnership(machine, recipe.Id, result.CliInstalledByAssembly, result.CliPath, result.CliManager);
+                        var ownership = ResolveCliOwnershipAfterSuccess(
+                            policyStore.GetCliOwnership(machine, recipe.Id),
+                            result.CliInstalledByAssembly,
+                            result.CliPath,
+                            result.CliManager);
+                        policyStore.SetCliOwnership(machine, recipe.Id, ownership.InstalledByAssembly, ownership.Path, ownership.Manager);
                         var wanted = await TryReadWantedAsync(CancellationToken.None);
                         if (machine == "local")
                             await DetectLocalAsync(refreshEnvironment: false, wanted, null, CancellationToken.None);
@@ -468,7 +473,7 @@ internal sealed partial class ProviderProvisioningService(
 
         var executor = new ProviderInstallerExecutor(
             loginEnv, agentsFile, launcher, home, owningHome, http, time, pinnedBundles,
-            () => string.Join(',', policyStore.ReadProvisioned()), releaseFeed);
+            () => string.Join(',', policyStore.ReadProvisioned()), releaseFeed, policyStore: policyStore);
 
         var outcome = await executor.InstallAsync(
             recipe,
@@ -497,6 +502,20 @@ internal sealed partial class ProviderProvisioningService(
 
         return new(outcome.Succeeded, outcome.CliInstalledByAssembly, outcome.CliPath, outcome.CliManager, agentsFile.Revision,
             outcome.ErrorCode, outcome.ErrorDetail, outcome.RecoveryAction, outcome.PrereqCommand);
+    }
+
+    internal static CliOwnershipRecord ResolveCliOwnershipAfterSuccess(
+        CliOwnershipRecord? existing,
+        bool cliInstalledByAssembly,
+        string? cliPath,
+        string? cliManager)
+    {
+        var preserveOwned = existing is { InstalledByAssembly: true } &&
+                            !string.Equals(cliManager, "homebrew", StringComparison.Ordinal);
+        return new CliOwnershipRecord(
+            cliInstalledByAssembly || preserveOwned,
+            cliPath ?? existing?.Path,
+            cliManager ?? existing?.Manager);
     }
 
     private async Task<RemoteLocalOpReply> ExecuteRemoteInstallAsync(

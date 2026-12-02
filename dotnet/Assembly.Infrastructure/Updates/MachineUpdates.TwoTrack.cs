@@ -43,6 +43,7 @@ internal sealed class TwoTrackUpdateCoordinator
     private readonly Dictionary<(string Machine, string Provider), DeferredCli> _deferredClis = [];
     private readonly HashSet<(string Machine, string Provider)> _activeCliUpdates = [];
     private readonly HashSet<string> _activeAdapterUpdates = new(StringComparer.Ordinal);
+    private bool _waitApplyActive;
     private string? _waitApplyScope;
     private bool _waitApplyAllowTerminals;
     private bool _track1Running;
@@ -146,9 +147,12 @@ internal sealed class TwoTrackUpdateCoordinator
             {
                 lock (_gate)
                 {
+                    _waitApplyActive = true;
                     _waitApplyScope = scope;
                     _waitApplyAllowTerminals = args.AllowCloseTerminals;
                 }
+                foreach (var item in _status.Items)
+                    if (item.ApplyWaitingIdle) _status.SetApplyWaiting(item.Name, false, 0);
                 var busyCount = preview.ActiveAgentSessions.Count + (args.AllowCloseTerminals ? 0 : preview.OpenTerminals.Count);
                 foreach (var machineInfo in preview.Machines.Where(m => !m.Idle))
                     _status.SetApplyWaiting(machineInfo.Machine == "local" ? null : machineInfo.Machine, true, busyCount);
@@ -200,20 +204,26 @@ internal sealed class TwoTrackUpdateCoordinator
 
     internal bool CancelApplyWait(string? machine)
     {
+        bool clearAll;
         var cancelled = false;
         lock (_gate)
         {
-            if (_waitApplyScope is not null || machine is not null)
+            clearAll = machine is null || (_waitApplyActive && _waitApplyScope is null);
+            if (clearAll || string.Equals(_waitApplyScope, machine, StringComparison.Ordinal))
             {
+                cancelled = _waitApplyActive || _waitApplyScope is not null;
+                _waitApplyActive = false;
                 _waitApplyScope = null;
                 _waitApplyAllowTerminals = false;
-                cancelled = true;
             }
         }
         foreach (var item in _status.Items)
         {
-            if (machine is null || (machine == "local" ? item.Name is null : item.Name == machine))
+            if (clearAll || (machine == "local" ? item.Name is null : item.Name == machine))
+            {
+                if (item.ApplyWaitingIdle) cancelled = true;
                 _status.SetApplyWaiting(item.Name, false, 0);
+            }
         }
         return cancelled;
     }
@@ -257,11 +267,13 @@ internal sealed class TwoTrackUpdateCoordinator
     internal void NotifyActivityChanged()
     {
         (string Machine, string Provider, string Version)[] deferred;
+        bool waitActive;
         string? waitScope;
         bool allowTerms;
         lock (_gate)
         {
             deferred = [.. _deferredClis.Select(pair => (pair.Key.Machine, pair.Key.Provider, pair.Value.TargetVersion))];
+            waitActive = _waitApplyActive;
             waitScope = _waitApplyScope;
             allowTerms = _waitApplyAllowTerminals;
         }
@@ -269,7 +281,7 @@ internal sealed class TwoTrackUpdateCoordinator
         foreach (var (machine, provider, version) in deferred)
             _work.Start("resume deferred cli update", stop => TryRunCliUpdateAsync(machine == "local" ? null : machine, provider, version, stop));
 
-        if (waitScope is not null || _status.Items.Any(i => i.ApplyWaitingIdle))
+        if (waitActive)
             _work.Start("check apply waiting idle", stop => TryResumeWaitingApplyAsync(waitScope, allowTerms, stop));
     }
 
@@ -284,8 +296,8 @@ internal sealed class TwoTrackUpdateCoordinator
         bool shouldFire;
         lock (_gate)
         {
-            shouldFire = _status.Items.Any(i => i.ApplyWaitingIdle) && Interlocked.CompareExchange(ref _applyInProgress, 1, 0) == 0;
-            if (shouldFire) { _waitApplyScope = null; _waitApplyAllowTerminals = false; }
+            shouldFire = _waitApplyActive && _status.Items.Any(i => i.ApplyWaitingIdle) && Interlocked.CompareExchange(ref _applyInProgress, 1, 0) == 0;
+            if (shouldFire) { _waitApplyActive = false; _waitApplyScope = null; _waitApplyAllowTerminals = false; }
         }
         if (!shouldFire) return;
         foreach (var item in _status.Items) _status.SetApplyWaiting(item.Name, false, 0);

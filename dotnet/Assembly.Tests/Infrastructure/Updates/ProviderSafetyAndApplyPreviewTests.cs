@@ -283,6 +283,71 @@ public sealed class ProviderSafetyAndApplyPreviewTests : IDisposable
             await Task.Delay(10, deadline.Token);
     }
 
+    [Fact]
+    public async Task CancelApplyWait_from_single_machine_clears_global_wait_and_blocks_later_resume()
+    {
+        var topics = new Topics();
+        using var db = AppDatabase.Open(Path.Combine(_root, "assembly.db"), TimeProvider.System, topics);
+        var store = RowStore.Open(db);
+        var summaries = SessionSummaries.Load(store);
+        var sessions = SessionStore.Open(db, TimeProvider.System, Path.Combine(_root, "checkouts"), summaries);
+        using var hub = new LiveHub(store, topics: topics, summaries: summaries);
+        await using var work = new BackgroundWork(TimeProvider.System, TextWriter.Null);
+        await using var registry = new SessionRegistry(hub, sessions, new FakeLauncher(), TimeProvider.System, TextWriter.Null, work);
+        var status = new MachineStatus(topics, ["box-a"]);
+        status.Reachable("box-a");
+        var barrier = new ApplyBarrier();
+        var progress = new UpdateProgress(status);
+        var openRemoteTerminals = new List<TerminalInfo> { new("t1", "/home/u", "bash", "bash", 80, 24, 1, null, DateTimeOffset.UtcNow, null) };
+        var appliedLocal = 0;
+        var appliedRemote = 0;
+
+        var localSession = sessions.Create("claude", "/repo");
+        hub.Publish(localSession.SessionId, BatchTurnStarted("r-local"));
+
+        var safety = new ProviderSafetyService(db, sessions, summaries, registry, null,
+            (_, _) => Task.FromResult<IReadOnlyList<TerminalInfo>>(openRemoteTerminals),
+            (_, _) => { openRemoteTerminals.Clear(); return Task.CompletedTask; });
+
+        var coordinator = new TwoTrackUpdateCoordinator(
+            status, safety, barrier, progress, work, TextWriter.Null,
+            autoUpdateToolsEnabled: () => false,
+            autoDownloadUpdatesEnabled: () => true,
+            isProviderProvisionedAndEnabled: _ => false,
+            isProviderDisabledOrHeld: (_, _, _) => Task.FromResult(false),
+            updateAdaptersSideBySideAsync: (_, _, _, _) => Task.CompletedTask,
+            updateSingleCliAsync: (_, _, _, _) => Task.FromResult<string?>(null),
+            stageRemoteBackendAsync: (_, _, _) => Task.FromResult(new StagedRemoteRelease("0.2.0", "abc", "sha", "/stage", new(false, "t", "s"))),
+            applyStagedRemoteAsync: (_, _, _, _) => { Interlocked.Increment(ref appliedRemote); return Task.CompletedTask; },
+            stageDesktopAsync: (_, _, _) => Task.CompletedTask,
+            restartDesktopAsync: (_, _) => { Interlocked.Increment(ref appliedLocal); return Task.CompletedTask; },
+            desktopReadyVersion: () => "0.2.0",
+            recheckMachine: _ => { },
+            canStageDesktop: true);
+
+        coordinator.AfterCheck("box-a", true, [new UpdateItem("backend", "Backend", "0.1.0", "0.2.0", UpdateItem.Behind)]);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        while (status.Items.First(i => i.Name == "box-a").Updates?.First(u => u.Kind == "backend").StageState != "staged")
+            await Task.Delay(10, deadline.Token);
+
+        var waitReply = await coordinator.ApplyAllAsync(new ApplyAllArgs(null, "wait_idle", false), CancellationToken.None);
+        Assert.True(waitReply.WaitingIdle);
+        Assert.True(status.Items.First(i => i.Name is null).ApplyWaitingIdle);
+        Assert.True(status.Items.First(i => i.Name == "box-a").ApplyWaitingIdle);
+
+        // Cancelling from a single machine row clears ALL waiting rows from the global wait.
+        Assert.True(coordinator.CancelApplyWait("box-a"));
+        Assert.All(status.Items, item => Assert.False(item.ApplyWaitingIdle));
+
+        // Becoming idle later must NOT resume the cancelled global wait.
+        hub.Publish(localSession.SessionId, BatchTurnEnded("r-local"));
+        openRemoteTerminals.Clear();
+        coordinator.NotifyActivityChanged();
+        await work.DisposeAsync();
+        Assert.Equal(0, Volatile.Read(ref appliedLocal));
+        Assert.Equal(0, Volatile.Read(ref appliedRemote));
+    }
+
     private static RowBatch BatchTurnStarted(string runId) => new()
     {
         Rows = { new NewRow(runId, null, RowKind.Turn, JsonDocument.Parse("{\"state\":\"started\"}").RootElement.Clone(), 1000) }

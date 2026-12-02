@@ -42,7 +42,8 @@ internal sealed class ProviderInstallerExecutor(
     RemoteReleaseFeed? releaseFeed = null,
     string? agentsScriptPath = null,
     string? nodeDistBaseUrl = null,
-    string? localAssetsDir = null)
+    string? localAssetsDir = null,
+    ProviderPolicyStore? policyStore = null)
 {
     private const string ManagedNodeVersion = "v22.14.0";
     private const string DefaultNodeDistBaseUrl = "https://nodejs.org/dist/" + ManagedNodeVersion;
@@ -71,7 +72,7 @@ internal sealed class ProviderInstallerExecutor(
         }
 
         await loginEnv.RefreshAsync(ct);
-        var detector = new LocalProviderDetector(loginEnv, agentsFile, launcher, home, owningHome, time);
+        var detector = new LocalProviderDetector(loginEnv, agentsFile, launcher, home, owningHome, time, policyStore);
 
         if (CheckPrerequisites(recipe) is { } prereqFailure)
             return prereqFailure;
