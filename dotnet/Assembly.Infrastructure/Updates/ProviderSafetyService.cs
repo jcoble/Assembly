@@ -65,6 +65,8 @@ internal sealed record CancelApplyWaitArgs(string? Machine = null);
 
 internal sealed record CancelApplyWaitReply(bool Cancelled);
 
+internal sealed record ProviderIdleStatus(bool Idle, int ActiveSessionCount, bool AdapterBusy);
+
 /// <summary>
 /// Authoritative per-(machine, provider) and machine-wide safety checker separating active agent work
 /// (turns, subagents, pending asks, workflows, OAuth sign-ins, running provider ops, active/retired adapters)
@@ -80,17 +82,24 @@ internal sealed class ProviderSafetyService(
     Func<string, CancellationToken, Task>? remoteTerminalCloser,
     Func<string?, string?, IReadOnlyList<ActiveSessionBlockRef>>? activeOpsReader = null)
 {
-    internal async Task<bool> IsProviderIdleAsync(string machineKey, string providerId, CancellationToken ct)
+    internal async Task<ProviderIdleStatus> CheckProviderIdleAsync(string machineKey, string providerId, CancellationToken ct)
     {
         var blockers = FindProviderBlockers(machineKey, providerId, ct);
-        if (blockers.Count > 0) return false;
+        if (blockers.Count > 0)
+            return new(Idle: false, ActiveSessionCount: blockers.Count, AdapterBusy: false);
+
         if (machineKey == "local")
         {
-            if (registry.HasLiveAdapterWork(providerId)) return false;
-            return await registry.RetireProviderIfIdleAsync(providerId, ct);
+            if (registry.HasLiveAdapterWork(providerId))
+                return new(Idle: false, ActiveSessionCount: 0, AdapterBusy: true);
+            if (!await registry.RetireProviderIfIdleAsync(providerId, ct))
+                return new(Idle: false, ActiveSessionCount: 0, AdapterBusy: true);
         }
-        return true;
+        return new(Idle: true, ActiveSessionCount: 0, AdapterBusy: false);
     }
+
+    internal async Task<bool> IsProviderIdleAsync(string machineKey, string providerId, CancellationToken ct) =>
+        (await CheckProviderIdleAsync(machineKey, providerId, ct)).Idle;
 
     internal async Task<bool> RetireLocalAdapterIfIdleAsync(string providerId, CancellationToken ct) =>
         await registry.RetireProviderIfIdleAsync(providerId, ct);

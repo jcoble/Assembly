@@ -154,11 +154,10 @@ internal sealed partial class ProviderProvisioningService
             foreach (var machine in targets.Where(m => m != "local" && connections.ByName(m) is null))
                 offlineMarkedDisabled.Add(machine);
         }
-        else if (args.Scope == "provider_machine" || (args.Scope == "component" && args.Machine is not null))
+        else if (args.Scope == "provider_machine" || (args.Scope == "component" && component is "all" or "adapter"))
         {
-            var holdMachine = args.Machine ?? "local";
-            if (args.Scope == "provider_machine" || component == "all")
-                policyStore.SetHold(holdMachine, recipe.Id, true);
+            var holdMachine = string.IsNullOrEmpty(args.Machine) ? "local" : args.Machine;
+            policyStore.SetHold(holdMachine, recipe.Id, true);
         }
 
         var operations = new List<ProviderProvisionOpDto>();

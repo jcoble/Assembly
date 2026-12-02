@@ -276,20 +276,20 @@ public sealed partial class DesktopBackend : IAsyncDisposable
             var summaries = SessionSummaries.Load(store);
             var sessionStore = SessionStore.Open(db, TimeProvider.System, checkouts, summaries);
             var projectStore = new ProjectStore(db, TimeProvider.System);
-            // App Nap is held while any local session has a run open.
+            // App Nap is held while any session has a run open; HasLocalRunOpen isolates local tool/count queries.
             bool HasLocalRunOpen() => summaries.AnyRunOpenWhere(id => sessionStore.Get(id) is not { Machine: not null });
             hub = new LiveHub(store, topics: topics, summaries: summaries, summaryChanged: session =>
             {
                 sessionStore.PublishSummary(session);
-                activity.Hold(HasLocalRunOpen());
+                activity.Hold(summaries.AnyRunOpen);
                 notifyActivityChanged?.Invoke();
             });
             var closed = RunRecovery.CloseUnfinished(store, hub, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
                 runsHere: session => sessionStore.Get(session) is not { Machine: not null });
             if (closed > 0)
                 log.WriteLine($"closed {closed} turn(s) the last run left unfinished");
-            // Loading the summaries tells nobody; only local active runs hold local App Nap.
-            activity.Hold(HasLocalRunOpen());
+            // Loading the summaries tells nobody; existing open runs still hold App Nap.
+            activity.Hold(summaries.AnyRunOpen);
             work = new BackgroundWork(TimeProvider.System, log);
             var attachments = new AttachmentStore(Path.Combine(home, "attachments"));
             var profiles = new MachineStore(db);
@@ -369,6 +369,7 @@ public sealed partial class DesktopBackend : IAsyncDisposable
                     var childId = scope.QueryFirst("SELECT session_id FROM engine_outbox WHERE id=$id",
                         row => row.IsNull(0) ? null : row.Text(0), new SqlArg("$id", effectId));
                     if (childId is not null) helperCards.Observe(scope, childId);
+                    notifyActivityChanged?.Invoke();
                 });
             var registry = sessions!;
             helperCards.Start(registry.Helpers.Row);
@@ -395,7 +396,8 @@ public sealed partial class DesktopBackend : IAsyncDisposable
                 }, acceptanceEngine: engine, historySync: remoteHistorySync);
             connections.RemoteCaughtUp = machine => notifyRemoteCaughtUp?.Invoke(machine);
             var providerPolicies = new ProviderPolicyStore(preferences, db.Writer);
-            providerPolicies.MigrateFromAgentsIfNeeded(agentsFile?.ToArray() ?? launcher.Agents);
+            if (agentsFile is not null)
+                providerPolicies.MigrateFromAgentsIfNeeded(agentsFile.ToArray());
             // Follows GitHub's redirect to the release asset, which the shared client deliberately doesn't.
             releaseHttp = new HttpClient(new SocketsHttpHandler { UseCookies = false });
             var releaseFeed = new RemoteReleaseFeed(releaseHttp);

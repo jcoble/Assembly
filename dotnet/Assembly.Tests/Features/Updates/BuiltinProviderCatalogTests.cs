@@ -1,9 +1,12 @@
 using System.Runtime.InteropServices;
+using Assembly.Application.Common.Acp;
 using Assembly.Application.Common.Agents;
 using Assembly.Application.Common.Calls;
+using Assembly.Desktop.Serve;
 using Assembly.Infrastructure.Agents;
 using Assembly.Infrastructure.Updates;
 using Assembly.Infrastructure.Updates.Providers;
+using Assembly.Remote.Serve;
 
 namespace Assembly.Tests.Features.Updates;
 
@@ -44,6 +47,19 @@ public sealed class BuiltinProviderCatalogTests : IDisposable
                 Assert.NotEqual(Path.Combine(canonicalHome, "AGENTS.md"), Path.GetFileName(expanded));
             }
         }
+    }
+
+    [Fact]
+    public void Desktop_and_remote_build_outputs_include_agents_file_script_and_canonical_icons()
+    {
+        var desktopScript = Path.Combine(Path.GetDirectoryName(typeof(DesktopBackend).Assembly.Location)!, "agents-file.sh");
+        var remoteScript = Path.Combine(Path.GetDirectoryName(typeof(ServeRun).Assembly.Location)!, "agents-file.sh");
+        Assert.True(File.Exists(desktopScript), $"Expected shipped agents-file.sh beside DesktopBackend at {desktopScript}.");
+        Assert.True(File.Exists(remoteScript), $"Expected shipped agents-file.sh beside ServeRun at {remoteScript}.");
+        Assert.NotNull(ProviderInstallerExecutor.ResolveAgentsScript());
+
+        foreach (var recipe in BuiltinProviderCatalog.Ordered)
+            Assert.Equal(ProviderGlyph.Of(recipe.Id), recipe.Icon);
     }
 
     [Fact]

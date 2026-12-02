@@ -38,7 +38,9 @@ internal sealed class TwoTrackUpdateCoordinator
     private readonly Dictionary<string, StagedRemoteRelease> _stagedRemotes = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (CancellationTokenSource Cts, string Version)> _activeStages = new(StringComparer.Ordinal);
     private readonly HashSet<string> _cancelledStageKeys = new(StringComparer.Ordinal);
-    private readonly Dictionary<(string Machine, string Provider), string> _deferredClis = [];
+    private sealed record DeferredCli(string TargetVersion, bool HasActiveSessionBlockers);
+
+    private readonly Dictionary<(string Machine, string Provider), DeferredCli> _deferredClis = [];
     private readonly HashSet<(string Machine, string Provider)> _activeCliUpdates = [];
     private readonly HashSet<string> _activeAdapterUpdates = new(StringComparer.Ordinal);
     private string? _waitApplyScope;
@@ -259,7 +261,7 @@ internal sealed class TwoTrackUpdateCoordinator
         bool allowTerms;
         lock (_gate)
         {
-            deferred = [.. _deferredClis.Select(pair => (pair.Key.Machine, pair.Key.Provider, pair.Value))];
+            deferred = [.. _deferredClis.Select(pair => (pair.Key.Machine, pair.Key.Provider, pair.Value.TargetVersion))];
             waitScope = _waitApplyScope;
             allowTerms = _waitApplyAllowTerminals;
         }
@@ -471,12 +473,22 @@ internal sealed class TwoTrackUpdateCoordinator
         }
         try
         {
-            if (!await _safety.IsProviderIdleAsync(machineKey, provider, ct))
+            var idle = await _safety.CheckProviderIdleAsync(machineKey, provider, ct);
+            for (var attempt = 0; attempt < 3 && !idle.Idle && idle.ActiveSessionCount == 0 && idle.AdapterBusy; attempt++)
             {
-                lock (_gate) _deferredClis[(machineKey, provider)] = targetVersion;
-                _status.PatchUpdates(machine, list => [.. list.Select(u => u.Kind == "cli" && u.Name == provider
-                    ? u with { StageState = "waiting_idle", DeferReason = $"Waiting for active {provider} session" }
-                    : u)]);
+                await Task.Delay(250, ct);
+                idle = await _safety.CheckProviderIdleAsync(machineKey, provider, ct);
+            }
+            if (!idle.Idle)
+            {
+                var hasSessions = idle.ActiveSessionCount > 0;
+                lock (_gate) _deferredClis[(machineKey, provider)] = new DeferredCli(targetVersion, hasSessions);
+                if (hasSessions)
+                {
+                    _status.PatchUpdates(machine, list => [.. list.Select(u => u.Kind == "cli" && u.Name == provider
+                        ? u with { StageState = "waiting_idle", DeferReason = $"Waiting for active {provider} session" }
+                        : u)]);
+                }
                 UpdateAutoToolsStatus(machine, running: false);
                 return;
             }
@@ -514,19 +526,19 @@ internal sealed class TwoTrackUpdateCoordinator
     private void UpdateAutoToolsStatus(string? machine, bool running, string? label = null, string? error = null)
     {
         var key = machine ?? "local";
-        int deferredCount;
+        int deferredSessionCount;
         bool anyRunning;
         lock (_gate)
         {
-            deferredCount = _deferredClis.Keys.Count(k => k.Machine == key);
+            deferredSessionCount = _deferredClis.Count(kv => kv.Key.Machine == key && kv.Value.HasActiveSessionBlockers);
             anyRunning = running || _activeAdapterUpdates.Contains(key) || _activeCliUpdates.Any(k => k.Machine == key);
             _track1Running = anyRunning;
         }
         var summary = error is not null ? error
-            : deferredCount > 0 ? $"Waiting for {deferredCount} active session(s)"
+            : deferredSessionCount > 0 ? $"Waiting for {deferredSessionCount} active session(s)"
             : anyRunning ? label ?? "Updating CLIs & adapters…"
             : null;
-        _status.SetAutoToolsStatus(machine, new AutoToolsStatus(_track1Running, deferredCount, label, summary, error));
+        _status.SetAutoToolsStatus(machine, new AutoToolsStatus(_track1Running, deferredSessionCount, label, summary, error));
     }
 
     private IReadOnlyList<(string Machine, string? StagedVersion)> SnapshotStagedTargets()
@@ -557,7 +569,7 @@ internal sealed class TwoTrackUpdateCoordinator
                     if (machine is not null && _stagedRemotes.TryGetValue(machine, out var staged))
                         return item with { StageState = "staged", StagedVersion = staged.Version };
                 }
-                if (item.Kind == "cli" && _deferredClis.ContainsKey((key, item.Name)))
+                if (item.Kind == "cli" && _deferredClis.TryGetValue((key, item.Name), out var deferred) && deferred.HasActiveSessionBlockers)
                     return item with { StageState = "waiting_idle", DeferReason = $"Waiting for active {item.Name} session" };
                 return item;
             })];

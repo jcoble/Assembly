@@ -54,7 +54,10 @@ impl NewSessionForm {
         if !self.error.is_empty() {
             notices.push(line(danger, self.error.clone()));
         }
-        if self.backend_connected && !self.loading && self.agents.is_empty() && self.attempt.is_none()
+        if self.backend_connected
+            && !self.loading
+            && self.agents.is_empty()
+            && self.attempt.is_none()
         {
             notices.push(
                 h_flex()
@@ -66,19 +69,17 @@ impl NewSessionForm {
                         row.child(line(muted, self.missing_provider_prompt()))
                     })
                     .child(
-                        div()
-                            .debug_selector(|| "new:setup-providers".into())
-                            .child(
-                                Button::new("new:setup-providers")
-                                    .ghost()
-                                    .compact()
-                                    .label("Set up providers →")
-                                    .on_click(|_, _, cx| {
-                                        crate::features::shell::hybrid_frame::push_open_settings(
-                                            "plugins", cx,
-                                        );
-                                    }),
-                            ),
+                        div().debug_selector(|| "new:setup-providers".into()).child(
+                            Button::new("new:setup-providers")
+                                .ghost()
+                                .compact()
+                                .label("Set up providers →")
+                                .on_click(|_, _, cx| {
+                                    crate::features::shell::hybrid_frame::push_open_settings(
+                                        "plugins", cx,
+                                    );
+                                }),
+                        ),
                     )
                     .into_any_element(),
             );

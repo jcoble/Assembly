@@ -497,7 +497,10 @@ fn enriched_track_one_and_two_fields_deserialize_with_backward_compatibility() {
     assert_eq!(enriched.local_active_runs, Some(1));
     assert_eq!(enriched.local_open_terminals, Some(1));
     assert_eq!(
-        enriched.auto_tools_status.as_ref().and_then(|v| v["deferredCount"].as_u64()),
+        enriched
+            .auto_tools_status
+            .as_ref()
+            .and_then(|v| v["deferredCount"].as_u64()),
         Some(1)
     );
     let item = &enriched.updates[0];

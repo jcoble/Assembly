@@ -146,6 +146,79 @@ public sealed class ProviderSafetyAndApplyPreviewTests : IDisposable
     }
 
     [Fact]
+    public async Task TwoTrack_does_not_report_waiting_for_active_session_during_transient_probe_and_resumes_on_notify()
+    {
+        var topics = new Topics();
+        using var db = AppDatabase.Open(Path.Combine(_root, "assembly.db"), TimeProvider.System, topics);
+        var store = RowStore.Open(db);
+        var summaries = SessionSummaries.Load(store);
+        var sessions = SessionStore.Open(db, TimeProvider.System, Path.Combine(_root, "checkouts"), summaries);
+        using var hub = new LiveHub(store, topics: topics, summaries: summaries);
+        await using var work = new BackgroundWork(TimeProvider.System, TextWriter.Null);
+        var launchEntered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseLaunch = new TaskCompletionSource<IAgentLink>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var launcher = new FakeLauncher
+        {
+            Launch = async ct =>
+            {
+                launchEntered.TrySetResult(true);
+                return await releaseLaunch.Task.WaitAsync(ct);
+            }
+        };
+        await using var registry = new SessionRegistry(hub, sessions, launcher, TimeProvider.System, TextWriter.Null, work);
+        var status = new MachineStatus(topics, []);
+        var barrier = new ApplyBarrier();
+        var progress = new UpdateProgress(status);
+        var safety = new ProviderSafetyService(db, sessions, summaries, registry, null, null, null);
+        var updatedTcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        // Start a transient probe_provider (no active chat turns) so SharedAdapter holds live probe work briefly.
+        var probeDir = Directory.CreateDirectory(Path.Combine(_root, "probe")).FullName;
+        var env = new Dictionary<string, string>(StringComparer.Ordinal);
+        var descriptor = launcher.Agents[0] with { Env = env };
+        var targetId = ConfigTargetIdentity.Of(descriptor, env);
+        var probeTask = ((IProviderAdapters)registry).ProbeAsync(descriptor, targetId, probeDir, CancellationToken.None);
+        await launchEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var coordinator = new TwoTrackUpdateCoordinator(
+            status, safety, barrier, progress, work, TextWriter.Null,
+            autoUpdateToolsEnabled: () => true,
+            autoDownloadUpdatesEnabled: () => false,
+            isProviderProvisionedAndEnabled: _ => true,
+            isProviderDisabledOrHeld: (_, _, _) => Task.FromResult(false),
+            updateAdaptersSideBySideAsync: (_, _, _, _) => Task.CompletedTask,
+            updateSingleCliAsync: (_, provider, ver, _) => { updatedTcs.TrySetResult($"{provider}@{ver}"); return Task.FromResult<string?>(null); },
+            stageRemoteBackendAsync: (_, _, _) => throw new InvalidOperationException(),
+            applyStagedRemoteAsync: (_, _, _, _) => Task.CompletedTask,
+            stageDesktopAsync: (_, _, _) => Task.CompletedTask,
+            restartDesktopAsync: (_, _) => Task.CompletedTask,
+            desktopReadyVersion: () => null,
+            recheckMachine: _ => { },
+            canStageDesktop: false);
+
+        coordinator.AfterCheck(null, true, [new UpdateItem("cli", "claude", "1.0.0", "2.0.0", UpdateItem.Behind, ManagedBy: "native")]);
+
+        // Wait for AutoToolsStatus update (~3 x 250ms retry ceiling) with zero active sessions: must NOT say Waiting for active session!
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        while (status.Items[0].AutoToolsStatus is null)
+            await Task.Delay(25, deadline.Token);
+
+        var autoStatus = status.Items[0].AutoToolsStatus!;
+        Assert.Equal(0, autoStatus.DeferredCount);
+        Assert.False(autoStatus.Summary?.Contains("active session", StringComparison.OrdinalIgnoreCase) ?? false,
+            $"Unexpected active-session deferral summary during probe: {autoStatus.Summary}");
+        Assert.NotEqual("waiting_idle", status.Items[0].Updates?.First(u => u.Name == "claude").StageState);
+        Assert.False(updatedTcs.Task.IsCompleted);
+
+        // Complete the transient probe and fire NotifyActivityChanged (as DesktopBackend effectCompleted does).
+        releaseLaunch.SetException(new System.ComponentModel.Win32Exception(2));
+        await probeTask;
+        coordinator.NotifyActivityChanged();
+
+        Assert.Equal("claude@2.0.0", await updatedTcs.Task.WaitAsync(TimeSpan.FromSeconds(10)));
+    }
+
+    [Fact]
     public async Task ApplyBarrier_blocks_new_turns_during_apply_and_ApplyAll_respects_open_terminals()
     {
         var topics = new Topics();

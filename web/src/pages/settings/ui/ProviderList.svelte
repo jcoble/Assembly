@@ -37,6 +37,7 @@
   import UnifiedProviderCard from './UnifiedProviderCard.svelte';
 
   const loadScope = createAbortScope();
+  const toolsScope = createAbortScope();
   const removeScope = createAbortScope();
   let localInstalledAdapters = $state<Record<string, string>>({});
   let modalOpen = $state(false);
@@ -125,6 +126,7 @@
           subscribeProviderRuntime(localEngine, (event) => {
             if (event.type === 'change') {
               void providerDirectoryStore.refreshAgents('');
+              void refreshLocalInstalledAdapters();
             }
           })
         );
@@ -197,12 +199,43 @@
     }
   });
 
+  const localAgentsKey = $derived(
+    (providerDirectoryStore.agentsByMachine.local ?? [])
+      .map((a) => `${a.id}:${a.providerTargetId ?? ''}`)
+      .join('|')
+  );
+  let lastLocalAgentsKey = '';
+
+  $effect(() => {
+    const key = localAgentsKey;
+    if (key === lastLocalAgentsKey) return;
+    lastLocalAgentsKey = key;
+    untrack(() => {
+      void refreshLocalInstalledAdapters();
+    });
+  });
+
   $effect(() =>
     untrack(() => () => {
       loadScope.dispose();
+      toolsScope.dispose();
       removeScope.dispose();
     })
   );
+
+  async function refreshLocalInstalledAdapters(): Promise<void> {
+    const signal = toolsScope.next();
+    try {
+      const tools = await fetchInstalledTools({ signal });
+      if (!signal.aborted) {
+        localInstalledAdapters = tools.adapters ?? {};
+      }
+    } catch (error) {
+      if (!signal.aborted && !isSocketAbort(error)) {
+        // Best-effort adapter inventory refresh; keep last known map on transient failures.
+      }
+    }
+  }
 
   async function refreshAll(connectedRemoteNames: string[]): Promise<void> {
     const signal = loadScope.next();

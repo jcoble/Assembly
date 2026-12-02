@@ -198,7 +198,7 @@ if [ -e "$before/complete" ]; then
     restore || { echo "What an earlier install replaced couldn't be put back, and it's kept in $before" >&2; exit 1; }
     if [ -e "$before/first-install" ]; then
       systemctl --user disable assembly-host.service >/dev/null 2>&1 || true
-      rm -f "$unit" "$root/bin/assembly-remote-server"
+      rm -f "$unit" "$root/bin/assembly-remote-server" "$root/bin/agents-file.sh"
       rm -rf "$before"
       systemctl --user daemon-reload
     else
@@ -281,7 +281,7 @@ undo() {
   fi
   if [ "$mode" = install ] && [ -z "$had_server" ]; then
     systemctl --user disable assembly-host.service >/dev/null 2>&1
-    rm -f "$unit" "$root/bin/assembly-remote-server"
+    rm -f "$unit" "$root/bin/assembly-remote-server" "$root/bin/agents-file.sh"
     systemctl --user daemon-reload
     rm -rf "$before"
     echo "The install failed and there was no earlier one to go back to, so the service was removed" >&2
@@ -326,6 +326,10 @@ fi
 if [ "$mode" = install ]; then
 install -m 755 payload/assembly-remote-server "$root/bin/.assembly-remote-server.new"
 mv "$root/bin/.assembly-remote-server.new" "$root/bin/assembly-remote-server"
+if [ -e payload/dotnet/scripts/agents-file.sh ]; then
+  install -m 755 payload/dotnet/scripts/agents-file.sh "$root/bin/.agents-file.sh.new"
+  mv "$root/bin/.agents-file.sh.new" "$root/bin/agents-file.sh"
+fi
 
 cat >"$HOME/.config/systemd/user/.assembly-host.service.new" <<EOF
 [Unit]

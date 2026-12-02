@@ -181,8 +181,8 @@
               <span class="truncate text-[11.5px] text-[var(--color-text-2)]">
                 {#if outdated}
                   Update available {det?.cliVersion} → {det?.latestVersion} · Ready to connect
-                {:else if entry.estimatedDownloadMb}
-                  Ready to connect · ~{entry.estimatedDownloadMb} MB download
+                {:else if det?.estimatedDownloadMb && det.estimatedDownloadMb > 0}
+                  Ready to connect · ~{Math.round(det.estimatedDownloadMb)} MB download
                 {:else}
                   Ready to connect
                 {/if}

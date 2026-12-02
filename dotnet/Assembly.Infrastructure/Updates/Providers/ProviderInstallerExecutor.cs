@@ -270,13 +270,45 @@ internal sealed class ProviderInstallerExecutor(
         await RunGroupCommandAsync("/bin/sh", ["-c", cmd], owningHome, env, onLine, CliCommand.InstallTimeout, ct);
     }
 
+    internal static string? ResolveAgentsScript(string? explicitOverride = null, string? checkout = null, string? baseDirectory = null, string? currentDirectory = null)
+    {
+        if (!string.IsNullOrEmpty(explicitOverride))
+            return File.Exists(explicitOverride) ? explicitOverride : null;
+
+        var baseDir = baseDirectory ?? AppContext.BaseDirectory;
+        var candidates = new List<string>
+        {
+            Path.Combine(baseDir, "agents-file.sh"),
+            Path.Combine(baseDir, "dotnet", "scripts", "agents-file.sh")
+        };
+        if ((checkout ?? UpdateSources.Checkout) is { Length: > 0 } root)
+            candidates.Add(Path.Combine(root, "dotnet", "scripts", "agents-file.sh"));
+
+        foreach (var candidate in candidates)
+        {
+            if (File.Exists(candidate))
+                return candidate;
+        }
+
+        foreach (var start in new[] { baseDir, currentDirectory ?? Directory.GetCurrentDirectory() })
+        {
+            var dir = string.IsNullOrEmpty(start) ? null : new DirectoryInfo(start);
+            while (dir is not null)
+            {
+                var probe = Path.Combine(dir.FullName, "dotnet", "scripts", "agents-file.sh");
+                if (File.Exists(probe))
+                    return probe;
+                dir = dir.Parent;
+            }
+        }
+
+        return null;
+    }
+
     private async Task RunAgentsScriptAsync(BuiltinProviderRecipe recipe, string? tagOverride, string? shaOverride, string? wantProvidersOverride, CancellationToken ct)
     {
-        var script = agentsScriptPath ?? Path.Combine(AppContext.BaseDirectory, "agents-file.sh");
-        if (!File.Exists(script) && UpdateSources.Checkout is { } checkout)
-            script = Path.Combine(checkout, "dotnet", "scripts", "agents-file.sh");
-        if (!File.Exists(script))
-            throw new CallFailed($"Missing agents-file.sh at {script}.", "prereq_missing");
+        var script = ResolveAgentsScript(agentsScriptPath)
+            ?? throw new CallFailed($"Missing agents-file.sh at {agentsScriptPath ?? Path.Combine(AppContext.BaseDirectory, "agents-file.sh")}.", "prereq_missing");
 
         var csvSource = wantProvidersOverride ?? wantProvisionedCsv();
         var existingBuiltins = agentsFile

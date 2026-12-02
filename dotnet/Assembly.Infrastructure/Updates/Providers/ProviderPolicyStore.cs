@@ -33,6 +33,7 @@ internal sealed class ProviderPolicyStore(PreferenceStore preferences, IAtomicWr
                 .Select(a => a.Id)
                 .Distinct(StringComparer.Ordinal)
                 .ToList();
+            if (seeded.Count == 0) return;
             WriteJson(ProvisionedKey, JsonSerializer.SerializeToElement(seeded, ProviderOpsJson.Default.ListString));
         }
     }

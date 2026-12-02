@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
+use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::*;
 use serde_json::{Value, json};
 
@@ -135,12 +135,10 @@ impl SessionPane {
             return;
         }
         self.empty.reachable_remotes = remotes.clone();
-        self.empty
-            .cached_agents
-            .retain(|machine, _| match machine {
-                None => true,
-                Some(name) => remotes.binary_search(name).is_ok(),
-            });
+        self.empty.cached_agents.retain(|machine, _| match machine {
+            None => true,
+            Some(name) => remotes.binary_search(name).is_ok(),
+        });
         if self.session.is_none() && self.draft.is_none() && SocketClient::try_global(cx).is_some()
         {
             self.refresh_empty_providers(cx);
@@ -170,9 +168,13 @@ impl SessionPane {
         self.empty.generation += 1;
         let generation = self.empty.generation;
         let remotes = self.empty.reachable_remotes.clone();
-        let local_call =
-            self.client
-                .call("machines", "agents", json!({ "machine": Value::Null }), None, cx);
+        let local_call = self.client.call(
+            "machines",
+            "agents",
+            json!({ "machine": Value::Null }),
+            None,
+            cx,
+        );
         self.empty._load = Some(cx.spawn(async move |pane, cx| {
             let mut results: Vec<(Option<String>, Vec<AgentTarget>)> = Vec::new();
             let local_answer = local_call.await;
@@ -240,7 +242,6 @@ impl SessionPane {
     /// providers exist, or a clean `Start a new thread` entry once at least 1 provider is ready.
     pub(super) fn render_empty_state(&self, cx: &mut Context<Self>) -> AnyElement {
         let look = Look::of(cx);
-        let theme = cx.theme();
         let Some(providers_ready) = self.empty.providers_ready else {
             return div().size_full().bg(look.tile).into_any_element();
         };
@@ -268,27 +269,29 @@ impl SessionPane {
                         .gap(px(12.))
                         .shadow(composer_shadow())
                         .child(
-                            div()
-                                .debug_selector(|| "empty:start-thread".into())
-                                .child(
-                                    Button::new("empty:start-thread")
-                                        .primary()
-                                        .icon(IconName::Plus)
-                                        .label("Start a new thread")
-                                        .on_click(
-                                            cx.listener(|_, _, _, cx| cx.emit(NewThreadRequested)),
-                                        ),
-                                ),
+                            div().debug_selector(|| "empty:start-thread".into()).child(
+                                Button::new("empty:start-thread")
+                                    .primary()
+                                    .icon(IconName::Plus)
+                                    .label("Start a new thread")
+                                    .on_click(
+                                        cx.listener(|_, _, _, cx| cx.emit(NewThreadRequested)),
+                                    ),
+                            ),
                         ),
                 )
                 .into_any_element();
         }
 
+        let emerald_fill: Hsla = rgb(0x22c55e).into();
+        let emerald_hover: Hsla = rgb(0x16a34a).into();
+        let emerald_active: Hsla = rgb(0x15803d).into();
+        let emerald_fg: Hsla = rgb(0x06130b).into();
         let emerald = ButtonCustomVariant::new(cx)
-            .color(theme.success)
-            .foreground(theme.success_foreground)
-            .hover(theme.success.opacity(0.9))
-            .active(theme.success.opacity(0.8));
+            .color(emerald_fill)
+            .foreground(emerald_fg)
+            .hover(emerald_hover)
+            .active(emerald_active);
 
         v_flex()
             .id("empty-welcome-state")
@@ -358,6 +361,9 @@ impl SessionPane {
                                     .child(
                                         Button::new("empty:setup-providers")
                                             .custom(emerald)
+                                            .bg(emerald_fill)
+                                            .text_color(emerald_fg)
+                                            .font_weight(FontWeight::SEMIBOLD)
                                             .label("Set up providers →")
                                             .on_click(|_, _, cx| {
                                                 crate::features::shell::hybrid_frame::push_open_settings(

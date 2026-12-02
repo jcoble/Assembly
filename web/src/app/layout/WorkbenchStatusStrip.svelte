@@ -6,6 +6,7 @@
    */
   import { Cpu, Settings } from '@lucide/svelte';
   import { machineDirectoryStore } from '@/entities/machine';
+  import { providerOpsStore } from '@/entities/provider';
   import { sessionDirectoryStore, sessionSelectionStore } from '@/entities/session';
   import { AssistanceHost } from '@/pages/assistance';
   import {
@@ -32,7 +33,7 @@
       const machine = machineDirectoryStore.list.find((m) => m.name === selected.machine);
       return machine?.name ? `Remote · ${machine.name}` : `Remote · ${selected.machine}`;
     }
-    return 'Local Mac';
+    return providerOpsStore.localMachineLabel;
   });
 
   const isConnected = $derived(socketConnectionStore.status === 'connected');

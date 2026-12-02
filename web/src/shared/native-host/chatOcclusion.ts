@@ -19,3 +19,26 @@ export const CHAT_OCCLUDER_SELECTOR = [
 ].join(',');
 
 export const WINDOW_DRAG_REGION_SELECTOR = '[data-window-drag-region]';
+
+export interface OccluderStyleState {
+  display: string;
+  visibility: string;
+  pointerEvents: string;
+  inlinePointerEvents: string;
+  bodyPointerEvents: string;
+}
+
+/**
+ * Exclude hidden or non-interactive elements from native GPUI occluder rects, while preserving
+ * `[data-occludes-chat]` elements when `bits-ui` temporarily sets `document.body.style.pointerEvents = 'none'`.
+ */
+export function shouldSkipOccluderStyle(style: OccluderStyleState): boolean {
+  if (style.display === 'none' || style.visibility === 'hidden') return true;
+  if (style.pointerEvents === 'none') {
+    if (style.bodyPointerEvents === 'none') {
+      return style.inlinePointerEvents === 'none';
+    }
+    return true;
+  }
+  return false;
+}

@@ -104,6 +104,11 @@ internal sealed partial class ProviderProvisioningService(
         if (!BuiltinProviderCatalog.TryGet(args.Provider, out var recipe))
             throw new CallFailed("Unknown provider.", "bad_args");
 
+        var wasProvisioned = policyStore.ReadProvisioned().Contains(args.Provider, StringComparer.Ordinal);
+        var alreadyInAgents = agentsFile?.Any(a => a.Id == args.Provider && !a.IsCustom) == true;
+        var rollbackBatch = args.Provisioned && !wasProvisioned && !alreadyInAgents
+            ? new InitialProvisionRollback(args.Provider, agentsFile, policyStore, opsStore, sealedInitially: false)
+            : null;
         var provisioned = policyStore.SetProvisioned(args.Provider, args.Provisioned);
         var operations = new List<ProviderProvisionOpDto>();
 
@@ -114,30 +119,38 @@ internal sealed partial class ProviderProvisioningService(
                 ? explicitMachines.Distinct(StringComparer.Ordinal).ToArray()
                 : ["local", .. connections.ActiveMachines().Select(m => m.Name)];
 
-            var wanted = await TryReadWantedAsync(ct);
-            foreach (var machine in targets)
+            try
             {
-                policyStore.SetHold(machine, args.Provider, false);
-                var current = machine == "local"
-                    ? (await DetectLocalAsync(refreshEnvironment: false, wanted, args.Provider, ct)).FirstOrDefault()
-                    : (connections.ByName(machine) is { } r
-                        ? (await DetectRemoteAsync(machine, r, wanted, args.Provider, ct)).FirstOrDefault()
-                        : null);
-
-                if (current is null) continue;
-                var needsCli = current.CliStatus == "missing" || (updateOutdated && current.CliStatus == "outdated");
-                var needsAdapter = recipe.HasExternalAdapter
-                    ? (current.AdapterStatus == "missing" || (updateOutdated && current.AdapterStatus == "outdated"))
-                    : current.AdapterStatus == "missing";
-
-                if (!needsCli && !needsAdapter)
+                var wanted = await TryReadWantedAsync(ct);
+                foreach (var machine in targets)
                 {
-                    await SafeTriggerCheckProviderAsync(machine == "local" ? null : machine, recipe.Id, ct);
-                    continue;
+                    policyStore.SetHold(machine, args.Provider, false);
+                    var current = machine == "local"
+                        ? (await DetectLocalAsync(refreshEnvironment: false, wanted, args.Provider, ct)).FirstOrDefault()
+                        : (connections.ByName(machine) is { } r
+                            ? (await DetectRemoteAsync(machine, r, wanted, args.Provider, ct)).FirstOrDefault()
+                            : null);
+
+                    if (current is null) continue;
+                    var needsCli = current.CliStatus == "missing" || (updateOutdated && current.CliStatus == "outdated");
+                    var needsAdapter = recipe.HasExternalAdapter
+                        ? (current.AdapterStatus == "missing" || (updateOutdated && current.AdapterStatus == "outdated"))
+                        : current.AdapterStatus == "missing";
+
+                    if (!needsCli && !needsAdapter)
+                    {
+                        rollbackBatch?.MarkSucceeded();
+                        await SafeTriggerCheckProviderAsync(machine == "local" ? null : machine, recipe.Id, ct);
+                        continue;
+                    }
+                    var component = needsCli && needsAdapter ? "missing" : needsCli ? "cli" : "adapter";
+                    var op = StartMachineInstallOp(machine, recipe, component, kind: "install", forceRepair: false, updateOutdated: updateOutdated, resetCustomPath: false, targetVersion: wanted?.Clis.GetValueOrDefault(recipe.Id), rollbackBatch: rollbackBatch);
+                    operations.Add(op);
                 }
-                var component = needsCli && needsAdapter ? "missing" : needsCli ? "cli" : "adapter";
-                var op = StartMachineInstallOp(machine, recipe, component, kind: "install", forceRepair: false, updateOutdated: updateOutdated, resetCustomPath: false, targetVersion: wanted?.Clis.GetValueOrDefault(recipe.Id));
-                operations.Add(op);
+            }
+            finally
+            {
+                rollbackBatch?.FinishRegistration();
             }
         }
 
@@ -154,6 +167,12 @@ internal sealed partial class ProviderProvisioningService(
         if (machine != "local" && connections.ByName(machine) is null)
             throw new CallFailed($"Remote machine {machine} is disconnected.", "disconnected");
 
+        var wasProvisioned = policyStore.ReadProvisioned().Contains(args.Provider, StringComparer.Ordinal);
+        var alreadyInAgents = agentsFile?.Any(a => a.Id == args.Provider && !a.IsCustom) == true;
+        var rollbackBatch = !wasProvisioned && !alreadyInAgents
+            ? new InitialProvisionRollback(args.Provider, agentsFile, policyStore, opsStore, sealedInitially: true)
+            : null;
+
         policyStore.SetHold(machine, args.Provider, false);
         policyStore.SetProvisioned(args.Provider, true);
 
@@ -167,7 +186,8 @@ internal sealed partial class ProviderProvisioningService(
             args.ForceRepair,
             args.UpdateOutdated,
             args.ResetCustomPath,
-            wanted?.Clis.GetValueOrDefault(recipe.Id));
+            wanted?.Clis.GetValueOrDefault(recipe.Id),
+            rollbackBatch);
 
         return new ProviderInstallReply(op.OpId, Started: true, Operation: op);
     }
@@ -248,7 +268,8 @@ internal sealed partial class ProviderProvisioningService(
         bool forceRepair,
         bool updateOutdated,
         bool resetCustomPath,
-        string? targetVersion)
+        string? targetVersion,
+        InitialProvisionRollback? rollbackBatch = null)
     {
         var (op, opToken) = opsStore.Start(
             machine,
@@ -260,6 +281,12 @@ internal sealed partial class ProviderProvisioningService(
             stepCount: 3,
             stepText: $"Preparing {recipe.Name}…",
             percent: 5);
+
+        if (rollbackBatch is not null)
+        {
+            rollbackBatch.RegisterOp(op.OpId);
+            opsStore.SetBeforeCancelPublish(op.OpId, () => rollbackBatch.CompleteOp(op.OpId, succeeded: false));
+        }
 
         work.Start($"provider op {op.OpId}", async hostStop =>
         {
@@ -291,6 +318,7 @@ internal sealed partial class ProviderProvisioningService(
                             await DetectRemoteAsync(machine, r, wanted, null, CancellationToken.None);
 
                         await SafeTriggerCheckProviderAsync(machine == "local" ? null : machine, recipe.Id, CancellationToken.None);
+                        rollbackBatch?.CompleteOp(op.OpId, succeeded: true);
                         opsStore.Update(op.OpId, current => current with
                         {
                             State = "completed",
@@ -303,6 +331,7 @@ internal sealed partial class ProviderProvisioningService(
                     }
                     else if (result.ErrorCode == "cancelled")
                     {
+                        rollbackBatch?.CompleteOp(op.OpId, succeeded: false);
                         opsStore.Update(op.OpId, current => current with
                         {
                             State = "cancelled",
@@ -313,6 +342,7 @@ internal sealed partial class ProviderProvisioningService(
                     }
                     else
                     {
+                        rollbackBatch?.CompleteOp(op.OpId, succeeded: false);
                         opsStore.Update(op.OpId, current => current with
                         {
                             State = result.ErrorCode == "external_managed" ? "blocked" : "failed",
@@ -332,12 +362,14 @@ internal sealed partial class ProviderProvisioningService(
             }
             catch (OperationCanceledException)
             {
+                rollbackBatch?.CompleteOp(op.OpId, succeeded: false);
                 opsStore.Update(op.OpId, current => current.State == "cancelled"
                     ? current
                     : current with { State = "cancelled", Cancellable = false, ErrorCode = "cancelled", StepText = "Cancelled" });
             }
             catch (Exception ex) when (ex is CallFailed or IOException)
             {
+                rollbackBatch?.CompleteOp(op.OpId, succeeded: false);
                 var code = ex is CallFailed cf ? cf.Reason ?? "install_failed" : "install_failed";
                 opsStore.Update(op.OpId, current => current with
                 {
@@ -352,6 +384,73 @@ internal sealed partial class ProviderProvisioningService(
         });
 
         return op;
+    }
+
+    private sealed class InitialProvisionRollback(
+        string providerId,
+        AgentsFile? agentsFile,
+        ProviderPolicyStore policyStore,
+        ProviderOpsStore opsStore,
+        bool sealedInitially)
+    {
+        private readonly Lock _gate = new();
+        private readonly HashSet<string> _batchOps = new(StringComparer.Ordinal);
+        private readonly HashSet<string> _pendingOps = new(StringComparer.Ordinal);
+        private bool _sealed = sealedInitially;
+        private bool _anyFailed;
+        private bool _anySucceeded;
+        private bool _rolledBack;
+
+        internal void RegisterOp(string opId)
+        {
+            lock (_gate)
+            {
+                _batchOps.Add(opId);
+                _pendingOps.Add(opId);
+            }
+        }
+
+        internal void MarkSucceeded()
+        {
+            lock (_gate) _anySucceeded = true;
+        }
+
+        internal void CompleteOp(string opId, bool succeeded)
+        {
+            bool shouldRollback;
+            lock (_gate)
+            {
+                if (!_pendingOps.Remove(opId)) return;
+                if (succeeded)
+                {
+                    _anySucceeded = true;
+                    return;
+                }
+                _anyFailed = true;
+                shouldRollback = _sealed && _pendingOps.Count == 0 && !_anySucceeded && !_rolledBack;
+                if (shouldRollback) _rolledBack = true;
+            }
+            if (shouldRollback) ApplyRollback();
+        }
+
+        internal void FinishRegistration()
+        {
+            bool shouldRollback;
+            lock (_gate)
+            {
+                _sealed = true;
+                shouldRollback = _anyFailed && _pendingOps.Count == 0 && !_anySucceeded && !_rolledBack;
+                if (shouldRollback) _rolledBack = true;
+            }
+            if (shouldRollback) ApplyRollback();
+        }
+
+        private void ApplyRollback()
+        {
+            if (agentsFile?.Any(a => a.Id == providerId && !a.IsCustom) == true) return;
+            if (opsStore.ActiveOpsFor(null, providerId).Any(active => !_batchOps.Contains(active.SessionId))) return;
+            policyStore.SetProvisioned(providerId, false);
+        }
     }
 
     private async Task<RemoteLocalOpReply> ExecuteLocalInstallAsync(

@@ -19,9 +19,7 @@ use crate::core::state::preferences::Preferences;
 use crate::features::session::client::fake_client::FakeClient;
 use crate::features::session::client::socket_session_client::SocketSessionClient;
 
-fn open_pane(
-    cx: &mut TestAppContext,
-) -> (Entity<SessionPane>, FakeClient, &mut VisualTestContext) {
+fn open_pane(cx: &mut TestAppContext) -> (Entity<SessionPane>, FakeClient, &mut VisualTestContext) {
     cx.update(|cx| {
         gpui_kit::init(cx);
         Preferences::init(cx);
@@ -170,8 +168,8 @@ async fn empty_session_pane_discovers_providers_on_socket_connect_and_reachable_
         );
         Machines::start(cx);
     });
-    let (pane, cx) =
-        cx.add_window_view(|window, cx| SessionPane::chat(Rc::new(SocketSessionClient), window, cx));
+    let (pane, cx) = cx
+        .add_window_view(|window, cx| SessionPane::chat(Rc::new(SocketSessionClient), window, cx));
 
     let (changed, mut changes) = unbounded();
     let tell = changed.clone();

@@ -369,14 +369,6 @@ export function buildUnifiedProviders(input: UnifiedProvidersInput): UnifiedProv
         if (label) modelSet.add(label);
       }
 
-      const matched = matchAdapterVersion(id, slot.adapters);
-      const adapterVersion = record?.adapterVersion ?? detection?.adapterVersion ?? matched.version ?? null;
-      const adapterName = record?.adapter?.trim() || recipe?.adapterName?.trim() || matched.name || null;
-      const adapterLabel =
-        adapterName && adapterVersion
-          ? `${adapterName} ${adapterVersion}`
-          : (adapterName ?? adapterVersion);
-
       const entityId = record?.entityId ?? (agent ? targetIdForAgent(agent) : null);
       const accountContext = record?.accountContext ?? agent?.accountContext ?? '';
 
@@ -398,6 +390,19 @@ export function buildUnifiedProviders(input: UnifiedProvidersInput): UnifiedProv
       });
 
       const hostIsInstalled = isHostInstalledState(classified.state);
+      const matched = matchAdapterVersion(id, slot.adapters);
+      const rawAdapterVersion =
+        record?.adapterVersion ?? detection?.adapterVersion ?? matched.version ?? null;
+      const rawAdapterName =
+        record?.adapter?.trim() || recipe?.adapterName?.trim() || matched.name || null;
+      const adapterVersion =
+        hostIsInstalled && classified.state !== 'adapter_missing' ? rawAdapterVersion : null;
+      const adapterName =
+        hostIsInstalled && classified.state !== 'adapter_missing' ? rawAdapterName : null;
+      const adapterLabel =
+        adapterName && adapterVersion
+          ? `${adapterName} ${adapterVersion}`
+          : (adapterName ?? adapterVersion);
       const hostSupportsSignIn = hostIsApiKey || !hostIsInstalled
         ? false
         : hostIsCustom

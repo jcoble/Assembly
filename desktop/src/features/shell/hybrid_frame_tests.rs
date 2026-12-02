@@ -149,7 +149,11 @@ fn clicking_chat_pane_emits_chat_focused_to_hybrid_webview(cx: &mut TestAppConte
         _ = SharedWebView::take_test_events(cx);
     });
 
-    cx.simulate_mouse_down(chat_bounds.center(), gpui_kit::MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_down(
+        chat_bounds.center(),
+        gpui_kit::MouseButton::Left,
+        Modifiers::none(),
+    );
     cx.run_until_parked();
 
     let events = cx.update(|_, cx| SharedWebView::take_test_events(cx));

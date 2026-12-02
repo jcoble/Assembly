@@ -82,7 +82,8 @@ fn agent_picker(form: Entity<NewSessionForm>, cx: &App) -> AnyElement {
                         .label("Which agent runs this");
                     if agents.is_empty() {
                         if loading {
-                            menu = menu.item(PopupMenuItem::new("Loading providers…").disabled(true));
+                            menu =
+                                menu.item(PopupMenuItem::new("Loading providers…").disabled(true));
                         } else {
                             let label = empty_agent_menu_label(machine.as_deref());
                             menu = menu.item(

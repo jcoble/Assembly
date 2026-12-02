@@ -5,6 +5,7 @@
 <script lang="ts">
   import { providerDirectoryStore } from '@/entities/provider';
   import { workbenchNavigationStore } from '@/shared/routing';
+  import { hasAnyReadyProvider } from '../model/sessionRailListItems';
 
   interface Props {
     railAgentsCount: number;
@@ -13,22 +14,14 @@
 
   let { railAgentsCount, onNewSession }: Props = $props();
 
-  const hasReadyProvider = $derived.by(() => {
-    if (railAgentsCount > 0) return true;
-    const disabled = providerDirectoryStore.disabledIds;
-    if (
-      providerDirectoryStore.list.some(
-        (r) =>
-          !disabled.has(r.id) &&
-          (r.authState === 'signed_in' || r.authState === 'signedIn')
-      )
-    ) {
-      return true;
-    }
-    return Object.values(providerDirectoryStore.agentsByMachine).some((agents) =>
-      agents.some((a) => !disabled.has(a.id) && Boolean(a.isApiKey) && a.hasKey !== false)
-    );
-  });
+  const hasReadyProvider = $derived(
+    hasAnyReadyProvider({
+      railAgentsCount,
+      disabledIds: providerDirectoryStore.disabledIds,
+      records: providerDirectoryStore.list,
+      agentsByMachine: providerDirectoryStore.agentsByMachine
+    })
+  );
 </script>
 
 <div

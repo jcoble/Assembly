@@ -160,9 +160,13 @@ impl HybridFrame {
                 push_open_need(key, cx);
             })
         });
-        let _new_thread = cx.subscribe_in(&chat, window, |frame, _, _: &NewThreadRequested, window, cx| {
-            frame.show_new_session(None, window, cx);
-        });
+        let _new_thread = cx.subscribe_in(
+            &chat,
+            window,
+            |frame, _, _: &NewThreadRequested, window, cx| {
+                frame.show_new_session(None, window, cx);
+            },
+        );
         let _release = cx.on_release(|frame, cx| {
             frame.files.update(cx, |pane, cx| pane.shutdown(cx));
             frame.browser.update(cx, |host, cx| host.shutdown(cx));

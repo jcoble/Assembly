@@ -15,6 +15,7 @@ internal sealed class ProviderOpsStore(ITopics topics, TimeProvider time) : IDis
     {
         internal ProviderProvisionOpDto Dto = dto;
         internal readonly CancellationTokenSource Cancel = cancel;
+        internal Action? BeforeCancelPublish;
     }
 
     private readonly Lock _gate = new();
@@ -125,15 +126,26 @@ internal sealed class ProviderOpsStore(ITopics topics, TimeProvider time) : IDis
         lock (_gate) return _ops.TryGetValue(opId, out var entry) ? entry.Dto : null;
     }
 
+    internal void SetBeforeCancelPublish(string opId, Action handler)
+    {
+        lock (_gate)
+        {
+            if (_ops.TryGetValue(opId, out var entry) && !IsTerminal(entry.Dto.State))
+                entry.BeforeCancelPublish = handler;
+        }
+    }
+
     internal bool Cancel(string opId)
     {
         CancellationTokenSource? cts = null;
         ProviderProvisionOpDto? next = null;
+        Action? beforeCancel = null;
         lock (_gate)
         {
             if (!_ops.TryGetValue(opId, out var entry)) return false;
             if (!entry.Dto.Cancellable || IsTerminal(entry.Dto.State)) return false;
             cts = entry.Cancel;
+            beforeCancel = entry.BeforeCancelPublish;
             next = entry.Dto with
             {
                 State = "cancelled",
@@ -144,6 +156,7 @@ internal sealed class ProviderOpsStore(ITopics topics, TimeProvider time) : IDis
             };
             entry.Dto = next;
         }
+        beforeCancel?.Invoke();
         cts.Cancel();
         Publish(next);
         return true;

@@ -1,6 +1,8 @@
 //! Unit tests for `PassthroughSurface` hit-test geometry and `HybridIpcMessage` parsing/validation.
 
-use super::{HoleGeometry, HybridHostEvent, HybridIpcMessage, LogicalRect, is_allowed_external_url};
+use super::{
+    HoleGeometry, HybridHostEvent, HybridIpcMessage, LogicalRect, is_allowed_external_url,
+};
 
 #[test]
 fn passes_through_only_inside_unoccluded_chat_hole() {

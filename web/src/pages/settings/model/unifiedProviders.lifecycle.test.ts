@@ -83,16 +83,18 @@ test('cold boot renders all catalog recipes as unprovisioned sorted after detect
   assert.equal(claude.hosts[0].cliInstalledByAssembly, false);
   assert.equal(claude.hosts[1].state, 'not_installed');
   assert.equal(claude.hosts[1].isInstalled, false);
+  assert.equal(claude.hosts[1].adapterLabel, null);
   assert.equal(claude.headerCta?.kind, 'install_remote');
   if (claude.headerCta?.kind === 'install_remote') {
     assert.deepEqual(claude.headerCta.missingMachines, ['Workbox test']);
   }
 
-  // Detected Antigravity stays unprovisioned until user confirms.
+  // Detected Antigravity stays unprovisioned until user confirms and clears adapterLabel.
   const agy = entries[1];
   assert.equal(agy.provisioned, false);
   assert.equal(agy.hasDetectedHost, true);
   assert.equal(agy.hosts[0].state, 'detected');
+  assert.equal(agy.hosts[0].adapterLabel, null);
 
   // Unprovisioned Codex renders cleanly without false errors.
   const codex = entries[2];
@@ -149,6 +151,7 @@ test('header CTA hides Sign in when a host is broken and skips paused_sync remot
   assert.equal(claude.brokenAction, true);
   assert.equal(claude.headerCta?.kind, 'repair');
   assert.equal(claude.hosts[1].state, 'paused_sync');
+  assert.equal(claude.hosts[1].adapterLabel, null);
 });
 
 test('validateReservedProviderId rejects catalog-driven built-in slugs and allows unique custom IDs', () => {

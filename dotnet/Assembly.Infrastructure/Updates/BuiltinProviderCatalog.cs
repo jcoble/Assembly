@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using Assembly.Application.Common.Acp;
 using Assembly.Application.Common.Agents;
 
 namespace Assembly.Infrastructure.Updates;
@@ -144,7 +145,7 @@ internal static class BuiltinProviderCatalog
             new(
                 Id: "claude",
                 Name: "Claude Code",
-                Icon: "claude",
+                Icon: ProviderGlyph.Of("claude"),
                 SortOrder: 1,
                 HasExternalAdapter: true,
                 AdapterKind: "node_bundle_acp",
@@ -179,7 +180,7 @@ internal static class BuiltinProviderCatalog
             new(
                 Id: "codex",
                 Name: "Codex",
-                Icon: "codex",
+                Icon: ProviderGlyph.Of("codex"),
                 SortOrder: 2,
                 HasExternalAdapter: true,
                 AdapterKind: "node_bundle_acp",
@@ -208,7 +209,7 @@ internal static class BuiltinProviderCatalog
             new(
                 Id: "antigravity",
                 Name: "Antigravity",
-                Icon: "antigravity",
+                Icon: ProviderGlyph.Of("antigravity"),
                 SortOrder: 3,
                 HasExternalAdapter: false,
                 AdapterKind: "builtin_cli",

@@ -5,13 +5,20 @@ using System.Security.Cryptography;
 using System.Text;
 using Assembly.Application.Common;
 using Assembly.Application.Common.Agents;
+using Assembly.Application.Common.Calls;
+using Assembly.Application.Common.Machines;
+using Assembly.Application.Features.Chat.Rows;
+using Assembly.Application.Features.Chat.Sessions;
 using Assembly.Application.Features.Preferences;
 using Assembly.Infrastructure.Agents;
 using Assembly.Infrastructure.Common.Processes;
+using Assembly.Infrastructure.Machines;
 using Assembly.Infrastructure.Persistence;
+using Assembly.Infrastructure.Remote;
 using Assembly.Infrastructure.Topics;
 using Assembly.Infrastructure.Updates;
 using Assembly.Infrastructure.Updates.Providers;
+using Assembly.Tests.Features.Chat.Sessions;
 
 namespace Assembly.Tests.Infrastructure.Updates;
 
@@ -40,6 +47,11 @@ public sealed class ProviderOpsLifecycleTests : IDisposable
 
         var validClaude = new AgentDescriptor("claude", "Claude Code", "/usr/bin/env", [fakeScript], null, VendorFamily: "claude");
         var brokenCodex = new AgentDescriptor("codex", "Codex", "/usr/bin/env", [Path.Combine(binDir, "missing.js")], null, VendorFamily: "codex");
+
+        // Empty migration never pollutes preferences when zero valid built-in agents exist.
+        store.MigrateFromAgentsIfNeeded([]);
+        Assert.Null(prefs.Read(ProviderPolicyStore.ProvisionedKey));
+        Assert.Empty(store.ReadProvisioned());
 
         store.MigrateFromAgentsIfNeeded([validClaude, brokenCodex]);
         Assert.Equal(["claude"], store.ReadProvisioned());
@@ -269,6 +281,136 @@ public sealed class ProviderOpsLifecycleTests : IDisposable
 
         var after = (await detector.DetectAllAsync("local", refreshEnvironment: false, targetProvider: "antigravity", ct: CancellationToken.None)).Single();
         Assert.Equal("builtin", after.AdapterStatus);
+    }
+
+    [Fact]
+    public async Task ProvisionAsync_rolls_back_initial_provisioned_on_failure_and_cancellation_and_adapter_uninstall_sets_hold()
+    {
+        var home = Directory.CreateDirectory(Path.Combine(_root, "home-rollback")).FullName;
+        var owningHome = Directory.CreateDirectory(Path.Combine(_root, "user-rollback")).FullName;
+        var localBin = Directory.CreateDirectory(Path.Combine(owningHome, ".local", "bin")).FullName;
+        var managedNodeBin = Directory.CreateDirectory(Path.Combine(home, "runtimes", "node", "current", "bin")).FullName;
+        var stubNode = Path.Combine(managedNodeBin, "node");
+        var stubClaude = Path.Combine(localBin, "claude");
+        var stubCodex = Path.Combine(localBin, "codex");
+        var stubCurl = Path.Combine(localBin, "curl");
+        File.WriteAllText(stubNode, "#!/bin/sh\necho 'v22.14.0'\n");
+        File.WriteAllText(stubClaude, "#!/bin/sh\necho '2.1.0 (Claude Code)'\n");
+        File.WriteAllText(stubCodex, "#!/bin/sh\necho 'codex-cli 0.9.5'\n");
+        File.WriteAllText(stubCurl, "#!/bin/sh\nexit 22\n");
+        if (!OperatingSystem.IsWindows())
+        {
+            foreach (var bin in new[] { stubNode, stubClaude, stubCodex, stubCurl })
+                File.SetUnixFileMode(bin, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+        var agentsPath = Path.Combine(home, "agents.json");
+        AgentsFile.EnsureEmptyFile(agentsPath);
+        var topics = new Topics();
+        var agents = new AgentsFile(agentsPath);
+        agents.BindOwner("local", topics);
+
+        using var db = AppDatabase.Open(Path.Combine(home, "assembly.db"), TimeProvider.System, topics);
+        var store = RowStore.Open(db);
+        var summaries = SessionSummaries.Load(store);
+        var sessions = SessionStore.Open(db, TimeProvider.System, Path.Combine(_root, "checkouts"), summaries);
+        using var hub = new LiveHub(store, topics: topics, summaries: summaries);
+        await using var work = new BackgroundWork(TimeProvider.System, TextWriter.Null);
+        var launcher = new AgentsOnlyLauncher(() => agents);
+        await using var registry = new SessionRegistry(hub, sessions, launcher, TimeProvider.System, TextWriter.Null, work);
+        var profiles = new MachineStore(db);
+        var status = new MachineStatus(topics, []);
+        var machines = new MachineSet(new LocalMachine(hub, sessions, registry, new Assembly.Infrastructure.Chat.Attachments.AttachmentStore(Path.Combine(home, "att"))));
+        var machinesFeature = new MachinesFeature(machines, status, () => { }, TimeProvider.System, store: profiles);
+        await using var connections = new RemoteConnections(profiles, db.Writer, machines, status, hub, sessions, topics, TextWriter.Null, machinesFeature);
+        var policyStore = new ProviderPolicyStore(new PreferenceStore(db), db.Writer);
+        using var opsStore = new ProviderOpsStore(topics, TimeProvider.System);
+        var safety = new ProviderSafetyService(db, sessions, summaries, registry, null, null, null, opsStore.ActiveOpsFor);
+        var loginEnv = new LoginEnvironmentSnapshot("/bin/sh", owningHome, home);
+
+        var opStates = new System.Collections.Concurrent.ConcurrentQueue<(string OpId, string State)>();
+        var failDone = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cancelDone = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var sub = topics.Subscribe(ProviderOpsStore.TopicName, null, _ => { }, (_, json) =>
+        {
+            var dto = System.Text.Json.JsonSerializer.Deserialize(json, ProviderOpsJson.Default.ProviderProvisionOpDto);
+            if (dto is null) return;
+            opStates.Enqueue((dto.OpId, dto.State));
+            if (dto.Provider == "claude" && dto.State is "failed" or "blocked") failDone.TrySetResult(true);
+            if (dto.Provider == "codex" && dto.State == "cancelled") cancelDone.TrySetResult(true);
+        });
+
+        var failHttpHandler = new FailingOrBlockingHandler();
+        using var http = new HttpClient(failHttpHandler);
+        var feed = new Assembly.Infrastructure.Remote.Install.RemoteReleaseFeed(http);
+        var updateSource = new FailingUpdateSource();
+
+        var service = new ProviderProvisioningService(
+            policyStore, opsStore, safety, loginEnv, agents, launcher, profiles, connections,
+            updateSource, feed, work, TimeProvider.System, http, TextWriter.Null, home, owningHome,
+            () => [], (_, _, _) => Task.CompletedTask, (_, _, _) => Task.CompletedTask);
+
+        // 1. Initial failed provisioning for unprovisioned provider rolls back providers.provisioned cleanly.
+        var provFail = await service.ProvisionAsync(new ProviderProvisionArgs("claude", true, Machines: ["local"]), CancellationToken.None);
+        Assert.Single(provFail.Operations);
+        await failDone.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        Assert.DoesNotContain("claude", policyStore.ReadProvisioned());
+
+        // 2. Cancelling an initial provisioning op rolls back providers.provisioned BEFORE cancelled state completes.
+        failHttpHandler.BlockNextAdapterRequest = true;
+        var provCancel = await service.ProvisionAsync(new ProviderProvisionArgs("codex", true, Machines: ["local"]), CancellationToken.None);
+        Assert.Single(provCancel.Operations);
+        var opId = provCancel.Operations[0].OpId;
+        await failHttpHandler.BlockedRequestStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.True(service.CancelOp(new ProviderCancelOpArgs(opId)).Cancelled);
+        await cancelDone.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        failHttpHandler.BlockNextAdapterRequest = false;
+        Assert.DoesNotContain("codex", policyStore.ReadProvisioned());
+
+        // 3. Repairing an already-provisioned provider preserves provisioned=true on failure, and adapter-only uninstall sets hold.
+        var existingEntry = Path.Combine(home, "claude-fake-entry.js");
+        File.WriteAllText(existingEntry, "// fake\n");
+        var installerEnvKeys = BuiltinProviderCatalog.DefaultInstallerEnv(BuiltinProviderCatalog.All["claude"], owningHome).Keys.ToHashSet(StringComparer.Ordinal);
+        agents.UpsertBuiltin(new AgentDescriptor("claude", "Claude Code", stubNode, [existingEntry], new Dictionary<string, string>(StringComparer.Ordinal), VendorFamily: "claude"),
+            installerEnvKeys, preserveExistingCli: false, CancellationToken.None);
+        policyStore.SetProvisioned("claude", true);
+
+        var repairDone = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var repairSub = topics.Subscribe(ProviderOpsStore.TopicName, null, _ => { }, (_, json) =>
+        {
+            var dto = System.Text.Json.JsonSerializer.Deserialize(json, ProviderOpsJson.Default.ProviderProvisionOpDto);
+            if (dto is { Kind: "reinstall" } && ProviderOpsStore.IsTerminal(dto.State)) repairDone.TrySetResult(true);
+        });
+        await service.InstallAsync(new ProviderInstallArgs("local", "claude", "all", ForceRepair: true), CancellationToken.None);
+        await repairDone.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        Assert.Contains("claude", policyStore.ReadProvisioned());
+
+        var uninstallReply = await service.UninstallAsync(
+            new ProviderUninstallArgs("component", "local", "claude", Component: "adapter"), CancellationToken.None);
+        Assert.True(uninstallReply.Uninstalled);
+        Assert.True(policyStore.HasHold("local", "claude"));
+    }
+
+    private sealed class FailingUpdateSource : IUpdateSource
+    {
+        public Task<UpdateWanted> WantedAsync(CancellationToken ct, bool fresh = false) => throw new CallFailed("offline", "offline");
+        public bool StartsRemoteUpdates(string machine) => false;
+        public Task InstallAsync(string machine, Action<string> progress, CancellationToken ct) => Task.CompletedTask;
+        public Task UpdateAsync(IReadOnlyList<MachineBehind> machines, bool automatic, Action<string> progress, CancellationToken ct) => Task.CompletedTask;
+    }
+
+    private sealed class FailingOrBlockingHandler : HttpMessageHandler
+    {
+        internal bool BlockNextAdapterRequest { get; set; }
+        internal TaskCompletionSource<bool> BlockedRequestStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (BlockNextAdapterRequest && BlockedRequestStarted.TrySetResult(true))
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            }
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        }
     }
 
     private static byte[] BuildFakeNodeArchive()

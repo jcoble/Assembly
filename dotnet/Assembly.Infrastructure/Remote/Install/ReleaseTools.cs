@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using Assembly.Application.Common.Agents;
 using Assembly.Application.Common.Calls;
 using Assembly.Infrastructure.Updates;
+using Assembly.Infrastructure.Updates.Providers;
 
 namespace Assembly.Infrastructure.Remote.Install;
 
@@ -89,7 +90,7 @@ internal sealed class LocalReleaseTools(RemoteReleaseFeed feed, RemoteReleaseShe
         if (tools.Adapters)
         {
             progress("Updating this computer's adapters…");
-            var script = installer ?? Path.Combine(AppContext.BaseDirectory, "agents-file.sh");
+            var script = installer ?? ProviderInstallerExecutor.ResolveAgentsScript() ?? Path.Combine(AppContext.BaseDirectory, "agents-file.sh");
             try
             {
                 var verified = await feed.AdaptersForAsync(Target(), ct);
