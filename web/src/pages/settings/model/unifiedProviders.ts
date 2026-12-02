@@ -455,7 +455,15 @@ export function buildUnifiedProviders(input: UnifiedProvidersInput): UnifiedProv
     const finalIsCustom = entryOrigin === 'custom' || entryOrigin === 'openai' || entryIsApiKey;
     const aggregateOp = buildAggregateOp(hosts, finalName);
     const installing = Boolean(aggregateOp && !aggregateOp.error);
-    const hasDetectedHost = hosts.some((h) => h.state === 'detected');
+    const hasDetectedHost = hosts.some(
+      (h) =>
+        h.state === 'detected' ||
+        (!provisioned &&
+          !h.isCustom &&
+          !h.pausedSync &&
+          (h.isLocal || h.connected) &&
+          (h.detection?.cliStatus === 'installed' || h.detection?.cliStatus === 'outdated'))
+    );
     const supportsSignIn = !entryIsApiKey && hosts.some((h) => h.supportsSignIn);
     const needsSignInHost = supportsSignIn
       ? (hosts.find(

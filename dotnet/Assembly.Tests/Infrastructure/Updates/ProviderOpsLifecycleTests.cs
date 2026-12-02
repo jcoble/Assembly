@@ -390,6 +390,97 @@ public sealed class ProviderOpsLifecycleTests : IDisposable
         Assert.True(policyStore.HasHold("local", "claude"));
     }
 
+    [Fact]
+    public async Task RunAgentsScriptAsync_uses_local_assets_without_hitting_releaseFeed_and_surfaces_rate_limit_when_absent()
+    {
+        var home = Directory.CreateDirectory(Path.Combine(_root, "home-local-assets")).FullName;
+        var owningHome = Directory.CreateDirectory(Path.Combine(_root, "user-local-assets")).FullName;
+        var localBin = Directory.CreateDirectory(Path.Combine(owningHome, ".local", "bin")).FullName;
+        var managedNodeBin = Directory.CreateDirectory(Path.Combine(home, "runtimes", "node", "current", "bin")).FullName;
+        var stubNode = Path.Combine(managedNodeBin, "node");
+        var stubClaude = Path.Combine(localBin, "claude");
+        var stubCurl = Path.Combine(localBin, "curl");
+        File.WriteAllText(stubNode, "#!/bin/sh\necho 'v22.14.0'\n");
+        File.WriteAllText(stubClaude, "#!/bin/sh\necho '2.1.0 (Claude Code)'\n");
+        File.WriteAllText(stubCurl, "#!/bin/sh\nexit 22\n");
+
+        var platform = (OperatingSystem.IsMacOS() ? "darwin" : "linux") + "-" +
+                       (System.Runtime.InteropServices.RuntimeInformation.OSArchitecture == System.Runtime.InteropServices.Architecture.Arm64 ? "arm64" : "x64");
+        var localAssets = Directory.CreateDirectory(Path.Combine(_root, "local-adapters")).FullName;
+        File.WriteAllText(Path.Combine(localAssets, $"assembly-adapters-{platform}.json"), "{\"schemaVersion\":1}\n");
+        File.WriteAllText(Path.Combine(localAssets, $"assembly-adapters-{platform}.tar.gz"), "archive-bytes");
+
+        var argsCapture = Path.Combine(home, "script-args.txt");
+        var entryJs = Path.Combine(home, "adapters", "bundles", "local-sha256-test", "node_modules", "@agentclientprotocol", "claude-agent-acp", "dist", "index.js");
+        var manifestPath = Path.Combine(home, "adapters", "bundles", "local-sha256-test", InstalledCalls.Manifest);
+        Directory.CreateDirectory(Path.GetDirectoryName(entryJs)!);
+        File.WriteAllText(entryJs, "// entry\n");
+        File.WriteAllText(manifestPath, "{\"versions\":{\"claude-agent-acp\":\"1.0.0\"}}\n");
+
+        var fakeScript = Path.Combine(_root, "fake-agents-file.sh");
+        File.WriteAllText(fakeScript, $$$"""
+            #!/bin/sh
+            set -eu
+            printf '%s\n%s\n%s\n' "$1" "$2" "${3:-}" > "{{{argsCapture}}}"
+            cat <<'JSON' > "$2"
+            [{"id":"claude","vendorFamily":"claude","name":"Claude Code","command":"{{{stubNode}}}","args":["{{{entryJs}}}"],"env":{},"cli":"{{{stubClaude}}}"}]
+            JSON
+            """);
+
+        if (!OperatingSystem.IsWindows())
+        {
+            foreach (var bin in new[] { stubNode, stubClaude, stubCurl, fakeScript })
+                File.SetUnixFileMode(bin, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+
+        var agentsPath = Path.Combine(home, "agents.json");
+        AgentsFile.EnsureEmptyFile(agentsPath);
+        var topics = new Topics();
+        var agents = new AgentsFile(agentsPath);
+        agents.BindOwner("local", topics);
+        var loginEnv = new LoginEnvironmentSnapshot("/bin/sh", owningHome, home);
+        await loginEnv.RefreshAsync(CancellationToken.None);
+
+        var feedCalls = 0;
+        var rateLimitedHandler = new CountingStatusHandler(HttpStatusCode.Forbidden, () => Interlocked.Increment(ref feedCalls));
+        using var http = new HttpClient(rateLimitedHandler);
+        var feed = new Assembly.Infrastructure.Remote.Install.RemoteReleaseFeed(http);
+        var recipe = BuiltinProviderCatalog.All["claude"];
+
+        // 1. With valid localAssetsDir, RunAgentsScriptAsync passes $3 cleanly and skips releaseFeed completely.
+        var execLocal = new ProviderInstallerExecutor(loginEnv, agents, new AgentsOnlyLauncher(() => agents), home, owningHome,
+            http, TimeProvider.System, () => [], () => "claude", feed, agentsScriptPath: fakeScript, localAssetsDir: localAssets);
+        var ok = await execLocal.InstallAsync(recipe, "local", "adapter", false, false, false, null, null, null, "claude", _ => { }, CancellationToken.None);
+
+        Assert.True(ok.Succeeded, ok.ErrorDetail);
+        Assert.Equal(0, feedCalls);
+        var captured = File.ReadAllLines(argsCapture);
+        Assert.Equal(3, captured.Length);
+        Assert.Equal(localAssets, captured[2]);
+
+        // 2. Without localAssetsDir (and empty agents.json), releaseFeed HTTP 403 surfaces actionable rate_limited error.
+        File.WriteAllText(agentsPath, "[]\n");
+        agents.Reload();
+        var execOnline = new ProviderInstallerExecutor(loginEnv, agents, new AgentsOnlyLauncher(() => agents), home, owningHome,
+            http, TimeProvider.System, () => [], () => "claude", feed, agentsScriptPath: fakeScript, localAssetsDir: "");
+        var limited = await execOnline.InstallAsync(recipe, "local", "adapter", false, false, false, null, null, null, "claude", _ => { }, CancellationToken.None);
+
+        Assert.False(limited.Succeeded);
+        Assert.Equal(1, feedCalls);
+        Assert.Equal("rate_limited", limited.ErrorCode);
+        Assert.Equal("retry", limited.RecoveryAction);
+        Assert.Contains("rate limit", limited.ErrorDetail ?? "", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private sealed class CountingStatusHandler(HttpStatusCode status, Action onCall) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            onCall();
+            return Task.FromResult(new HttpResponseMessage(status));
+        }
+    }
+
     private sealed class FailingUpdateSource : IUpdateSource
     {
         public Task<UpdateWanted> WantedAsync(CancellationToken ct, bool fresh = false) => throw new CallFailed("offline", "offline");

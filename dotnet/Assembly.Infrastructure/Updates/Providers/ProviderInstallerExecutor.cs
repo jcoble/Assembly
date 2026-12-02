@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using Assembly.Application.Common.Agents;
 using Assembly.Application.Common.Calls;
 using Assembly.Infrastructure.Agents;
@@ -40,7 +41,8 @@ internal sealed class ProviderInstallerExecutor(
     Func<string> wantProvisionedCsv,
     RemoteReleaseFeed? releaseFeed = null,
     string? agentsScriptPath = null,
-    string? nodeDistBaseUrl = null)
+    string? nodeDistBaseUrl = null,
+    string? localAssetsDir = null)
 {
     private const string ManagedNodeVersion = "v22.14.0";
     private const string DefaultNodeDistBaseUrl = "https://nodejs.org/dist/" + ManagedNodeVersion;
@@ -330,23 +332,114 @@ internal sealed class ProviderInstallerExecutor(
         if (pins.Count > 0)
             env["ASSEMBLY_PINNED_BUNDLES"] = string.Join(Path.PathSeparator, pins);
 
+        var bash = CliCommand.Resolve("bash", "bash", env) ?? "/bin/bash";
+        var adaptersDir = Path.Combine(home, "adapters");
+        var platform = (OperatingSystem.IsMacOS() ? "darwin" : "linux") + "-" +
+                       (RuntimeInformation.OSArchitecture == Architecture.Arm64 ? "arm64" : "x64");
+        var localAssets = FindLocalAssetsDirectory(localAssetsDir, platform);
+        IReadOnlyList<string> args = [script, adaptersDir, agentsFile.Path];
+
         if (!string.IsNullOrEmpty(tagOverride) && !string.IsNullOrEmpty(shaOverride))
         {
             env["ASSEMBLY_ADAPTER_TAG"] = tagOverride;
             env["ASSEMBLY_ADAPTER_MANIFEST_SHA256"] = shaOverride;
         }
+        else if (localAssets is not null)
+        {
+            args = [script, adaptersDir, agentsFile.Path, localAssets];
+        }
         else if (releaseFeed is not null)
         {
-            var platform = (OperatingSystem.IsMacOS() ? "darwin" : "linux") + "-" +
-                           (RuntimeInformation.OSArchitecture == Architecture.Arm64 ? "arm64" : "x64");
-            var verified = await releaseFeed.AdaptersForAsync(platform, ct);
-            env["ASSEMBLY_ADAPTER_TAG"] = verified.Tag;
-            env["ASSEMBLY_ADAPTER_MANIFEST_SHA256"] = verified.ManifestSha256;
+            try
+            {
+                var verified = await releaseFeed.AdaptersForAsync(platform, ct);
+                env["ASSEMBLY_ADAPTER_TAG"] = verified.Tag;
+                env["ASSEMBLY_ADAPTER_MANIFEST_SHA256"] = verified.ManifestSha256;
+            }
+            catch (CallFailed error)
+            {
+                if (TryReadActiveValidatedBundle(adaptersDir, platform, out var cachedTag, out var cachedSha))
+                {
+                    env["ASSEMBLY_ADAPTER_TAG"] = cachedTag;
+                    env["ASSEMBLY_ADAPTER_MANIFEST_SHA256"] = cachedSha;
+                }
+                else if (error.Reason == "rate_limited")
+                {
+                    throw new CallFailed(
+                        "GitHub release check hit the API rate limit. Wait a few minutes and retry, or set ASSEMBLY_LOCAL_ADAPTERS.",
+                        "rate_limited");
+                }
+                else
+                {
+                    throw;
+                }
+            }
         }
 
-        var bash = CliCommand.Resolve("bash", "bash", env) ?? "/bin/bash";
-        var adaptersDir = Path.Combine(home, "adapters");
-        await RunGroupCommandAsync(bash, [script, adaptersDir, agentsFile.Path], home, env, null, CliCommand.InstallTimeout, ct);
+        await RunGroupCommandAsync(bash, args, home, env, null, CliCommand.InstallTimeout, ct);
+    }
+
+    private static string? FindLocalAssetsDirectory(string? explicitDir, string platform)
+    {
+        var candidate = explicitDir ?? Environment.GetEnvironmentVariable("ASSEMBLY_LOCAL_ADAPTERS");
+        if (string.IsNullOrWhiteSpace(candidate) || !Directory.Exists(candidate))
+            return null;
+        var manifest = Path.Combine(candidate, $"assembly-adapters-{platform}.json");
+        var archive = Path.Combine(candidate, $"assembly-adapters-{platform}.tar.gz");
+        return File.Exists(manifest) && File.Exists(archive) ? candidate : null;
+    }
+
+    private bool TryReadActiveValidatedBundle(string adaptersDir, string platform, out string tag, out string manifestSha256)
+    {
+        tag = "";
+        manifestSha256 = "";
+        var bundlesRoot = Path.GetFullPath(Path.Combine(adaptersDir, "bundles"));
+        if (!Directory.Exists(bundlesRoot)) return false;
+
+        var externalRecipes = BuiltinProviderCatalog.Ordered
+            .Where(r => r.HasExternalAdapter && r.PackageRelativeEntrypoint is not null)
+            .ToArray();
+        if (externalRecipes.Length == 0) return false;
+
+        string? commonBundleDir = null;
+        var marker = $"{Path.DirectorySeparatorChar}node_modules{Path.DirectorySeparatorChar}";
+        foreach (var item in externalRecipes)
+        {
+            var desc = agentsFile.FirstOrDefault(a => !a.IsCustom && string.Equals(a.Id, item.Id, StringComparison.Ordinal));
+            if (desc is null || desc.Args.Count == 0 || !Path.IsPathFullyQualified(desc.Args[0]) || !File.Exists(desc.Args[0]))
+                return false;
+            var entryPath = Path.GetFullPath(desc.Args[0]);
+            var idx = entryPath.IndexOf(marker, StringComparison.Ordinal);
+            if (idx <= 0) return false;
+            var bundleDir = entryPath[..idx];
+            if (!bundleDir.StartsWith(bundlesRoot + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+                return false;
+            commonBundleDir ??= bundleDir;
+            if (!string.Equals(commonBundleDir, bundleDir, StringComparison.Ordinal))
+                return false;
+        }
+
+        if (commonBundleDir is null) return false;
+        var tagPath = Path.Combine(commonBundleDir, "provider-tag");
+        var manifestPath = Path.Combine(commonBundleDir, InstalledCalls.Manifest);
+        if (!File.Exists(tagPath) || !File.Exists(manifestPath)) return false;
+
+        try
+        {
+            var rawTag = File.ReadAllText(tagPath).Trim();
+            if (string.IsNullOrEmpty(rawTag)) return false;
+            var manifestBytes = File.ReadAllBytes(manifestPath);
+            using var doc = JsonDocument.Parse(manifestBytes);
+            if (!doc.RootElement.TryGetProperty("target", out var t) || t.GetString() != platform)
+                return false;
+            tag = rawTag;
+            manifestSha256 = Convert.ToHexStringLower(SHA256.HashData(manifestBytes));
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return false;
+        }
     }
 
     private Outcome? CheckPrerequisites(BuiltinProviderRecipe recipe)

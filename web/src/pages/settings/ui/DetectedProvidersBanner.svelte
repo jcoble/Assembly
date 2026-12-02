@@ -31,7 +31,7 @@
   let batchSubmittedIds = $state<string[]>([]);
 
   const detectedEntries = $derived(
-    providers.filter((entry) => !entry.provisioned && entry.hasDetectedHost)
+    providers.filter((entry) => !entry.provisioned && !entry.installing && entry.hasDetectedHost)
   );
 
   // Pre-check newly detected providers by default without overwriting user unchecks.

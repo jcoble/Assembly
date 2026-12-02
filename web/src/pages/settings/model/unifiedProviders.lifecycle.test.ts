@@ -160,3 +160,57 @@ test('validateReservedProviderId rejects catalog-driven built-in slugs and allow
   assert.match(validateReservedProviderId(' CODEX ', reserved) ?? '', /reserved built-in/);
   assert.equal(validateReservedProviderId('my-claude-proxy', reserved), null);
 });
+
+test('rolled-back unprovisioned detected provider keeps Retry/Dismiss error strip and returns to Detected banner', () => {
+  const entries = buildUnifiedProviders({
+    localEngineMachine: 'local-1',
+    machines: [{ name: 'local', local: true }],
+    records: [],
+    agentsByMachine: { local: [] },
+    localInstalledAdapters: {},
+    disabledIds: new Set(),
+    localMachineLabel: 'This computer',
+    catalogLoaded: true,
+    catalogRecipes: [RECIPES[0]],
+    policiesByProvider: {
+      claude: { provider: 'claude', provisioned: false, enabled: false, autoSyncRemotes: true }
+    },
+    detectionsByKey: {
+      'local::claude': {
+        provider: 'claude',
+        machine: 'local',
+        cliStatus: 'installed',
+        cliVersion: '2.1.0',
+        adapterStatus: 'missing'
+      }
+    },
+    opsByKey: {
+      'local::claude': {
+        opId: 'op-rollback',
+        machine: 'local',
+        provider: 'claude',
+        component: 'adapter',
+        kind: 'install',
+        state: 'failed',
+        phase: 'downloading',
+        stepIndex: 2,
+        stepCount: 3,
+        stepText: 'Download failed',
+        percent: 50,
+        cancellable: false,
+        errorDetail: 'Network unreachable',
+        recoveryAction: 'retry',
+        updatedMs: 200
+      }
+    }
+  });
+
+  const claude = entries[0];
+  assert.equal(claude.provisioned, false);
+  assert.equal(claude.installing, false);
+  assert.equal(claude.hasDetectedHost, true);
+  assert.equal(claude.brokenAction, false);
+  assert.equal(claude.headerCta, null);
+  assert.equal(claude.aggregateOp?.error, true);
+  assert.equal(claude.aggregateOp?.errorDetail, 'Network unreachable');
+});

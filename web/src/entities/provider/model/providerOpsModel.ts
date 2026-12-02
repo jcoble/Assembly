@@ -47,6 +47,11 @@ export function isOpFailed(op: ProviderProvisionOpDto | null | undefined): boole
   return op.state === 'failed' || op.state === 'blocked';
 }
 
+export function isOpSettledFailureOrCancel(op: ProviderProvisionOpDto | null | undefined): boolean {
+  if (!op) return false;
+  return op.state === 'failed' || op.state === 'blocked' || op.state === 'cancelled';
+}
+
 export function createInitialProviderOpsSnapshot(): ProviderOpsSnapshot {
   return {
     catalogLoaded: false,
@@ -144,6 +149,12 @@ export function upsertOpsToSnapshot(
   const opsById: Record<string, ProviderProvisionOpDto> = { ...snapshot.opsById };
   for (const op of ops) {
     if (!op?.opId) continue;
+    const existing = opsById[op.opId];
+    if (existing) {
+      // Never let a stale RPC reply overwrite a newer or already-settled socket event.
+      if (!isOpActive(existing) && isOpActive(op)) continue;
+      if (op.updatedMs < existing.updatedMs) continue;
+    }
     opsById[op.opId] = op;
   }
   return {
@@ -196,18 +207,39 @@ export function applyProvisionPolicyToSnapshot(
   };
 }
 
+export interface OpSettlementEffects {
+  reloadCatalog: () => Promise<ProviderCatalogDto | null>;
+  refreshAgents: (machine: string) => Promise<unknown>;
+  detectNow: (machine: string, provider: string) => Promise<unknown>;
+  clearPendingAutoSignIn: (provider: string) => void;
+  notifyProvidersChanged: () => void;
+}
+
 export function applyOpEventToSnapshot(
   snapshot: ProviderOpsSnapshot,
   event: TopicEvent<ProviderProvisionOpDto | null>
-): { snapshot: ProviderOpsSnapshot; completedOps: ProviderProvisionOpDto[] } {
+): {
+  snapshot: ProviderOpsSnapshot;
+  completedOps: ProviderProvisionOpDto[];
+  settledFailedOrCancelledOps: ProviderProvisionOpDto[];
+} {
   const completedOps: ProviderProvisionOpDto[] = [];
+  const settledFailedOrCancelledOps: ProviderProvisionOpDto[] = [];
 
   if (event.type === 'state') {
     const opsById: Record<string, ProviderProvisionOpDto> = {};
     for (const entry of event.items) {
       const op = entry.item;
       if (!op?.opId) continue;
+      const prev = snapshot.opsById[op.opId];
       opsById[op.opId] = op;
+      if (prev && isOpActive(prev)) {
+        if (op.state === 'completed') {
+          completedOps.push(op);
+        } else if (isOpSettledFailureOrCancel(op)) {
+          settledFailedOrCancelledOps.push(op);
+        }
+      }
     }
     return {
       snapshot: {
@@ -215,7 +247,8 @@ export function applyOpEventToSnapshot(
         opsById,
         opsByKey: indexOpsByKey(opsById)
       },
-      completedOps
+      completedOps,
+      settledFailedOrCancelledOps
     };
   }
 
@@ -225,10 +258,12 @@ export function applyOpEventToSnapshot(
       delete opsById[event.key];
     } else {
       const op = event.item;
-      const prev = opsById[op.opId] ?? snapshot.opsByKey[hostOpKey(op.machine, op.provider)];
+      const prev = opsById[op.opId];
       opsById[op.opId] = op;
-      if (op.state === 'completed' && (!prev || prev.state !== 'completed')) {
+      if (op.state === 'completed' && prev?.state !== 'completed') {
         completedOps.push(op);
+      } else if (isOpSettledFailureOrCancel(op) && !isOpSettledFailureOrCancel(prev)) {
+        settledFailedOrCancelledOps.push(op);
       }
     }
     return {
@@ -237,11 +272,47 @@ export function applyOpEventToSnapshot(
         opsById,
         opsByKey: indexOpsByKey(opsById)
       },
-      completedOps
+      completedOps,
+      settledFailedOrCancelledOps
     };
   }
 
-  return { snapshot, completedOps };
+  return { snapshot, completedOps, settledFailedOrCancelledOps };
+}
+
+/**
+ * Coordinates store-level refreshes after `provider_ops` socket transitions settle:
+ * completed ops reload catalog + agents + host detection; failed/blocked/cancelled ops
+ * cancel any pending auto-sign-in and reload catalog + agents so backend policy rollbacks
+ * revert optimistic `provisioned` state immediately while keeping failed ops for Retry/Dismiss.
+ */
+export async function runSettledOpSideEffects(
+  completedOps: readonly ProviderProvisionOpDto[],
+  settledFailedOrCancelledOps: readonly ProviderProvisionOpDto[],
+  effects: OpSettlementEffects
+): Promise<void> {
+  for (const op of settledFailedOrCancelledOps) {
+    if (op.provider) {
+      effects.clearPendingAutoSignIn(op.provider);
+    }
+  }
+  for (const op of completedOps) {
+    const machineArg = op.machine === 'local' ? '' : op.machine;
+    await Promise.all([
+      effects.reloadCatalog(),
+      effects.refreshAgents(machineArg),
+      effects.detectNow(machineArg, op.provider)
+    ]);
+    effects.notifyProvidersChanged();
+  }
+  for (const op of settledFailedOrCancelledOps) {
+    const machineArg = op.machine === 'local' ? '' : op.machine;
+    await Promise.all([
+      effects.reloadCatalog(),
+      effects.refreshAgents(machineArg)
+    ]);
+    effects.notifyProvidersChanged();
+  }
 }
 
 export function reservedProviderIdsFromRecipes(

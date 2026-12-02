@@ -21,6 +21,7 @@ import {
   type ProviderDetectionDto,
   type ProviderPolicyDto,
   type ProviderProvisionOpDto,
+  type TopicEvent,
   type UninstallInspectionDto
 } from '@/shared/api';
 import { createAbortScope, type AbortScope } from '@/shared/lib';
@@ -36,6 +37,7 @@ import {
   isOpActive,
   removeOpForHostFromSnapshot,
   reservedProviderIdsFromRecipes,
+  runSettledOpSideEffects,
   upsertOpsToSnapshot,
   type BatchSignInSummary,
   type ProviderOpsSnapshot
@@ -109,14 +111,7 @@ class ProviderOpsStore {
     this.#refCount += 1;
     if (this.#refCount === 1) {
       this.#unsub = subscribeProviderOps((event) => {
-        const { snapshot, completedOps } = applyOpEventToSnapshot(this.#snapshot, event);
-        this.#snapshot = snapshot;
-        if (event.type === 'error') {
-          this.catalogError = event.message;
-        }
-        for (const op of completedOps) {
-          void this.#handleOpCompleted(op);
-        }
+        void this.#onTopicEvent(event);
       });
       void this.loadCatalog();
     }
@@ -140,14 +135,26 @@ class ProviderOpsStore {
     };
   }
 
-  async #handleOpCompleted(op: ProviderProvisionOpDto): Promise<void> {
-    const machineArg = op.machine === 'local' ? '' : op.machine;
-    await Promise.all([
-      this.loadCatalog(),
-      providerDirectoryStore.refreshAgents(machineArg),
-      this.detectNow(machineArg, op.provider)
-    ]);
-    notifyProvidersChanged();
+  async #onTopicEvent(event: TopicEvent<ProviderProvisionOpDto | null>): Promise<void> {
+    const { snapshot, completedOps, settledFailedOrCancelledOps } = applyOpEventToSnapshot(
+      this.#snapshot,
+      event
+    );
+    this.#snapshot = snapshot;
+    if (event.type === 'error') {
+      this.catalogError = event.message;
+    }
+    await runSettledOpSideEffects(completedOps, settledFailedOrCancelledOps, {
+      reloadCatalog: () => this.loadCatalog(),
+      refreshAgents: (machine) => providerDirectoryStore.refreshAgents(machine),
+      detectNow: (machine, provider) => this.detectNow(machine, provider),
+      clearPendingAutoSignIn: (provider) => this.clearPendingAutoSignIn(provider),
+      notifyProvidersChanged: () => {
+        if (this.#refCount > 0) {
+          notifyProvidersChanged();
+        }
+      }
+    });
   }
 
   async loadCatalog(options: { signal?: AbortSignal } = {}): Promise<ProviderCatalogDto | null> {
@@ -225,7 +232,10 @@ class ProviderOpsStore {
     if (reply.operations && reply.operations.length > 0) {
       this.#snapshot = upsertOpsToSnapshot(this.#snapshot, reply.operations);
     }
-    if (!args.provisioned || !reply.operations?.some(isOpActive)) {
+    const anyOpStillActive = Boolean(
+      reply.operations?.some((op) => isOpActive(this.#snapshot.opsById[op.opId] ?? op))
+    );
+    if (!args.provisioned || !anyOpStillActive) {
       await Promise.all([
         this.loadCatalog({ signal }),
         providerDirectoryStore.refreshAgents('')
