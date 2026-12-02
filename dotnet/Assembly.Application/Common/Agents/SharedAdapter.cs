@@ -188,6 +188,69 @@ public sealed partial class SharedAdapter(IAgentLauncher launcher, string agentI
         if (stopping is not null) await stopping.WaitAsync(ct);
     }
 
+    /// <summary>
+    /// Retires the current warm adapter only if zero sessions are open on it, leaving active sessions undisturbed.
+    /// Returns true if idle (or already stopped); false if active sessions or retired adapters remain alive.
+    /// </summary>
+    internal async Task<bool> RetireIfIdleAsync(CancellationToken ct)
+    {
+        Task? stopping = null;
+        Task? idle = null;
+        var busy = false;
+        await _gate.WaitAsync(ct);
+        try
+        {
+            if (_disposed) return true;
+            var retiredLive = _retired.Keys.Any(r => !r.Link.Exited.IsCompleted);
+            if (_sessions > 0 || retiredLive)
+            {
+                busy = true;
+            }
+            else if (_running is { } running)
+            {
+                idle = _idleTask;
+                stopping = RetireLocked(running);
+            }
+        }
+        finally { _gate.Release(); }
+        if (idle is not null) await idle.WaitAsync(ct);
+        if (stopping is not null) await stopping.WaitAsync(ct);
+        return !busy;
+    }
+
+    internal bool HasLiveWork()
+    {
+        if (!_gate.Wait(0)) return true;
+        try
+        {
+            return _sessions > 0 || _retired.Keys.Any(r => !r.Link.Exited.IsCompleted);
+        }
+        finally { _gate.Release(); }
+    }
+
+    internal IReadOnlyList<string> ActiveBundlePaths()
+    {
+        if (!_gate.Wait(0)) return [];
+        try
+        {
+            var paths = new List<string>();
+            void Capture(RunningAdapter? running)
+            {
+                if (running is null || running.Link.Exited.IsCompleted) return;
+                if (launcher.Agents.FirstOrDefault(a => a.Id == agentId) is { } desc)
+                {
+                    if (Path.IsPathFullyQualified(desc.Command)) paths.Add(desc.Command);
+                    foreach (var arg in desc.Args)
+                        if (Path.IsPathFullyQualified(arg)) paths.Add(arg);
+                }
+            }
+            Capture(_running);
+            foreach (var retired in _retired.Keys) Capture(retired);
+            return paths;
+        }
+        finally { _gate.Release(); }
+    }
+
     internal async Task ReleaseWarmAsync(RunningAdapter expected, string? nativeId)
     {
         Task? stopping = null;

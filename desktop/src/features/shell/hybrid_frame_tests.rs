@@ -1,16 +1,17 @@
 //! Regression tests for `HybridFrame` IPC dispatch and owner notification forwarding.
 
 use gpui::{SystemNotificationResponse, TestAppContext};
-use gpui_kit::{AppContext as _, EmptyView};
+use gpui_kit::{AppContext as _, Bounds, EmptyView, Modifiers, point, px, size};
 use serde_json::json;
 
-use super::{HybridFrame, dispatch_open_external_url};
+use super::{HybridFrame, dispatch_open_external_url, push_open_settings};
 use crate::core::engine::{EngineFeed, EngineScope};
 use crate::core::native_views::shared_webview::SharedWebView;
 use crate::core::navigation::open_url_handler;
 use crate::core::state::preferences::Preferences;
 use crate::core::state::selected_session::SelectedSession;
 use crate::features::board::owner_notify::OwnerNotify;
+use crate::features::session::view::session_pane::NewThreadRequested;
 
 /// Regression test for `OpenExternalUrl` arriving inside `HybridFrame`'s `this.update_in` loop while the
 /// window is active: GPUI temporarily removes the active window from `cx`, so dispatching via `window` must
@@ -126,4 +127,73 @@ fn owner_notification_click_forwards_open_need_event_to_hybrid_webview(cx: &mut 
             "id": "need-42",
         })]
     );
+}
+
+#[gpui::test]
+fn clicking_chat_pane_emits_chat_focused_to_hybrid_webview(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        SelectedSession::init(cx);
+        Preferences::init(cx);
+        EngineFeed::global(cx);
+    });
+    let (frame, cx) = cx.add_window_view(HybridFrame::new);
+    cx.run_until_parked();
+    let chat_bounds = Bounds::new(point(px(240.), px(52.)), size(px(640.), px(480.)));
+    frame.update(cx, |frame, cx| {
+        frame.chat_rect = Some(chat_bounds);
+        cx.notify();
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.update(|_, cx| {
+        _ = SharedWebView::take_test_events(cx);
+    });
+
+    cx.simulate_mouse_down(chat_bounds.center(), gpui_kit::MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+
+    let events = cx.update(|_, cx| SharedWebView::take_test_events(cx));
+    assert!(
+        events.contains(&json!({ "type": "chatFocused" })),
+        "expected chatFocused event, got {events:?}"
+    );
+}
+
+#[gpui::test]
+fn open_settings_helper_emits_open_settings_plugins_event(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        _ = SharedWebView::take_test_events(cx);
+        push_open_settings("plugins", cx);
+    });
+    let events = cx.update(SharedWebView::take_test_events);
+    assert_eq!(
+        events,
+        vec![json!({
+            "type": "openSettings",
+            "section": "plugins",
+        })]
+    );
+}
+
+#[gpui::test]
+fn new_thread_requested_from_empty_session_pane_opens_new_session_form(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        SelectedSession::init(cx);
+        Preferences::init(cx);
+        EngineFeed::global(cx);
+    });
+    let (frame, cx) = cx.add_window_view(HybridFrame::new);
+    cx.run_until_parked();
+    assert!(frame.read_with(cx, |frame, _| frame.creating.is_none()));
+
+    let chat = frame.read_with(cx, |frame, _| frame.chat.clone());
+    chat.update(cx, |_, cx| cx.emit(NewThreadRequested));
+    cx.run_until_parked();
+
+    frame.read_with(cx, |frame, cx| {
+        assert!(frame.creating.is_some());
+        assert!(frame.chat.read(cx).has_draft_for_test());
+    });
 }

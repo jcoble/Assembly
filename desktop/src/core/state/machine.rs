@@ -58,6 +58,21 @@ pub struct Machine {
     /// When a remote stopped answering; cleared when it answers.
     #[serde(default)]
     pub offline_since_ms: Option<i64>,
+    /// Track 1 background CLI/adapter auto-update summary pushed by the backend.
+    #[serde(default)]
+    pub auto_tools_status: Option<serde_json::Value>,
+    /// True while a Track 2 app/remote apply is waiting for active work to become idle.
+    #[serde(default)]
+    pub apply_waiting_idle: bool,
+    /// Number of active sessions/terminals that a deferred Track 2 apply is waiting on.
+    #[serde(default)]
+    pub apply_waiting_count: Option<u32>,
+    /// Active runs currently executing on this machine.
+    #[serde(default)]
+    pub local_active_runs: Option<u32>,
+    /// Open interactive terminals currently running on this machine.
+    #[serde(default)]
+    pub local_open_terminals: Option<u32>,
 }
 
 /// Information only: nothing is refused on it.
@@ -71,7 +86,7 @@ pub struct RemoteBackend {
 }
 
 /// One piece the update check looked at. `kind` is desktop, backend, adapter or cli; `state` is current, behind or unknown.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateItem {
     pub kind: String,
@@ -79,6 +94,21 @@ pub struct UpdateItem {
     pub current: Option<String>,
     pub wanted: Option<String>,
     pub state: String,
+    /// Track 1/2 staging lifecycle (`none`, `downloading`, `staged`, `waiting_idle`, `applying`, `failed`, `external_managed`).
+    #[serde(default)]
+    pub stage_state: Option<String>,
+    /// Version already downloaded and staged on disk waiting for apply.
+    #[serde(default)]
+    pub staged_version: Option<String>,
+    /// Plain-English reason a CLI/backend update is waiting on idle work or external package management.
+    #[serde(default)]
+    pub defer_reason: Option<String>,
+    /// Active turns/helpers currently blocking this component's update.
+    #[serde(default)]
+    pub active_count: Option<u32>,
+    /// Which installer/manager owns this tool (`assembly`, `npm`, `self`, `homebrew`, `custom`, `unknown`).
+    #[serde(default)]
+    pub managed_by: Option<String>,
 }
 
 impl UpdateItem {

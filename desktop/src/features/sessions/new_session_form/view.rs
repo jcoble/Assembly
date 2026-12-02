@@ -1,4 +1,5 @@
 use super::{DraftEvent, NewSessionForm};
+use crate::core::state::machines::THIS_MACHINE;
 use crate::core::theme::text::{TextRole, TextRoleExt as _};
 use crate::core::ui::access::Named as _;
 use gpui_kit::assets::IconName;
@@ -52,6 +53,35 @@ impl NewSessionForm {
         }
         if !self.error.is_empty() {
             notices.push(line(danger, self.error.clone()));
+        }
+        if self.backend_connected && !self.loading && self.agents.is_empty() && self.attempt.is_none()
+        {
+            notices.push(
+                h_flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(6.))
+                    .when(self.error.is_empty(), |row| {
+                        row.child(line(muted, self.missing_provider_prompt()))
+                    })
+                    .child(
+                        div()
+                            .debug_selector(|| "new:setup-providers".into())
+                            .child(
+                                Button::new("new:setup-providers")
+                                    .ghost()
+                                    .compact()
+                                    .label("Set up providers →")
+                                    .on_click(|_, _, cx| {
+                                        crate::features::shell::hybrid_frame::push_open_settings(
+                                            "plugins", cx,
+                                        );
+                                    }),
+                            ),
+                    )
+                    .into_any_element(),
+            );
         }
         if self.attempt.is_some() && !self.starting {
             notices.push(
@@ -164,7 +194,7 @@ impl NewSessionForm {
                 || "No project".to_string(),
                 |project| {
                     let machine = if project.machine == "local" {
-                        "This computer"
+                        THIS_MACHINE
                     } else {
                         &project.machine
                     };

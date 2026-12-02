@@ -44,6 +44,8 @@ pub(super) struct StartDraft {
     pub(super) loading: bool,
     /// A send pressed while loading, sent once the form is ready.
     pub(super) queued: bool,
+    /// Gentle message shown if the user presses Enter while prerequisites (like an enabled provider) are absent.
+    pub(super) blocked_hint: Option<SharedString>,
 }
 type ProviderSlot = std::rc::Rc<dyn Fn(&App) -> Option<SharedString>>;
 type ElementSlot = std::rc::Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
@@ -73,6 +75,7 @@ impl Composer {
             busy: false,
             loading: false,
             queued: false,
+            blocked_hint: None,
         });
         composer
     }
@@ -82,6 +85,17 @@ impl Composer {
         if let Some(start) = self.start_draft.as_mut() {
             start.loading = loading;
         }
+    }
+    /// Sets a gentle prompt shown when Enter is pressed while start prerequisites (like an enabled provider) are missing.
+    pub fn set_start_blocked_hint(&mut self, hint: Option<SharedString>) {
+        if let Some(start) = self.start_draft.as_mut() {
+            start.blocked_hint = hint;
+        }
+    }
+    pub(super) fn start_blocked_hint(&self) -> Option<&SharedString> {
+        self.start_draft
+            .as_ref()
+            .and_then(|start| start.blocked_hint.as_ref())
     }
     /// Presentation of the form's actual create/checkout state; performs no backend work. A send pressed while the
     /// form was loading goes now if it became ready, and is dropped if loading ended without it (the draft stays).
@@ -143,6 +157,11 @@ impl Composer {
         if !self.start_ready() {
             if self.start_accepts_send() && self.has_start_content(cx) {
                 self.start_draft.as_mut().expect("start draft").queued = true;
+                cx.notify();
+            } else if !self.start_busy()
+                && let Some(hint) = self.start_blocked_hint().cloned()
+            {
+                self.error = Some(hint);
                 cx.notify();
             }
             return;

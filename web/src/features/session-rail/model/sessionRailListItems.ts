@@ -1,3 +1,4 @@
+import { getLocalMachineLabel } from '../../../shared/lib/localMachineLabel.ts';
 import type {
   PresenceKind,
   RailCursor,
@@ -122,7 +123,7 @@ export function sessionDetailsLine(entry: RailEntry, offline: boolean): string {
   const parts: string[] = [];
   if (offline) parts.push('offline');
   if (entry.handle) parts.push(entry.handle);
-  parts.push(entry.machine ?? 'This Mac');
+  parts.push(entry.machine ?? getLocalMachineLabel());
   const loc = entry.branch?.trim() || entry.worktree?.trim();
   if (loc) parts.push(loc);
   return parts.join(' · ');

@@ -4,6 +4,7 @@
  */
 
 import { createPendingRequestBridge } from '../api/socket/socketChannel.ts';
+import { getLocalMachineLabel } from '../lib/localMachineLabel.ts';
 
 export function hasNativeHostIpc(): boolean {
   return typeof window !== 'undefined' && Boolean(window.ipc?.postMessage);
@@ -215,6 +216,13 @@ export type HybridHostEvent =
       type: 'openNeed';
       machine: string;
       id: string;
+    }
+  | {
+      type: 'openSettings';
+      section: string;
+    }
+  | {
+      type: 'chatFocused';
     };
 
 export type NativeBrowserHostEvent =
@@ -412,7 +420,10 @@ export function parseHybridHostEvent(raw: unknown): HybridHostEvent | null {
     return {
       type: 'openProviderSignIn',
       machine: candidate.machine,
-      machineLabel: typeof candidate.machineLabel === 'string' ? candidate.machineLabel : 'This Mac',
+      machineLabel:
+        typeof candidate.machineLabel === 'string' && candidate.machineLabel.trim()
+          ? candidate.machineLabel
+          : getLocalMachineLabel(),
       provider: candidate.provider,
       providerName: typeof candidate.providerName === 'string' ? candidate.providerName : candidate.provider,
       providerTargetId: candidate.providerTargetId,
@@ -431,6 +442,19 @@ export function parseHybridHostEvent(raw: unknown): HybridHostEvent | null {
       machine: candidate.machine,
       id: candidate.id
     };
+  }
+  if (
+    candidate.type === 'openSettings' &&
+    typeof candidate.section === 'string' &&
+    candidate.section.trim().length > 0
+  ) {
+    return {
+      type: 'openSettings',
+      section: candidate.section.trim()
+    };
+  }
+  if (candidate.type === 'chatFocused') {
+    return { type: 'chatFocused' };
   }
   return null;
 }

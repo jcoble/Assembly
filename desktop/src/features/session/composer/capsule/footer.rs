@@ -175,6 +175,8 @@ impl Composer {
                 };
                 let words = if self.start_queued() {
                     "Sends when the agent settings load"
+                } else if let Some(hint) = self.start_blocked_hint() {
+                    hint.as_ref()
                 } else if steer {
                     "Steer current turn"
                 } else {

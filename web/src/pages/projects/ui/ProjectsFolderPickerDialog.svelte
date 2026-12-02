@@ -23,6 +23,7 @@
   import { untrack } from 'svelte';
 
   import type { ProjectRecord } from '@/entities/project';
+  import { providerOpsStore } from '@/entities/provider';
   import { isSocketAbort } from '@/shared/api';
   import { createAbortScope, presentError } from '@/shared/lib';
   import { Button } from '@/shared/ui/button';
@@ -329,9 +330,9 @@
     <Command.List class="max-h-[360px]">
       <Command.Empty>No machine matches.</Command.Empty>
       <Command.Group heading="Add a project on">
-        <Command.Item value="This Mac" onSelect={() => chooseMachine('local')}>
+        <Command.Item value={providerOpsStore.localMachineLabel} onSelect={() => chooseMachine('local')}>
           <Laptop />
-          <span class="text-[13px]">This Mac</span>
+          <span class="text-[13px]">{providerOpsStore.localMachineLabel}</span>
         </Command.Item>
         {#each profiles as profile (profile.id)}
           <Command.Item

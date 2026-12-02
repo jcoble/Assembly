@@ -51,11 +51,11 @@ public sealed class MachineStore
         scope.Publish(Changes, profile.Name, profile, SessionsJson.Default.SavedMachine);
     }
 
-    public void Remove(IWriteScope scope, string name)
+    public void Remove(IWriteScope scope, string name, bool purgeHistory = true)
     {
         if (string.IsNullOrWhiteSpace(name) || name == "local") throw new CallFailed("expected a remote name");
         scope.Execute("DELETE FROM saved_machines WHERE name=$name;", new SqlArg("$name", name));
-        if (scope.QueryFirst("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='remote_history';", row => row.Long(0)) > 0)
+        if (purgeHistory && scope.QueryFirst("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='remote_history';", row => row.Long(0)) > 0)
             Assembly.Application.Features.Chat.Rows.History.RemoteHistoryStore.PurgeRouteMachine(scope, name);
         Status?.Retire(name);
         scope.Publish(MachinesFeature.Topic, name, (MachineItem)null!, SessionsJson.Default.MachineItem);

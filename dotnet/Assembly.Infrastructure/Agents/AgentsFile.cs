@@ -18,7 +18,14 @@ public sealed partial class AgentsFile : IReadOnlyList<AgentDescriptor>
     private sealed record Owner(string Machine, ITopics Topics);
     private Snapshot _snapshot = new("", []);
     private Owner? _owner;
+    private event Action<string>? _reloaded;
     public const string Topic = "provider_runtime";
+
+    public event Action<string>? Reloaded
+    {
+        add => _reloaded += value;
+        remove => _reloaded -= value;
+    }
 
     public AgentsFile(string path)
     {
@@ -72,10 +79,16 @@ public sealed partial class AgentsFile : IReadOnlyList<AgentDescriptor>
     public string Reload()
     {
         RequireOwner();
-        using var held = TakeLock();
-        var (_, snapshot) = ReadCurrent();
-        SetSnapshot(snapshot);
-        return snapshot.Revision;
+        string revision;
+        bool changed;
+        using (TakeLock())
+        {
+            var (_, snapshot) = ReadCurrent();
+            changed = SetSnapshot(snapshot);
+            revision = snapshot.Revision;
+        }
+        if (changed) NotifyReloaded(revision);
+        return revision;
     }
 
     public ProviderRuntimeReply Read(string provider, CancellationToken ct = default)
@@ -95,39 +108,46 @@ public sealed partial class AgentsFile : IReadOnlyList<AgentDescriptor>
     {
         RequireOwner();
         ct.ThrowIfCancellationRequested();
-        using var held = TakeLock();
-        var (document, current) = ReadCurrent();
-        if (expectedRevision != current.Revision) throw Refusal("runtime_settings_conflict");
-        var agent = Selected(current, provider);
-        ValidateChange(agent, settings);
-        var entry = document.OfType<JsonObject>().Single(node => node["id"]!.GetValue<string>() == provider);
-        if (settings.BinaryPath != agent.Cli)
+        ProviderRuntimeReply reply;
+        string revision;
+        bool changed;
+        using (TakeLock())
         {
-            if (settings.BinaryPath is null) entry.Remove("cli");
-            else entry["cli"] = settings.BinaryPath;
+            var (document, current) = ReadCurrent();
+            if (expectedRevision != current.Revision) throw Refusal("runtime_settings_conflict");
+            var agent = Selected(current, provider);
+            ValidateChange(agent, settings);
+            var entry = document.OfType<JsonObject>().Single(node => node["id"]!.GetValue<string>() == provider);
+            if (settings.BinaryPath != agent.Cli)
+            {
+                if (settings.BinaryPath is null) entry.Remove("cli");
+                else entry["cli"] = settings.BinaryPath;
+            }
+            var variable = AccountContext.ConfigHomeVariable(agent.VendorFamily);
+            if (variable is null)
+            {
+                if (settings.ConfigHome is not null) throw Refusal("runtime_home_unsupported");
+            }
+            else if (settings.ConfigHome is null)
+            {
+                if (entry["env"] is JsonObject existing) existing.Remove(variable);
+            }
+            else
+            {
+                var environment = entry["env"] as JsonObject;
+                if (environment is null) entry["env"] = environment = new JsonObject();
+                environment[variable] = settings.ConfigHome;
+            }
+            var bytes = Encoding.UTF8.GetBytes(document.ToJsonString());
+            var replacement = Parse(bytes);
+            reply = Reply(Selected(replacement, provider), replacement.Revision);
+            ct.ThrowIfCancellationRequested();
+            Publish(bytes, ct);
+            // After rename, cancellation cannot turn a committed save into an apparent refusal.
+            changed = SetSnapshot(replacement);
+            revision = replacement.Revision;
         }
-        var variable = AccountContext.ConfigHomeVariable(agent.VendorFamily);
-        if (variable is null)
-        {
-            if (settings.ConfigHome is not null) throw Refusal("runtime_home_unsupported");
-        }
-        else if (settings.ConfigHome is null)
-        {
-            if (entry["env"] is JsonObject existing) existing.Remove(variable);
-        }
-        else
-        {
-            var environment = entry["env"] as JsonObject;
-            if (environment is null) entry["env"] = environment = new JsonObject();
-            environment[variable] = settings.ConfigHome;
-        }
-        var bytes = Encoding.UTF8.GetBytes(document.ToJsonString());
-        var replacement = Parse(bytes);
-        var reply = Reply(Selected(replacement, provider), replacement.Revision);
-        ct.ThrowIfCancellationRequested();
-        Publish(bytes, ct);
-        // After rename, cancellation cannot turn a committed save into an apparent refusal.
-        SetSnapshot(replacement);
+        if (changed) NotifyReloaded(revision);
         return reply;
     }
 
@@ -164,15 +184,18 @@ public sealed partial class AgentsFile : IReadOnlyList<AgentDescriptor>
             Api: agent.Api);
     }
 
-    private void SetSnapshot(Snapshot snapshot)
+    private bool SetSnapshot(Snapshot snapshot)
     {
         var owner = RequireOwner();
         var previous = Volatile.Read(ref _snapshot);
         Volatile.Write(ref _snapshot, snapshot);
-        if (previous.Revision != snapshot.Revision)
-            owner.Topics.Publish(Topic, owner.Machine, JsonSerializer.Serialize(new ProviderRuntimeChanged(owner.Machine, snapshot.Revision),
-                ProviderRuntimeJson.Default.ProviderRuntimeChanged));
+        if (previous.Revision == snapshot.Revision) return false;
+        owner.Topics.Publish(Topic, owner.Machine, JsonSerializer.Serialize(new ProviderRuntimeChanged(owner.Machine, snapshot.Revision),
+            ProviderRuntimeJson.Default.ProviderRuntimeChanged));
+        return true;
     }
+
+    private void NotifyReloaded(string revision) => _reloaded?.Invoke(revision);
 
     private static AgentDescriptor Selected(Snapshot snapshot, string provider) =>
         snapshot.Agents.SingleOrDefault(agent => agent.Id == provider) ?? throw Refusal("not_found");

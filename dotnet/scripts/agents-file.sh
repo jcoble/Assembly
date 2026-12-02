@@ -35,20 +35,154 @@ antigravity_cli=$(command -v agy || true)
 if [[ -z "$antigravity_cli" && -n "${HOME:-}" && -x "$HOME/.local/bin/agy" ]]; then
   antigravity_cli="$HOME/.local/bin/agy"
 fi
+claude_cli=$(command -v claude || true)
+if [[ -z "$claude_cli" && -n "${HOME:-}" && -x "$HOME/.local/bin/claude" ]]; then
+  claude_cli="$HOME/.local/bin/claude"
+fi
+codex_cli=$(command -v codex || true)
+if [[ -z "$codex_cli" && -n "${HOME:-}" && -x "$HOME/.local/bin/codex" ]]; then
+  codex_cli="$HOME/.local/bin/codex"
+fi
+
+# Resolve user-space managed Node LTS under <appHome>/runtimes/node/ first if >= 20 or when system node is missing / < 20.
+resolve_node() {
+  local cand
+  if [[ -n "${ASSEMBLY_NODE:-}" && -x "${ASSEMBLY_NODE}" ]]; then
+    printf '%s' "$ASSEMBLY_NODE"
+    return 0
+  fi
+  local runtime_root="${ASSEMBLY_RUNTIME_ROOT:-$(dirname "$adapters")}"
+  local managed_current="$runtime_root/runtimes/node/current/bin/node"
+  if [[ -x "$managed_current" ]]; then
+    printf '%s' "$managed_current"
+    return 0
+  fi
+  if [[ -d "$runtime_root/runtimes/node" ]]; then
+    for cand in "$runtime_root"/runtimes/node/*/bin/node; do
+      if [[ -x "$cand" ]]; then
+        printf '%s' "$cand"
+        return 0
+      fi
+    done
+  fi
+  for cand in "$(command -v node || true)" "/opt/homebrew/bin/node" "/usr/local/bin/node" "${HOME:+$HOME/.local/bin/node}"; do
+    if [[ -n "$cand" && -x "$cand" ]]; then
+      local ver major
+      ver=$("$cand" -v 2>/dev/null || true)
+      if [[ "$ver" =~ ^v([0-9]+)\. ]]; then
+        major=${BASH_REMATCH[1]}
+        if [[ "$major" -ge 20 ]]; then
+          printf '%s' "$cand"
+          return 0
+        fi
+      elif [[ -z "$ver" ]]; then
+        # Accept stub binaries in test fixtures that emit no -v string.
+        printf '%s' "$cand"
+        return 0
+      fi
+    fi
+  done
+  return 1
+}
+
+node_cli=$(resolve_node || true)
+
 # A launch that found an adapter missing asks only for a repair. When the entries this installer writes can all
 # still start, the missing one is not this installer's to put right, so nothing is fetched and the file is left alone.
 if [[ "${ASSEMBLY_REPAIR_ONLY:-}" == 1 ]] && ASSEMBLY_ANTIGRAVITY=$antigravity_cli python3 -I - "$out" <<'PY' 2>/dev/null
 import json, os, sys
 agents = {agent["id"]: agent for agent in json.load(open(sys.argv[1], encoding="utf-8"))}
-for name in ("claude", "codex"):
-    command, entry = agents[name]["command"], agents[name]["args"][0]
-    if not os.path.isfile(entry) or (os.path.isabs(command) and not os.path.exists(command)): sys.exit(1)
-if os.environ.get("ASSEMBLY_ANTIGRAVITY"):
-    agy = agents.get("antigravity")
-    if not agy or not os.path.exists(agy.get("command", "")): sys.exit(1)
+want_env = os.environ.get("ASSEMBLY_WANT_PROVIDERS")
+if want_env is None:
+    for name in ("claude", "codex"):
+        command, entry = agents[name]["command"], agents[name]["args"][0]
+        if not os.path.isfile(entry) or (os.path.isabs(command) and not os.path.exists(command)): sys.exit(1)
+    if os.environ.get("ASSEMBLY_ANTIGRAVITY"):
+        agy = agents.get("antigravity")
+        if not agy or not os.path.exists(agy.get("command", "")): sys.exit(1)
+else:
+    for name in ("claude", "codex"):
+        if name in agents:
+            command, entry = agents[name]["command"], agents[name]["args"][0]
+            if not os.path.isfile(entry) or (os.path.isabs(command) and not os.path.exists(command)): sys.exit(1)
+    if "antigravity" in agents:
+        agy = agents["antigravity"]
+        if not os.path.exists(agy.get("command", "")): sys.exit(1)
 PY
 then
   exit 0
+fi
+
+# When ASSEMBLY_WANT_PROVIDERS is explicitly set and zero Node-hosted ACP adapters are needed (e.g. clean bootstrap with
+# no CLI installed, or only built-in CLI providers like agy), materialize agents.json without downloading Node bundles or needing node.
+if [[ "${ASSEMBLY_WANT_PROVIDERS+x}" == "x" ]]; then
+  if ASSEMBLY_CLAUDE=$claude_cli ASSEMBLY_CODEX=$codex_cli ASSEMBLY_ANTIGRAVITY=$antigravity_cli \
+     ASSEMBLY_PINNED_BUNDLES=${ASSEMBLY_PINNED_BUNDLES:-} \
+     python3 -I - "$out" "$bundle_root" <<'PY'
+import fcntl, hashlib, json, os, shutil, sys, tempfile
+out, root = sys.argv[1], os.path.realpath(sys.argv[2])
+want_raw = os.environ.get("ASSEMBLY_WANT_PROVIDERS", "")
+if want_raw == "detected":
+    want = set()
+    if os.environ.get("ASSEMBLY_CLAUDE"): want.add("claude")
+    if os.environ.get("ASSEMBLY_CODEX"): want.add("codex")
+    if os.environ.get("ASSEMBLY_ANTIGRAVITY"): want.add("antigravity")
+else:
+    want = {item.strip() for item in want_raw.split(",") if item.strip()}
+
+lock = os.open(out + ".lock", os.O_CREAT | os.O_RDWR, 0o600)
+temporary = None
+try:
+    try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError: sys.exit("agents file unavailable: writer busy")
+    try:
+        with open(out, "rb") as src: original = src.read()
+    except FileNotFoundError:
+        original = None
+    revision = hashlib.sha256(original).hexdigest() if original is not None else None
+    current = json.loads(original) if original is not None else []
+    if not isinstance(current, list): raise ValueError("invalid current agents file")
+    prior_ids = {a["id"] for a in current if isinstance(a, dict) and isinstance(a.get("id"), str)}
+    effective = prior_ids | want
+    if "claude" in effective or "codex" in effective:
+        sys.exit(42)
+    generated = {}
+    if "antigravity" in effective:
+        old = next((a for a in current if a.get("id") == "antigravity"), None)
+        agy_cli = os.environ.get("ASSEMBLY_ANTIGRAVITY") or (old.get("cli") if old else None) or (old.get("command") if old else None)
+        if agy_cli:
+            entry = {"id": "antigravity", "vendorFamily": "antigravity", "name": "Antigravity", "command": agy_cli, "args": ["acp"], "env": {}, "cli": agy_cli}
+            if old:
+                for k, v in old.items():
+                    if k not in {"id", "vendorFamily", "name", "command", "args", "env"}:
+                        entry[k] = v
+            generated["antigravity"] = entry
+    agents = [generated.get(a.get("id"), a) for a in current if a.get("id") != "antigravity" or "antigravity" in generated]
+    for k, v in generated.items():
+        if k not in prior_ids:
+            agents.append(v)
+    encoded = (json.dumps(agents, indent=2) + "\n").encode("utf-8")
+    descriptor, temporary = tempfile.mkstemp(prefix="." + os.path.basename(out) + ".tmp.", dir=os.path.dirname(out))
+    with os.fdopen(descriptor, "wb") as output:
+        output.write(encoded); output.flush(); os.fsync(output.fileno())
+    latest = None
+    try:
+        with open(out, "rb") as src: latest = src.read()
+    except FileNotFoundError:
+        pass
+    if revision != (hashlib.sha256(latest).hexdigest() if latest is not None else None):
+        raise ValueError("agents file changed before publication")
+    os.replace(temporary, out); temporary = None
+finally:
+    if temporary is not None: os.unlink(temporary)
+    os.close(lock)
+PY
+  then
+    exit 0
+  else
+    rc=$?
+    [[ "$rc" -eq 42 ]] || exit "$rc"
+  fi
 fi
 work=$(mktemp -d "$bundle_root/.install.XXXXXX")
 descriptor_tmp=
@@ -271,8 +405,13 @@ fi
 
 # Downloads and bundle validation above do not hold the descriptor writer lock.
 # The permanent physical-file sidecar is shared with the runtime settings writer.
-ASSEMBLY_NODE=$(command -v node) ASSEMBLY_CLAUDE=$(command -v claude || true) ASSEMBLY_CODEX=$(command -v codex || true) \
+if [[ -z "$node_cli" ]]; then
+  echo "Node.js 20 or newer is required for ACP adapters (or install Assembly's managed Node runtime)." >&2
+  exit 1
+fi
+ASSEMBLY_NODE=$node_cli ASSEMBLY_CLAUDE=$claude_cli ASSEMBLY_CODEX=$codex_cli \
   ASSEMBLY_ANTIGRAVITY=$antigravity_cli \
+  ASSEMBLY_PINNED_BUNDLES=${ASSEMBLY_PINNED_BUNDLES:-} \
   ASSEMBLY_ADAPTERS=$bundle ASSEMBLY_USER_MCP=${ASSEMBLY_USER_MCP:-off} \
   ASSEMBLY_CLAUDEAI_MCP=${ASSEMBLY_CLAUDEAI_MCP:-off} python3 -I - "$out" "$bundle_root" "$bundle" "${stage:-}" "${final_bundle:-}" <<'PY'
 import fcntl, hashlib, json, os, shutil, sys, tempfile, tomllib
@@ -312,18 +451,34 @@ try:
     claude_env = {"CLAUDE_CODE_ENABLE_TODO_TOOLS": "1", "CLAUDE_CODE_ENTRYPOINT": "assembly"}
     if os.environ["ASSEMBLY_CLAUDEAI_MCP"] == "off": claude_env["ENABLE_CLAUDEAI_MCP_SERVERS"] = "false"
     node, adapters = os.environ["ASSEMBLY_NODE"], os.environ["ASSEMBLY_ADAPTERS"]
+    want_env = os.environ.get("ASSEMBLY_WANT_PROVIDERS")
+    if want_env is None:
+        want = None
+    elif want_env == "detected":
+        want = set()
+        if os.environ.get("ASSEMBLY_CLAUDE"): want.add("claude")
+        if os.environ.get("ASSEMBLY_CODEX"): want.add("codex")
+        if os.environ.get("ASSEMBLY_ANTIGRAVITY"): want.add("antigravity")
+    else:
+        want = {item.strip() for item in want_env.split(",") if item.strip()}
+    def include_builtin(name):
+        return want is None or name in prior or name in want
     generated = []
-    if antigravity := os.environ.get("ASSEMBLY_ANTIGRAVITY"):
+    if (antigravity := os.environ.get("ASSEMBLY_ANTIGRAVITY")) and include_builtin("antigravity"):
         generated.append(
             {"id": "antigravity", "vendorFamily": "antigravity", "name": "Antigravity", "command": antigravity,
              "args": ["acp"], "env": {}, "cli": antigravity}
         )
-    generated.extend([
-        {"id": "claude", "vendorFamily": "claude", "name": "Claude Code", "command": node,
-         "args": [os.path.join(adapters, "node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js")], "env": claude_env},
-        {"id": "codex", "vendorFamily": "codex", "name": "Codex", "command": node,
-         "args": [os.path.join(adapters, "node_modules/@agentclientprotocol/codex-acp/dist/index.js")], "env": {"CODEX_CONFIG": json.dumps(codex)}},
-    ])
+    if include_builtin("claude"):
+        generated.append(
+            {"id": "claude", "vendorFamily": "claude", "name": "Claude Code", "command": node,
+             "args": [os.path.join(adapters, "node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js")], "env": claude_env}
+        )
+    if include_builtin("codex"):
+        generated.append(
+            {"id": "codex", "vendorFamily": "codex", "name": "Codex", "command": node,
+             "args": [os.path.join(adapters, "node_modules/@agentclientprotocol/codex-acp/dist/index.js")], "env": {"CODEX_CONFIG": json.dumps(codex)}}
+        )
     installer_fields = {"id", "vendorFamily", "name", "command", "args", "env"}
     installer_env = {
         "antigravity": set(),
@@ -353,8 +508,9 @@ try:
     encoded = (json.dumps(agents, indent=2) + "\n").encode("utf-8")
     validated = {a["id"]: a for a in json.loads(encoded)}
     for name, relative in [("claude", "node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js"), ("codex", "node_modules/@agentclientprotocol/codex-acp/dist/index.js")]:
-        if validated[name]["args"] != [os.path.join(bundle, relative)]: raise ValueError("descriptor entry mismatch")
-        if not os.path.isfile(os.path.join(stage if final_bundle else bundle, relative)): raise ValueError("validated bundle is unavailable")
+        if name in validated and name in generated_by_id:
+            if validated[name]["args"] != [os.path.join(bundle, relative)]: raise ValueError("descriptor entry mismatch")
+            if not os.path.isfile(os.path.join(stage if final_bundle else bundle, relative)): raise ValueError("validated bundle is unavailable")
     descriptor, temporary = tempfile.mkstemp(prefix="." + os.path.basename(out) + ".tmp.", dir=os.path.dirname(out))
     with os.fdopen(descriptor, "wb") as output:
         output.write(encoded); output.flush(); os.fsync(output.fileno())
@@ -367,14 +523,18 @@ try:
     directory = os.open(os.path.dirname(out), os.O_RDONLY)
     try: os.fsync(directory)
     finally: os.close(directory)
-    # Retain all bundles referenced by either descriptor, including unrelated providers.
+    # Retain all bundles referenced by either descriptor or pinned live adapter PIDs, including unrelated providers.
     keep = {os.path.realpath(bundle)}
+    def pin_path(value):
+        if not isinstance(value, str) or not value: return
+        relative = os.path.relpath(os.path.realpath(value), root)
+        first = relative.split(os.sep)[0]
+        if first not in (".", ".."): keep.add(os.path.join(root, first))
     for agent in current + agents:
         for value in [agent.get("command"), *(agent.get("args") or [])]:
-            if not isinstance(value, str): continue
-            relative = os.path.relpath(os.path.realpath(value), root)
-            first = relative.split(os.sep)[0]
-            if first not in (".", ".."): keep.add(os.path.join(root, first))
+            pin_path(value)
+    for raw_pin in os.environ.get("ASSEMBLY_PINNED_BUNDLES", "").replace("\n", os.pathsep).split(os.pathsep):
+        pin_path(raw_pin.strip())
     for name in os.listdir(root):
         old = os.path.join(root, name)
         if name.startswith(("assembly-providers-", "local-sha256-")) and os.path.isdir(old) and not os.path.islink(old) and old not in keep:

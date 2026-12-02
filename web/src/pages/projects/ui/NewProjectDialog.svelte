@@ -13,6 +13,7 @@
   import { untrack } from 'svelte';
 
   import { projectDirectoryStore, type ProjectRecord } from '@/entities/project';
+  import { providerOpsStore } from '@/entities/provider';
   import { isSocketAbort } from '@/shared/api';
   import { createAbortScope } from '@/shared/lib';
   import { Button } from '@/shared/ui/button';
@@ -181,10 +182,10 @@
         <Label>Machine</Label>
         <Select.Root type="single" value={machine} onValueChange={chooseMachine} disabled={creating}>
           <Select.Trigger size="sm" class="w-full" aria-label="Machine">
-            {projectMachineLabel(machine, profiles)}
+            {projectMachineLabel(machine, profiles, providerOpsStore.localMachineLabel)}
           </Select.Trigger>
           <Select.Content>
-            <Select.Item value="local" label="This Mac" />
+            <Select.Item value="local" label={providerOpsStore.localMachineLabel} />
             {#each profiles as profile (profile.id)}
               <Select.Item value={profile.id} label={profile.name} />
             {/each}

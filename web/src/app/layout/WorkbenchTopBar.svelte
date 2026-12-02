@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import {
     FileCode2,
     GitBranch,
@@ -20,11 +21,22 @@
   } from '@/pages/code-editor';
   import { requestFileExplorerFilterFocus } from '@/pages/file-explorer';
   import { closeBrowserPageTab } from '@/pages/web-browser';
-  import { workbenchNavigationStore, type SecondaryTab, type SecondaryTabKind } from '@/shared/routing';
+  import { workbenchNavigationStore, workbenchSignalsStore, type SecondaryTab, type SecondaryTabKind } from '@/shared/routing';
   import { workbenchLayoutStore } from './workbenchLayoutStore.svelte';
   import WorkbenchCapsule from './WorkbenchCapsule.svelte';
 
   let addMenuOpen = $state(false);
+  let lastChatFocusRev = workbenchSignalsStore.chatFocusedRevision;
+
+  $effect(() => {
+    const rev = workbenchSignalsStore.chatFocusedRevision;
+    if (rev !== lastChatFocusRev) {
+      lastChatFocusRev = rev;
+      untrack(() => {
+        addMenuOpen = false;
+      });
+    }
+  });
 
   const addMenuItems: { kind: SecondaryTabKind; label: string; tabTitle: string; icon: typeof Globe }[] = [
     { kind: 'web-browser', label: 'New browser tab', tabTitle: 'New browser tab', icon: Globe },

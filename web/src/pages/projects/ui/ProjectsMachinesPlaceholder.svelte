@@ -8,6 +8,7 @@
 
   import { Button } from '@/shared/ui/button';
   import { Chip } from '@/shared/ui/chip';
+  import { providerOpsStore } from '@/entities/provider';
   import type { ProjectMachineProfile } from '../model/projects';
 
   interface Props {
@@ -30,7 +31,7 @@
   <div class="flex flex-col gap-1.5 rounded-lg border border-border p-3">
     <div class="flex items-center gap-2 py-1 text-[13px]">
       <Laptop class="size-4 shrink-0 text-muted-foreground" />
-      <span class="font-medium">This Mac</span>
+      <span class="font-medium">{providerOpsStore.localMachineLabel}</span>
       <Chip tone="good" class="ml-auto">Local</Chip>
     </div>
     {#if profiles.length === 0}

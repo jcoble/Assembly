@@ -175,6 +175,7 @@ impl NewSessionForm {
         };
         form.load_agents(cx);
         form.reload_location(cx);
+        form.sync_start_state(cx);
         form
     }
 }

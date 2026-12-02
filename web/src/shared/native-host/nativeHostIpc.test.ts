@@ -27,3 +27,17 @@ test('parseHybridHostEvent parses openNeed with non-empty machine and id and rej
     assert.equal(parseHybridHostEvent(invalid), null);
   }
 });
+
+test('parseHybridHostEvent parses openSettings and chatFocused outbound GPUI events', () => {
+  assert.deepEqual(parseHybridHostEvent({ type: 'openSettings', section: 'plugins' }), {
+    type: 'openSettings',
+    section: 'plugins'
+  });
+  assert.deepEqual(parseHybridHostEvent({ type: 'openSettings', section: 'connections' }), {
+    type: 'openSettings',
+    section: 'connections'
+  });
+  assert.equal(parseHybridHostEvent({ type: 'openSettings', section: '' }), null);
+  assert.equal(parseHybridHostEvent({ type: 'openSettings', section: 123 }), null);
+  assert.deepEqual(parseHybridHostEvent({ type: 'chatFocused' }), { type: 'chatFocused' });
+});

@@ -69,6 +69,7 @@ pub struct SessionPane {
     active_source_cut: Option<opening::ConnectionCut>,
     focus: FocusHandle,
     draft: Option<AnyView>,
+    empty: empty::EmptyState,
     session: Option<String>,
     row_source: Option<crate::core::socket::row_source::ExpectedRowSource>,
     view: SessionView,
@@ -466,6 +467,9 @@ mod actions;
 mod construct;
 #[path = "navigation/pane_download.rs"]
 mod download;
+#[path = "navigation/pane_empty.rs"]
+mod empty;
+pub use empty::NewThreadRequested;
 #[path = "pane_expand.rs"]
 mod expand;
 #[path = "../context/pane_live.rs"]

@@ -273,7 +273,7 @@ export interface ProviderUpdateTransport {
   checkMachineUpdates: (machine: string, options: { signal?: AbortSignal }) => Promise<unknown>;
   startMachineUpdates: (options: { signal?: AbortSignal }) => Promise<unknown>;
   installMachineUpdate: (machine: string, options: { signal?: AbortSignal }) => Promise<unknown>;
-  restartUpdatedProviders: (options?: { signal?: AbortSignal }) => Promise<unknown>;
+  restartUpdatedProviders: (options?: { machine?: string; signal?: AbortSignal }) => Promise<unknown>;
 }
 
 /**
@@ -322,8 +322,8 @@ export function createProviderUpdateOperations(
         transport.resolveLabel
       );
     },
-    async restart(_machineName?: string) {
-      await transport.restartUpdatedProviders();
+    async restart(machineName?: string) {
+      await transport.restartUpdatedProviders(machineName ? { machine: machineName } : {});
     }
   };
 }

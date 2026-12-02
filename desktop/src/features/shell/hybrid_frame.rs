@@ -29,15 +29,20 @@ use crate::features::board::owner_notify::{OpenNeed, OwnerNotify};
 use crate::features::files::hybrid::{FilesTarget, HybridFilesPane};
 use crate::features::projects::projects::Projects;
 use crate::features::session::client::socket_session_client::SocketSessionClient;
-use crate::features::session::view::session_pane::SessionPane;
+use crate::features::session::view::session_pane::{NewThreadRequested, SessionPane};
 use crate::features::sessions::new_session_form::{Created, DraftEvent, NewSessionForm};
 
 #[path = "hybrid_frame_links.rs"]
 mod links;
 use links::{
-    dispatch_open_external_url, push_open_diff, push_open_file, push_open_need, push_open_url,
-    push_selected_session,
+    dispatch_open_external_url, push_chat_focused, push_open_diff, push_open_file, push_open_need,
+    push_open_url, push_selected_session,
 };
+
+/// Opens SvelteKit Settings directly to `section` (for example `"plugins"` for Providers) over hybrid IPC.
+pub(crate) fn push_open_settings(section: &str, cx: &mut App) {
+    links::push_open_settings(section, cx);
+}
 
 /// From the window's left edge to the macOS traffic-light buttons.
 const LEFT_PADDING: Pixels = px(18.);
@@ -114,6 +119,8 @@ pub struct HybridFrame {
     _selected: Subscription,
     /// Forwards OS notification clicks for owner questions (`OwnerNotify` `OpenNeed`) to SvelteKit's Build Board.
     _owner_notifications: Option<Subscription>,
+    /// Opens `NewSessionForm` when `SessionPane`'s empty-state CTA (`Skip for now` / `Start a new thread`) is clicked.
+    _new_thread: Subscription,
 }
 
 impl HybridFrame {
@@ -152,6 +159,9 @@ impl HybridFrame {
             cx.subscribe(&notify, |_, _, OpenNeed(key): &OpenNeed, cx| {
                 push_open_need(key, cx);
             })
+        });
+        let _new_thread = cx.subscribe_in(&chat, window, |frame, _, _: &NewThreadRequested, window, cx| {
+            frame.show_new_session(None, window, cx);
         });
         let _release = cx.on_release(|frame, cx| {
             frame.files.update(cx, |pane, cx| pane.shutdown(cx));
@@ -274,12 +284,18 @@ impl HybridFrame {
                         if let Some((form, _)) = &frame.creating {
                             form.update(cx, |form, cx| form.refresh_after_sign_in(cx));
                         }
+                        frame
+                            .chat
+                            .update(cx, |pane, cx| pane.refresh_empty_providers(cx));
                     }
                     HybridIpcMessage::ProvidersChanged => {
-                        // Reload the open draft's agent list so added, edited, or removed providers appear without restarting.
+                        // Reload the open draft's agent list and empty-pane readiness so added, edited, or removed providers appear without restarting.
                         if let Some((form, _)) = &frame.creating {
                             form.update(cx, |form, cx| form.refresh_agents(cx));
                         }
+                        frame
+                            .chat
+                            .update(cx, |pane, cx| pane.refresh_empty_providers(cx));
                     }
                     HybridIpcMessage::BrowserCommand {
                         request_id,
@@ -328,6 +344,7 @@ impl HybridFrame {
             _open_results,
             _selected,
             _owner_notifications,
+            _new_thread,
         }
     }
 
@@ -496,6 +513,7 @@ impl Render for HybridFrame {
                         .bg(look.tile)
                         .capture_any_mouse_down(|_, _, cx| {
                             SharedWebView::focus_parent(cx);
+                            push_chat_focused(cx);
                         })
                         .child(self.chat.clone()),
                 )

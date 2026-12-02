@@ -78,6 +78,7 @@ test('disabling a provider reflects cleanly in summary without deleting hosts', 
 test('reachable remote resolves engine via remoteEngineIds and shows both hosts signed in cleanly', () => {
   const entries = buildUnifiedProviders({
     localEngineMachine: 'local-engine',
+    localMachineLabel: 'This Mac',
     machines: [
       { name: 'local', local: true, kind: 'local', reachable: true },
       { name: 'Workbox test', local: false, kind: 'remote', reachable: true }

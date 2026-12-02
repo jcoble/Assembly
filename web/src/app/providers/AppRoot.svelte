@@ -3,7 +3,7 @@
   import { untrack, type Snippet } from 'svelte';
   import { machineDirectoryStore } from '@/entities/machine';
   import { projectDirectoryStore } from '@/entities/project';
-  import { providerDirectoryStore } from '@/entities/provider';
+  import { providerDirectoryStore, providerOpsStore } from '@/entities/provider';
   import {
     sessionDirectoryStore,
     sessionInspectedTargetStore,
@@ -52,6 +52,14 @@
     }
     if (event.type === 'openNeed') {
       workbenchNavigationStore.openFullFrame('build-board');
+      return;
+    }
+    if (event.type === 'openSettings') {
+      workbenchNavigationStore.openFullFrame('settings', event.section);
+      return;
+    }
+    if (event.type === 'chatFocused') {
+      workbenchSignalsStore.bumpChatFocused();
       return;
     }
     sessionSelectionStore.syncFromNative(event);
@@ -194,12 +202,14 @@
         sessionSelectionStore.autoSelectFirstLocal(list);
       });
       const stopMachines = machineDirectoryStore.acquire();
+      const stopProviderOps = providerOpsStore.acquire();
       const stopProjects = projectDirectoryStore.acquire();
       const stopHostSync = subscribeHybridHostEvents(handleHybridHostEvent);
 
       return () => {
         stopHostSync();
         stopProjects();
+        stopProviderOps();
         stopMachines();
         stopAutoPick();
         stopSessions();

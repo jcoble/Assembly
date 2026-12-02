@@ -30,6 +30,7 @@
   import SessionRailFilters from './SessionRailFilters.svelte';
   import SessionRailHeader from './SessionRailHeader.svelte';
   import SessionRailContextMenu from './SessionRailContextMenu.svelte';
+  import SessionRailEmptyCard from './SessionRailEmptyCard.svelte';
   import SessionRailRow from './SessionRailRow.svelte';
   import { SessionRailStore } from '../model/sessionRailStore.svelte';
   import { hasActiveFilters, type RailEntry } from '../model/sessionRailView';
@@ -303,9 +304,11 @@
     {:else if !rail.loaded && rail.loading}
       <div class="empty-state">Loading sessions...</div>
     {:else if rail.listItems.length === 0}
-      <div class="empty-state">
-        {rail.filterText || hasActiveFilters(rail.filters) ? 'No matching sessions.' : 'No sessions yet.'}
-      </div>
+      {#if rail.filterText || hasActiveFilters(rail.filters)}
+        <div class="empty-state">No matching sessions.</div>
+      {:else}
+        <SessionRailEmptyCard railAgentsCount={rail.agents.length} onNewSession={handleNewSession} />
+      {/if}
     {:else}
       {#each rail.listItems as item (item.key)}
         {#if item.kind === 'section'}
