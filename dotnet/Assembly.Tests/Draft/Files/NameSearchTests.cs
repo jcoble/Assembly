@@ -1,6 +1,8 @@
 using Assembly.Infrastructure.Git;
 using Assembly.Infrastructure.Chat.Files;
 
+using Assembly.Tests.Support;
+
 namespace Assembly.Tests.Draft.Files;
 
 public sealed class NameSearchTests

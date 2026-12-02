@@ -3,6 +3,8 @@ using System.Text;
 using Assembly.Application.Common.Calls;
 using Assembly.Application.Common.Git;
 using Assembly.Application.Features.Chat.SourceControl;
+using Assembly.Tests.Support;
+
 namespace Assembly.Tests.Draft.SourceControl;
 
 public sealed class GitHistoryReaderBudgetTests

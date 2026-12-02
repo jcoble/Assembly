@@ -7,7 +7,6 @@ using Assembly.Infrastructure.Chat.SourceControl;
 using System.Net.WebSockets;
 using System.Text;
 using Assembly.Infrastructure.Git;
-using Assembly.Tests.Draft.Base.Chat;
 using System.Text.Json;
 using Assembly.Tests.Infrastructure.Http;
 using Assembly.Tests.Infrastructure.Remote;
@@ -22,6 +21,8 @@ using Assembly.Engine;
 using Assembly.Engine.Sessions;
 using Assembly.Infrastructure.Engine;
 using Assembly.Infrastructure.Projects;
+
+using Assembly.Tests.Support;
 
 namespace Assembly.Tests.Engine;
 

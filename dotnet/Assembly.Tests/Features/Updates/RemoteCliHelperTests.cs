@@ -73,7 +73,23 @@ public sealed class RemoteCliHelperTests
     }
 
     [Fact]
+    public async Task Partial_initial_request_exits_at_the_configured_helper_deadline()
+    {
+        var (exitCode, stdout, stderr) = await RunPartialInitialRequestAsync(deadlineMs: 250, bound: TimeSpan.FromSeconds(10));
+        Assert.Equal(1, exitCode); Assert.Equal("", stdout);
+        Assert.Equal("CLI check unavailable.", stderr);
+    }
+
+    [Fact]
+    [Trait("Tier", "Heavy")]
     public async Task Partial_initial_request_still_exits_at_the_real_helper_deadline()
+    {
+        var (exitCode, stdout, stderr) = await RunPartialInitialRequestAsync(deadlineMs: null, bound: TimeSpan.FromSeconds(27));
+        Assert.Equal(1, exitCode); Assert.Equal("", stdout);
+        Assert.Equal("CLI check unavailable.", stderr);
+    }
+
+    private static async Task<(int ExitCode, string StdOut, string StdErr)> RunPartialInitialRequestAsync(int? deadlineMs, TimeSpan bound)
     {
         using var f = new CliCheckFixture();
         var start = new ProcessStartInfo("dotnet")
@@ -84,6 +100,10 @@ public sealed class RemoteCliHelperTests
             UseShellExecute = false,
             WorkingDirectory = f.Home
         };
+        if (deadlineMs is { } ms)
+            start.Environment[Assembly.Remote.Cli.CliReadRun.DeadlineEnvVar] = ms.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        else
+            start.Environment.Remove(Assembly.Remote.Cli.CliReadRun.DeadlineEnvVar);
         foreach (var arg in new[] { typeof(Assembly.Remote.Serve.ServeOptions).Assembly.Location, "cli-read", "--capture", Path.Combine(f.Home, "unused-capture") })
             start.ArgumentList.Add(arg);
         using var helper = Process.Start(start)!;
@@ -92,10 +112,9 @@ public sealed class RemoteCliHelperTests
             var stdout = helper.StandardOutput.ReadToEndAsync(); var stderr = helper.StandardError.ReadToEndAsync();
             await helper.StandardInput.WriteAsync("{\"machineId\":");
             await helper.StandardInput.FlushAsync();
-            using var bound = new CancellationTokenSource(TimeSpan.FromSeconds(27));
-            await helper.WaitForExitAsync(bound.Token);
-            Assert.Equal(1, helper.ExitCode); Assert.Equal("", await stdout);
-            Assert.Equal("CLI check unavailable.", (await stderr).Trim());
+            using var limit = new CancellationTokenSource(bound);
+            await helper.WaitForExitAsync(limit.Token);
+            return (helper.ExitCode, await stdout, (await stderr).Trim());
         }
         finally
         {

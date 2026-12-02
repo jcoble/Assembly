@@ -6,10 +6,9 @@ using Assembly.Application.Common.Database;
 using Assembly.Application.Features.Chat.Sessions;
 using Assembly.Infrastructure.Chat.Files;
 using Assembly.Infrastructure.Persistence;
-using Assembly.Tests.Draft.Base.Chat;
 using TopicSet = Assembly.Infrastructure.Topics.Topics;
 
-namespace Assembly.Tests.Draft.Files;
+namespace Assembly.Tests.Support;
 
 /// <summary>The real files feature with its handlers in reach, for what a socket can't show: another peer, and the
 /// order key on its own. Call arguments are JSON, as on the wire.</summary>

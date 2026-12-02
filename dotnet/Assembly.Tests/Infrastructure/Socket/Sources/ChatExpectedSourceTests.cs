@@ -16,8 +16,9 @@ using Assembly.Infrastructure.Engine;
 using Assembly.Infrastructure.Engine.Helpers;
 using Assembly.Infrastructure.Engine.Sessions;
 using Assembly.Infrastructure.Remote;
-using Assembly.Tests.Draft.Base.Chat;
 using Assembly.Tests.Infrastructure.Remote;
+
+using Assembly.Tests.Support;
 
 namespace Assembly.Tests.Infrastructure.Socket;
 

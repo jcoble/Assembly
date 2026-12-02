@@ -5,6 +5,8 @@ using Assembly.Application.Common.Terminals;
 using Assembly.Application.Features.Terminal;
 using Assembly.Infrastructure.Terminal;
 
+using Assembly.Tests.Support;
+
 namespace Assembly.Tests.Draft.Terminal;
 
 /// <summary>P22's dependency proof: a real PTY on this machine (agent-workbox, Workbox Test, the Mac).</summary>

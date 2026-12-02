@@ -9,7 +9,7 @@ using Assembly.Application.Features.Chat.Rows;
 using Assembly.Application.Features.Chat.Sessions;
 using Assembly.Domain.Sessions;
 
-namespace Assembly.Tests.Draft.Base.Chat;
+namespace Assembly.Tests.Support;
 
 /// <summary>
 /// A machine for the chat socket tests: it records what it's asked, can be down, and can hold a call until it's

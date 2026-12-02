@@ -27,6 +27,22 @@ internal sealed class RemoteFollower(
         get { lock (_following) return [.. _following.Keys.Concat(_gaveUp).Distinct()]; }
     }
 
+    internal int ActiveFollowers
+    {
+        get { lock (_following) return _following.Count; }
+    }
+
+    internal async Task WaitIdleAsync(CancellationToken ct)
+    {
+        while (true)
+        {
+            Task[] active;
+            lock (_following) active = [.. _following.Values];
+            if (active.Length == 0) return;
+            await Task.WhenAll(active).WaitAsync(ct);
+        }
+    }
+
     /// <summary>
     /// Catches the session up, and follows it for as long as it's needed. A session already followed gets one more
     /// pass once its follower would stop, so a watch that lands as it stops isn't lost.

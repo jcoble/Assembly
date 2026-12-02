@@ -21,6 +21,8 @@ using Assembly.Tests.Draft.Base.Chat;
 using Assembly.Tests.Infrastructure.Socket;
 using TopicSet = Assembly.Infrastructure.Topics.Topics;
 
+using Assembly.Tests.Support;
+
 namespace Assembly.Tests.Draft.Base;
 
 /// <summary>

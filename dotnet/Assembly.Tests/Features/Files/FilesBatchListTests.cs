@@ -2,7 +2,8 @@ using System.Text.Json;
 using Assembly.Application.Common.Calls;
 using Assembly.Infrastructure.Chat;
 using Assembly.Infrastructure.Chat.Files;
-using Assembly.Tests.Draft.Files;
+
+using Assembly.Tests.Support;
 
 namespace Assembly.Tests.Features.Files;
 

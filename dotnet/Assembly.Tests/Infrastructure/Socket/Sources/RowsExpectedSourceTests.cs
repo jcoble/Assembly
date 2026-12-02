@@ -15,7 +15,6 @@ using Assembly.Domain.Rows;
 using Assembly.Infrastructure.Chat;
 using Assembly.Infrastructure.Engine.Sessions;
 using Assembly.Infrastructure.Socket;
-using Assembly.Tests.Draft.Base.Chat;
 using Assembly.Tests.Engine;
 using Assembly.Tests.Infrastructure.Remote;
 using Microsoft.AspNetCore.Builder;
@@ -25,6 +24,8 @@ using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using TopicSet = Assembly.Infrastructure.Topics.Topics;
+
+using Assembly.Tests.Support;
 
 namespace Assembly.Tests.Infrastructure.Socket;
 

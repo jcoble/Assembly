@@ -14,7 +14,6 @@ using Assembly.Engine.Messages;
 using Assembly.Engine.Sessions;
 using Assembly.Infrastructure.Engine.Sessions;
 using Assembly.Infrastructure.Socket;
-using Assembly.Tests.Draft.Base.Chat;
 using Assembly.Tests.Engine;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -22,6 +21,8 @@ using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+
+using Assembly.Tests.Support;
 
 namespace Assembly.Tests.Engine.Delivery;
 

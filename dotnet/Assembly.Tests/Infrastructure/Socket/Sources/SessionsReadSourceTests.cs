@@ -11,8 +11,9 @@ using Assembly.Domain.Events;
 using Assembly.Engine.Contracts;
 using Assembly.Engine.Sessions;
 using Assembly.Infrastructure.Engine.Sessions;
-using Assembly.Tests.Draft.Base.Chat;
 using Assembly.Tests.Infrastructure.Remote;
+
+using Assembly.Tests.Support;
 
 namespace Assembly.Tests.Infrastructure.Socket;
 

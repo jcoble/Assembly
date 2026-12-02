@@ -14,9 +14,10 @@ using Assembly.Infrastructure.Engine;
 using Assembly.Infrastructure.Http;
 using Assembly.Infrastructure.Machines;
 using Assembly.Infrastructure.Remote;
-using Assembly.Tests.Draft.Terminal;
 using Assembly.Tests.Features.Chat.Sessions;
 using Assembly.Tests.Infrastructure.Remote;
+
+using Assembly.Tests.Support;
 
 namespace Assembly.Tests.Infrastructure.Http;
 

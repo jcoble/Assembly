@@ -1,7 +1,6 @@
 using System.Globalization;
 using Assembly.Desktop.Serve;
 using Assembly.Tests.Infrastructure.Http;
-using Assembly.Tests.Draft.Base;
 using System.Net;
 using System.Net.WebSockets;
 using System.Text;
@@ -10,6 +9,8 @@ using Assembly.Tests.Features.Chat.Sessions;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Data.Sqlite;
+
+using Assembly.Tests.Support;
 
 namespace Assembly.Tests.Infrastructure.Remote;
 
@@ -104,7 +105,7 @@ public sealed partial class RemoteMachineTests
         await Until(() => MirrorHasBoxRunning(helperId));
 
         await _desktop!.DisposeAsync();
-        await using var down = new MachinesSocketTests.StubRemote { DropVersion = true };
+        await using var down = new StubRemote { DropVersion = true };
         await down.StartAsync();
         _desktop = await DesktopOnAsync(down, _desktopHome);
 
@@ -121,7 +122,7 @@ public sealed partial class RemoteMachineTests
         await _desktop!.DisposeAsync();
         ShowRunning(Path.Combine(_desktopHome, "assembly.db"), parent, helperId);
         // The first machine socket drops. Its next subscription catches up on the same helper.
-        await using var flaky = new MachinesSocketTests.StubRemote { SocketBackend = _box.Address, DropWelcomes = 1 };
+        await using var flaky = new StubRemote { SocketBackend = _box.Address, DropWelcomes = 1 };
         await flaky.StartAsync();
         _desktop = await DesktopOnAsync(flaky, _desktopHome);
         // The stored copy can show the helper idle before any link; the engine identity is read only on a link the stub kept.
@@ -221,7 +222,7 @@ public sealed partial class RemoteMachineTests
         return ApiTests.Result(frame).GetProperty("rows").EnumerateArray().ToList();
     }
 
-    private async Task RestartBoxUnavailableAsync(MachinesSocketTests.StubRemote down)
+    private async Task RestartBoxUnavailableAsync(StubRemote down)
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         await down.VersionStarted.Task.WaitAsync(deadline.Token);

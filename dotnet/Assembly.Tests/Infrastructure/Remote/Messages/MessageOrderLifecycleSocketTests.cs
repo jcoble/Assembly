@@ -9,6 +9,7 @@ namespace Assembly.Tests.Infrastructure.Remote;
 public sealed partial class MessageReadSocketTests
 {
     [Fact]
+    [Trait("Tier", "Heavy")]
     public async Task Twenty_thousand_complete_Jesse_rows_return_without_authority_reads()
     {
         await using var hosts = new TwoHosts(forwardCommands: true); Register(hosts); var reads = 0;

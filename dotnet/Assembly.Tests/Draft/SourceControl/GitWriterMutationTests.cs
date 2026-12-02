@@ -2,6 +2,8 @@ using Assembly.Application.Common.Calls;
 using Assembly.Application.Features.Chat.SourceControl;
 using Assembly.Infrastructure.Git;
 
+using Assembly.Tests.Support;
+
 namespace Assembly.Tests.Draft.SourceControl;
 
 public sealed class GitWriterMutationTests

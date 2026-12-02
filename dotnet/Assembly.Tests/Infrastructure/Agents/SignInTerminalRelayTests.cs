@@ -9,9 +9,10 @@ using Assembly.Application.Features.Terminal;
 using Assembly.Infrastructure.Agents;
 using Assembly.Infrastructure.Engine;
 using Assembly.Infrastructure.Remote;
-using Assembly.Tests.Draft.Terminal;
 using Assembly.Tests.Infrastructure.Http;
 using Assembly.Tests.Infrastructure.Remote;
+
+using Assembly.Tests.Support;
 
 namespace Assembly.Tests.Infrastructure.Agents;
 

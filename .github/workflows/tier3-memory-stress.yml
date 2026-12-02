@@ -1,0 +1,84 @@
+# On-demand Tier 3 .NET scale/stress (Tier=Heavy) and in-process backend memory soak (Tier=Memory) suites.
+# Excluded from default PR CI (ci.yml) so PR checks stay fast; dispatch manually when auditing scale, timeouts,
+# or memory/watcher leak regressions.
+name: tier3-memory-stress
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: Which Tier 3 .NET suite to run
+        type: choice
+        default: all
+        options:
+          - all
+          - heavy
+          - memory
+jobs:
+  heavy:
+    if: ${{ inputs.suite == 'all' || inputs.suite == 'heavy' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: dotnet
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet build -warnaserror
+      - run: dotnet test Assembly.Tests --no-build --filter "Tier=Heavy" --logger "trx;LogFileName=tier3-heavy.trx" --results-directory TestResults -- RunConfiguration.TreatNoTestsAsError=true
+      - name: Tier 3A Heavy durations
+        if: ${{ !cancelled() }}
+        run: |
+          {
+            echo "### Tier 3A Heavy .NET tests"
+            echo
+            echo "| Seconds | Test |"
+            echo "| ---: | --- |"
+            grep -h '<UnitTestResult ' TestResults/tier3-heavy.trx \
+              | sed -nE 's/.* testName="([^"]*)".* duration="([0-9:.]+)".*/\2 \1/p' \
+              | awk '{ split($1, t, ":"); s = t[1] * 3600 + t[2] * 60 + t[3]; $1 = ""; sub(/^ /, ""); printf "%.3f\t%s\n", s, $0 }' \
+              | sort -t"$(printf '\t')" -k1,1nr \
+              | awk -F'\t' '{ gsub(/\|/, "\\|", $2); print "| " $1 " | `" $2 "` |" }'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: dotnet-tier3-heavy-results
+          path: dotnet/TestResults/tier3-heavy.trx
+          retention-days: 14
+  memory:
+    if: ${{ inputs.suite == 'all' || inputs.suite == 'memory' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: dotnet
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet build -warnaserror
+      - run: dotnet test Assembly.Tests --no-build --filter "Tier=Memory" --logger "trx;LogFileName=tier3-memory.trx" --results-directory TestResults -- RunConfiguration.TreatNoTestsAsError=true
+      - name: Tier 3B Memory soak durations
+        if: ${{ !cancelled() }}
+        run: |
+          {
+            echo "### Tier 3B Memory soak .NET tests"
+            echo
+            echo "| Seconds | Test |"
+            echo "| ---: | --- |"
+            grep -h '<UnitTestResult ' TestResults/tier3-memory.trx \
+              | sed -nE 's/.* testName="([^"]*)".* duration="([0-9:.]+)".*/\2 \1/p' \
+              | awk '{ split($1, t, ":"); s = t[1] * 3600 + t[2] * 60 + t[3]; $1 = ""; sub(/^ /, ""); printf "%.3f\t%s\n", s, $0 }' \
+              | sort -t"$(printf '\t')" -k1,1nr \
+              | awk -F'\t' '{ gsub(/\|/, "\\|", $2); print "| " $1 " | `" $2 "` |" }'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: dotnet-tier3-memory-results
+          path: dotnet/TestResults/tier3-memory.trx
+          retention-days: 14

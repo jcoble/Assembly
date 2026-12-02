@@ -27,6 +27,9 @@ internal sealed partial class FilesFeature(SessionStore sessions, FileOwner owne
     private readonly FileObservations observations = new();
     private readonly SearchRun searches = new();
 
+    internal int ActiveObservationCount => observations.ActiveCount;
+    internal int ActiveSearchCount => searches.ActiveCount;
+
     public void Register(ICallRegistry calls)
     {
         RegisterScopes(calls);

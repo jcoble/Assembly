@@ -11,10 +11,11 @@ using Assembly.Engine.Sessions;
 using Assembly.Infrastructure.Engine.Sessions;
 using Assembly.Infrastructure.Git;
 using Assembly.Infrastructure.Projects;
-using Assembly.Tests.Draft.Base.Chat;
 using Assembly.Tests.Features.Chat.Sessions;
 using Assembly.Tests.Infrastructure.Http;
 using Assembly.Tests.Infrastructure.Remote;
+
+using Assembly.Tests.Support;
 
 namespace Assembly.Tests.Infrastructure.Socket;
 

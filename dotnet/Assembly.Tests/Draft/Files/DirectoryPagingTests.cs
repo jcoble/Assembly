@@ -1,6 +1,8 @@
 using Assembly.Application.Common.Calls;
 using Assembly.Infrastructure.Chat.Files;
 
+using Assembly.Tests.Support;
+
 namespace Assembly.Tests.Draft.Files;
 
 public sealed class DirectoryPagingTests
@@ -38,5 +40,32 @@ public sealed class DirectoryPagingTests
         var failed = await Assert.ThrowsAsync<CallFailed>(() => DirectoryListing.ListAsync(folder.Root, "", false,
             CancellationToken.None, cursor: first.NextCursor));
         Assert.Contains("cursor_changed", failed.Message);
+    }
+
+    [Fact]
+    public async Task Git_internal_maintenance_files_do_not_invalidate_directory_generation()
+    {
+        Assert.True(DirectoryGeneration.IsGitInternalPath(".git/objects/maintenance.lock"));
+        Assert.True(DirectoryGeneration.IsGitInternalPath("sub/.git/index.lock"));
+        Assert.True(DirectoryGeneration.IsGitInternalPath(".git", includeGitDirectory: true));
+        Assert.False(DirectoryGeneration.IsGitInternalPath(".git", includeGitDirectory: false));
+        Assert.False(DirectoryGeneration.IsGitInternalPath(".gitignore", includeGitDirectory: true));
+        Assert.False(DirectoryGeneration.IsGitInternalPath("docs/PROGRAM.md", includeGitDirectory: true));
+
+        using var folder = new GitFolder("src/a.txt");
+        using var lease = DirectoryGeneration.Shared.Observe(folder.Root);
+        var before = lease.Generation;
+        var lockFile = Path.Combine(folder.Root, ".git", "objects", "maintenance.lock");
+        await File.WriteAllTextAsync(lockFile, "lock");
+        File.Delete(lockFile);
+
+        var listing = await DirectoryListing.ListAsync(folder.Root, "", false, CancellationToken.None);
+        Assert.Single(listing.Entries, entry => entry.Name == "src");
+        Assert.Equal(before, lease.Generation);
+
+        var changed = lease.ChangedAsync(before, CancellationToken.None);
+        await File.WriteAllTextAsync(Path.Combine(folder.Root, "working-file.txt"), "real");
+        await changed.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.NotEqual(before, lease.Generation);
     }
 }

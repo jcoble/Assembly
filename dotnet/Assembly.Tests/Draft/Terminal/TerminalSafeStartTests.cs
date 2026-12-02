@@ -2,6 +2,8 @@ using Assembly.Application.Common.Calls;
 using Assembly.Application.Common.Terminals;
 using Assembly.Application.Features.Terminal;
 
+using Assembly.Tests.Support;
+
 namespace Assembly.Tests.Draft.Terminal;
 
 public sealed class TerminalSafeStartTests : IDisposable

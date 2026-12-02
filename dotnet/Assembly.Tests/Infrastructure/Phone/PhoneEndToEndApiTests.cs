@@ -63,10 +63,18 @@ public sealed class PhoneEndToEndApiTests
 
         // Open /phone/v1/live, watch sessionId, then commit rows into LiveHub and assert live frames + GET /chat projection.
         using var liveWs = await h.ConnectWsAsync("/phone/v1/live", token);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        Assert.Contains("\"open\"", await PhoneServerHarness.ReceiveTextAsync(liveWs, timeout.Token));
-        var watchBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { type = "watch", ownedId = sessionId }));
-        await liveWs.SendAsync(watchBytes, WebSocketMessageType.Text, endOfMessage: true, timeout.Token);
+        using var liveTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        Assert.Contains("\"open\"", await PhoneServerHarness.ReceiveTextAsync(liveWs, liveTimeout.Token));
+        var watched = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnWatched(string? id) { if (id == sessionId) watched.TrySetResult(); }
+        h.Host.Sockets!.Watched += OnWatched;
+        try
+        {
+            var watchBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { type = "watch", ownedId = sessionId }));
+            await liveWs.SendAsync(watchBytes, WebSocketMessageType.Text, endOfMessage: true, liveTimeout.Token);
+            await watched.Task.WaitAsync(liveTimeout.Token);
+        }
+        finally { h.Host.Sockets.Watched -= OnWatched; }
 
         var now = h.Time.GetUtcNow().ToUnixTimeMilliseconds();
         var batch = new RowBatch();
@@ -85,7 +93,7 @@ public sealed class PhoneEndToEndApiTests
         var sawFinal = false;
         while (!sawDelta || !sawFinal)
         {
-            var frame = await PhoneServerHarness.ReceiveTextAsync(liveWs, timeout.Token);
+            var frame = await PhoneServerHarness.ReceiveTextAsync(liveWs, liveTimeout.Token);
             Assert.NotNull(frame);
             if (frame!.Contains("\"chatDelta\"") && frame.Contains("\"Hi \"")) sawDelta = true;
             if (frame.Contains("\"chat\"") && frame.Contains("\"Hi there\"")) sawFinal = true;
@@ -166,12 +174,13 @@ public sealed class PhoneEndToEndApiTests
         var terminalId = (await termStart.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("terminalId").GetString()!;
         using (var termWs = await h.ConnectWsAsync($"/phone/v1/terminals/{terminalId}/stream", token))
         {
-            var scrollback = await PhoneServerHarness.ReceiveTextAsync(termWs, timeout.Token);
+            using var termTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var scrollback = await PhoneServerHarness.ReceiveTextAsync(termWs, termTimeout.Token);
             Assert.Contains("\"scrollback\"", scrollback);
             var inputFrame = Encoding.UTF8.GetBytes("""{"input":"echo hi\n"}""");
-            await termWs.SendAsync(inputFrame, WebSocketMessageType.Text, true, timeout.Token);
+            await termWs.SendAsync(inputFrame, WebSocketMessageType.Text, true, termTimeout.Token);
             h.Pty.Started[0].Emit("hi\r\n"u8.ToArray());
-            var outputFrame = await PhoneServerHarness.ReceiveTextAsync(termWs, timeout.Token);
+            var outputFrame = await PhoneServerHarness.ReceiveTextAsync(termWs, termTimeout.Token);
             Assert.Contains("\"output\"", outputFrame);
             Assert.Contains("hi\\r\\n", outputFrame);
         }

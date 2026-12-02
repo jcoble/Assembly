@@ -1,6 +1,6 @@
 using Assembly.Application.Common.Topics;
 
-namespace Assembly.Tests.Draft.Terminal;
+namespace Assembly.Tests.Support;
 
 /// <summary>Every publish, in order, and a wait for the one a test expects.</summary>
 internal sealed class RecordingTopics : ITopics

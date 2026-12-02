@@ -10,10 +10,10 @@ using Assembly.Infrastructure.Chat.SourceControl;
 using Assembly.Infrastructure.Engine.Sessions;
 using Assembly.Infrastructure.Git;
 using Assembly.Infrastructure.Projects;
-using Assembly.Tests.Draft.Base.Chat;
-using Assembly.Tests.Draft.SourceControl;
 using Assembly.Tests.Infrastructure.Http;
 using Assembly.Tests.Infrastructure.Remote;
+
+using Assembly.Tests.Support;
 
 namespace Assembly.Tests.Features.GitHub;
 

@@ -75,13 +75,14 @@ internal sealed class SshUpdateProcess(TimeProvider time)
                 try { await process.WaitForExitAsync(cleanup.Token); }
                 catch (OperationCanceledException) { cleanupConfirmed = false; }
             }
-            ProcessGroup.Kill(process.Id);
+            var killedPids = ProcessGroup.KillTree(process.Id);
             try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
             catch (InvalidOperationException) { }
             await process.WaitForExitAsync(CancellationToken.None);
             // Remote cleanup may close inherited streams: it must precede the final drain join.
             if (remoteChildren is not null) await remoteChildren.DisposeAsync();
             await Task.WhenAll(stdout, stderr);
+            await ProcessGroup.WaitExitedAsync(killedPids, TimeSpan.FromSeconds(5));
         }
         if (!cleanupConfirmed) throw Failure("remote_cleanup_unconfirmed");
         caller.ThrowIfCancellationRequested(); hostStop.ThrowIfCancellationRequested();

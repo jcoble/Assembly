@@ -89,6 +89,7 @@ public sealed class MirrorWindowTests
     }
 
     [Fact]
+    [Trait("Tier", "Heavy")]
     public async Task Mirror_retention_is_bounded_by_its_own_window_ack()
     {
         await using var h = new TwoHosts(windowCalls: true); await h.Start(); await h.StartMirror();

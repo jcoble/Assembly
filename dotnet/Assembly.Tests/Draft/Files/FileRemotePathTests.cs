@@ -13,6 +13,8 @@ using Assembly.Tests.Draft.Base.Chat;
 using Assembly.Infrastructure.Chat.Files;
 using Assembly.Tests.Infrastructure.Remote;
 
+using Assembly.Tests.Support;
+
 namespace Assembly.Tests.Draft.Files;
 
 /// <summary>A path target whose machine is a saved machine's name goes to that machine's backend over its files relay,

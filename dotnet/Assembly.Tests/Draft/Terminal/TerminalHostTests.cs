@@ -5,6 +5,8 @@ using Assembly.Application.Common.Calls;
 using Assembly.Application.Features.Terminal;
 using Microsoft.Extensions.Time.Testing;
 
+using Assembly.Tests.Support;
+
 namespace Assembly.Tests.Draft.Terminal;
 
 public sealed class TerminalHostTests : IAsyncDisposable

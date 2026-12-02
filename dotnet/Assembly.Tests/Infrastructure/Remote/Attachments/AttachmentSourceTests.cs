@@ -12,7 +12,8 @@ using Assembly.Infrastructure.Chat;
 using Assembly.Infrastructure.Chat.Attachments;
 using Assembly.Infrastructure.Engine.Sessions;
 using Assembly.Infrastructure.Machines;
-using Assembly.Tests.Draft.Base.Chat;
+
+using Assembly.Tests.Support;
 
 namespace Assembly.Tests.Infrastructure.Remote.Attachments;
 

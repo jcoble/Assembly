@@ -10,6 +10,8 @@ using Assembly.Infrastructure.Git;
 using Assembly.Infrastructure.Persistence;
 using TopicSet = Assembly.Infrastructure.Topics.Topics;
 
+using Assembly.Tests.Support;
+
 namespace Assembly.Tests.Draft.SourceControl;
 
 public sealed partial class GitSessionOperationsTests

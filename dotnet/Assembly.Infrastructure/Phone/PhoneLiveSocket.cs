@@ -104,7 +104,9 @@ internal sealed class PhoneLiveSocket(
             var sendLoop = PumpOutgoingAsync(socket, outgoing.Reader, stop.Token);
             var receiveLoop = PumpIncomingAsync(socket, ownedId =>
             {
-                lock (watchedLock) watchedSession = ownedId ?? defaultOrchestrator;
+                string? active;
+                lock (watchedLock) active = watchedSession = ownedId ?? defaultOrchestrator;
+                sockets.NotifyWatched(active);
             }, recvStop.Token);
             await Task.WhenAny(sendLoop, receiveLoop);
             await stop.CancelAsync();

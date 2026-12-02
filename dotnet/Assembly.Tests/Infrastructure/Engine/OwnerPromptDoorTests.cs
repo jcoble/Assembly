@@ -13,9 +13,10 @@ using Assembly.Application.Features.Chat.Attachments;
 using Assembly.Application.Features.Chat.Sessions;
 using Assembly.Infrastructure.Chat.Attachments;
 using Assembly.Infrastructure.Engine;
-using Assembly.Tests.Draft.Base.Chat;
 using Assembly.Tests.Engine;
 using Topics = Assembly.Infrastructure.Topics.Topics;
+
+using Assembly.Tests.Support;
 
 namespace Assembly.Tests.Infrastructure.Engine;
 

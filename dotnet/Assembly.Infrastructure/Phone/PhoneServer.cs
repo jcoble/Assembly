@@ -37,6 +37,10 @@ internal sealed class PhoneSocketTracker : IDisposable
 
     public CancellationToken Stopping => _stopping.Token;
 
+    internal event Action<string?>? Watched;
+
+    internal void NotifyWatched(string? sessionId) => Watched?.Invoke(sessionId);
+
     public IDisposable Track(WebSocket socket, CancellationTokenSource stop)
     {
         var entry = (socket, stop);
@@ -112,6 +116,7 @@ internal sealed class PhoneServer : IAsyncDisposable
 
     public Uri Address { get; }
     internal PhoneFilesGitHandlers FilesGit { get; }
+    internal PhoneSocketTracker Sockets => _sockets;
 
     private PhoneServer(WebApplication app, Uri address, PhoneSocketTracker sockets, PhonePush? push, PhoneFilesGitHandlers filesGit)
     {
