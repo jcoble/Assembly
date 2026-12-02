@@ -6,12 +6,14 @@ namespace Assembly.Tests.Infrastructure.Remote;
 
 public sealed class RemoteReleaseTrustTests
 {
+    private const string LegacyTauriPublicKey = "RWQZvQJuc5RPnp9xO8+V9ppE3cCiodEFHPYqJpIMMVRhAnaxo0udp8xh";
+
     private static byte[] Fixture(string name) => File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Infrastructure/Remote/Install/Fixtures", name));
 
     [Fact]
     public void Accepts_a_real_signature_the_old_pipeline_published_with_the_pinned_key()
     {
-        RemoteReleaseTrust.Verify(Fixture("old-release.download.json"), Fixture("old-release.download.json.sig"));
+        RemoteReleaseTrust.Verify(Fixture("old-release.download.json"), Fixture("old-release.download.json.sig"), LegacyTauriPublicKey);
     }
 
     [Fact]
@@ -19,7 +21,7 @@ public sealed class RemoteReleaseTrustTests
     {
         var data = Fixture("old-release.download.json");
         data[20] ^= 1;
-        var failed = Assert.Throws<CallFailed>(() => RemoteReleaseTrust.Verify(data, Fixture("old-release.download.json.sig")));
+        var failed = Assert.Throws<CallFailed>(() => RemoteReleaseTrust.Verify(data, Fixture("old-release.download.json.sig"), LegacyTauriPublicKey));
         Assert.Equal("release_untrusted", failed.Reason);
     }
 
@@ -83,6 +85,20 @@ public sealed class RemoteReleaseTrustTests
 
         payload[0] ^= 1;
         var failed = Assert.Throws<CallFailed>(() => RemoteReleaseTrust.Verify(payload, signature, publicKey));
+        Assert.Equal("release_untrusted", failed.Reason);
+    }
+
+    [Fact]
+    public void Accepts_a_real_signature_made_with_the_current_pinned_signing_key()
+    {
+        var payload = Encoding.UTF8.GetBytes("assembly-pinned-signing-key-check\n");
+        var signature = Encoding.UTF8.GetBytes(
+            "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIGFzc2VtYmx5IHNlY3JldCBrZXkKUlVSKzRSZWtCN1czdSthQkZ2K2poaWhMdUZScjhERUdnQkxoV3VWOVlmZWVIeXIrQjdCTHhGY2I2M2xxdy9vUmdFVjB2OXk2OThDKzIrcXpsdk95dHgrdFAweEJONHJnVGc0PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MTU4NTMzCWZpbGU6a2V5LWNoZWNrLnR4dAp6dXBvcUZkckoydk94ZmpsemJDdnlLUFRXeDk2VjdTbjBrUG4wblFXVWJPUi9mazUzMDJXNEVhcnFyS29kdExLQzZpbFlGbk5CVCtycnl0MzJHV3VCQT09Cg==");
+
+        RemoteReleaseTrust.Verify(payload, signature);
+
+        payload[0] ^= 1;
+        var failed = Assert.Throws<CallFailed>(() => RemoteReleaseTrust.Verify(payload, signature));
         Assert.Equal("release_untrusted", failed.Reason);
     }
 }
