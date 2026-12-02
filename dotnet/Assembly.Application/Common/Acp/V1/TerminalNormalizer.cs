@@ -137,7 +137,8 @@ internal sealed class TerminalNormalizer
     private void EnsureToolAnchor(string sessionId, string toolCallId, string terminalId,
         JsonObject tool, bool isCreation, List<SessionNotification> after)
     {
-        var alreadyInContent = tool["content"] is JsonArray existing
+        var existing = tool["content"] as JsonArray;
+        var alreadyInContent = existing is not null
             && existing.OfType<JsonObject>().Any(item => Text(item, "type") == "terminal" && Text(item, "terminalId") == terminalId);
 
         bool newlyAttached;
@@ -148,11 +149,11 @@ internal sealed class TerminalNormalizer
             newlyAttached = set.Add(terminalId);
         }
 
-        if (alreadyInContent || !newlyAttached) return;
+        if (alreadyInContent || (!newlyAttached && existing is null)) return;
 
         JsonNode reference = new JsonObject { ["type"] = "terminal", ["terminalId"] = terminalId };
-        if (tool["content"] is JsonArray content)
-            content.Add(reference);
+        if (existing is not null)
+            existing.Add(reference);
         else if (isCreation)
             tool["content"] = new JsonArray(reference);
         else

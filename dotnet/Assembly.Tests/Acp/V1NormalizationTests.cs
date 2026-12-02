@@ -403,6 +403,46 @@ public sealed class V1NormalizationTests
         Assert.Equal(1, normalizedMeta.GetProperty("_meta").GetProperty("extra").GetInt32());
     }
 
+    [Fact]
+    public void Terminal_anchor_is_reattached_when_followup_tool_update_replaces_content_array()
+    {
+        var normalizer = new UpdateNormalizer(new SessionNormalizer(), new SubagentNormalizer(), new TerminalNormalizer());
+
+        using var initial = JsonDocument.Parse("""
+            {
+              "sessionUpdate": "tool_call",
+              "toolCallId": "cmd-anchor",
+              "title": "Run make",
+              "kind": "execute",
+              "status": "in_progress",
+              "_meta": { "terminal_info": { "terminal_id": "term-anchor", "command": "make" } }
+            }
+            """);
+        var initialOut = normalizer.Normalize(new SessionNotification("s1", initial.RootElement.Clone()));
+        var initialTool = Assert.Single(initialOut, u => u.Kind == "tool_call_update");
+        Assert.Contains(initialTool.Update.GetProperty("content").EnumerateArray(),
+            item => item.GetProperty("type").GetString() == "terminal"
+                && item.GetProperty("terminalId").GetString() == "term-anchor");
+
+        using var followup = JsonDocument.Parse("""
+            {
+              "sessionUpdate": "tool_call_update",
+              "toolCallId": "cmd-anchor",
+              "status": "completed",
+              "content": [{ "type": "content", "content": { "type": "text", "text": "done" } }],
+              "_meta": { "terminal_exit": { "terminal_id": "term-anchor", "exit_code": 0 } }
+            }
+            """);
+        var followupOut = normalizer.Normalize(new SessionNotification("s1", followup.RootElement.Clone()));
+        Assert.DoesNotContain(followupOut, u => u.Kind == "tool_call_content_chunk");
+        var followupTool = Assert.Single(followupOut, u => u.Kind == "tool_call_update");
+        var content = followupTool.Update.GetProperty("content").EnumerateArray().ToList();
+        Assert.Contains(content, item => item.GetProperty("type").GetString() == "content"
+            && item.GetProperty("content").GetProperty("text").GetString() == "done");
+        Assert.Contains(content, item => item.GetProperty("type").GetString() == "terminal"
+            && item.GetProperty("terminalId").GetString() == "term-anchor");
+    }
+
     private sealed class UtilityLink : IAgentLink
     {
         private readonly TaskCompletionSource _exit = new(TaskCreationOptions.RunContinuationsAsynchronously);
