@@ -172,9 +172,40 @@ internal sealed class Foreground : IDisposable
         return waiting;
     }
 
+    /// <summary>
+    /// Atomically begins cancelling only if this foreground is currently running; returns <see langword="null"/>
+    /// without mutating <c>_cancelRequested</c> or cancelling <c>_work</c> when idle.
+    /// </summary>
+    public TaskCompletionSource? TryCancelling()
+    {
+        lock (_gate)
+        {
+            if (!_active && _pending.Count == 0) return null;
+            TaskCompletionSource waiting = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            _cancelRequested = true;
+            if (_closed is not null) waiting.TrySetException(_closed);
+            else
+            {
+                _cancels.Add(waiting);
+                _work.Cancel();
+            }
+            return waiting;
+        }
+    }
+
     public void RemoveCancel(TaskCompletionSource waiting)
     {
         lock (_gate) _cancels.Remove(waiting);
+    }
+
+    internal void CompleteCancels()
+    {
+        lock (_gate)
+        {
+            _cancelRequested = false;
+            foreach (var cancel in _cancels) cancel.TrySetResult();
+            _cancels.Clear();
+        }
     }
 
     public void Close(Exception error)
@@ -200,7 +231,7 @@ internal sealed class Foreground : IDisposable
         {
             if (pending.MessageId is not { } id || !_messages.TryGetValue(id, out var boundary) || boundary.End is not { } end)
                 continue;
-            pending.Ended.TrySetResult(new PromptResult(id, end.StopReason ?? "end_turn", end.Error, end.ReportedUsage));
+            pending.Ended.TrySetResult(new PromptResult(id, end.StopReason ?? "end_turn", end.Error, end.Usage));
             _pending.Remove(pending);
         }
         Prune();

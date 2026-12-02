@@ -18,7 +18,7 @@ public sealed class JsonRpcException(int code, string message, JsonElement? data
     {
         var code = error.TryGetProperty("code", out var c) && c.TryGetInt32(out var n) ? n : InternalError;
         var message = error.TryGetProperty("message", out var m) ? m.GetString() ?? "" : "";
-        // Claude's adapter puts the useful part in data.details ("Internal error" alone says nothing).
+        // Some adapters put the useful part in data.details ("Internal error" alone says nothing).
         if (error.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Object
             && data.TryGetProperty("details", out var details) && details.ValueKind == JsonValueKind.String)
             message = $"{message}: {details.GetString()}";

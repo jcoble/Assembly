@@ -50,7 +50,7 @@ internal sealed class AcpUtilityModel
             var permissions = new UtilityPermissions();
             link = _startDescriptor(descriptor, temp, permissions);
             disposed = false;
-            await link.Client.InitializeAsync(new("Assembly utility", "1"), lifetime.Token);
+            await link.Client.InitializeAsync(new("Assembly utility", "1"), false, descriptor.VendorFamily, lifetime.Token);
             session = (await link.Client.NewSessionAsync(new(temp, []), lifetime.Token)).SessionId;
             if (string.IsNullOrWhiteSpace(session)) throw new InvalidDataException("No utility session id.");
             var output = new AcpUtilityOutput(session);

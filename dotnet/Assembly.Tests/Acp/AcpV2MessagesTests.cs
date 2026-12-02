@@ -36,11 +36,10 @@ public sealed class AcpV2MessagesTests
 
     [Theory]
     [InlineData(CodexInitialize, SteerRoute.SteeringCall)]
-    [InlineData("""{"protocolVersion":2,"capabilities":{"_meta":{"claudeCode":{"promptQueueing":true}}}}""", SteerRoute.PromptQueue)]
-    [InlineData("""{"protocolVersion":2,"info":{"name":"@agentclientprotocol/claude-agent-acp","version":"0.110.1"},"capabilities":{"session":{"prompt":{"image":{}}}},"_meta":{"authStatus":{}}}""", SteerRoute.PromptQueue)]
-    [InlineData("""{"protocolVersion":2,"capabilities":{"_meta":{"claudeCode":{"promptQueueing":true}}},"_meta":{"steering":{"supported":true}}}""", SteerRoute.SteeringCall)]
-    [InlineData("""{"protocolVersion":2,"capabilities":{"_meta":{"claudeCode":{"promptQueueing":false}}}}""", SteerRoute.None)]
-    [InlineData("""{"protocolVersion":2,"info":{"name":"@agentclientprotocol/claude-agent-acp","version":"0.110.1"},"capabilities":{"_meta":{"claudeCode":{"promptQueueing":false}}}}""", SteerRoute.None)]
+    [InlineData("""{"protocolVersion":2,"capabilities":{},"_meta":{"steering":{"supported":true,"route":"promptQueue"}}}""", SteerRoute.PromptQueue)]
+    [InlineData("""{"protocolVersion":2,"capabilities":{},"_meta":{"steering":{"supported":true}}}""", SteerRoute.SteeringCall)]
+    [InlineData("""{"protocolVersion":2,"capabilities":{},"_meta":{"steering":{"supported":false}}}""", SteerRoute.None)]
+    [InlineData("""{"protocolVersion":2,"capabilities":{}}""", SteerRoute.None)]
     public void Steering_route_follows_what_initialize_advertises(string line, SteerRoute expected)
     {
         var response = JsonSerializer.Deserialize(line, AcpJsonContext.Default.InitializeResponse)!;
@@ -75,10 +74,14 @@ public sealed class AcpV2MessagesTests
     [Fact]
     public void Observed_protocol_2_quota_metadata_preserves_turn_token_counts()
     {
-        var state = JsonSerializer.Deserialize("""{"state":"idle","stopReason":"end_turn","_meta":{"quota":{"token_count":{"totalTokens":14601,"inputTokens":2308,"cachedInputTokens":12288,"cacheWriteInputTokens":0,"outputTokens":5,"reasoningOutputTokens":0}}}}""",
-            AcpJsonContext.Default.StateUpdate)!;
-        Assert.Equal((2308L, 5L, 12288L, 0L), (state.ReportedUsage!.InputTokens, state.ReportedUsage.OutputTokens,
-            state.ReportedUsage.CachedReadTokens, state.ReportedUsage.CachedWriteTokens));
+        var normalizer = new AcpTranscriptNormalizer();
+        using var init = JsonDocument.Parse(CodexInitialize);
+        normalizer.ObserveInitialize(init.RootElement);
+        using var raw = JsonDocument.Parse("""{"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn","_meta":{"quota":{"token_count":{"totalTokens":14601,"inputTokens":2308,"cachedInputTokens":12288,"cacheWriteInputTokens":0,"outputTokens":5,"reasoningOutputTokens":0}}}}""");
+        var normalized = normalizer.NormalizeUpdate(new SessionNotification("s", raw.RootElement.Clone()))!;
+        var state = normalized.Update.Deserialize(AcpJsonContext.Default.StateUpdate)!;
+        Assert.Equal((2308L, 5L, 12288L, 0L), (state.Usage!.InputTokens, state.Usage.OutputTokens,
+            state.Usage.CachedReadTokens, state.Usage.CachedWriteTokens));
     }
 
 }

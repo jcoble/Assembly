@@ -30,10 +30,11 @@ internal sealed class FakeLink : IAgentLink
         bool images = false)
     {
         var initialize = await ReadAsync("initialize");
+        var info = promptQueueing ? "\"info\":{\"name\":\"@agentclientprotocol/claude-agent-acp\",\"version\":\"0.110.1\"}," : "";
         var steering = canSteer ? "\"steering\":{\"supported\":true}" : "";
         var queueing = promptQueueing ? ",\"_meta\":{\"claudeCode\":{\"promptQueueing\":true}}" : "";
         var session = images ? "{\"prompt\":{\"image\":{}}}" : "{}";
-        await _agent.ReplyAsync(initialize, $$$"""{"protocolVersion":2,"capabilities":{"session":{{{session}}}{{{queueing}}}},"authMethods":[],"_meta":{{{{steering}}}}}""");
+        await _agent.ReplyAsync(initialize, $$$"""{"protocolVersion":2,{{{info}}}"capabilities":{"session":{{{session}}}{{{queueing}}}},"authMethods":[],"_meta":{{{{steering}}}}}""");
         return await OpenAsync(acpSessionId, configOptions);
     }
 

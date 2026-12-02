@@ -152,6 +152,25 @@ public sealed class SessionInitialConfigTests : IDisposable
         Assert.Equal(2, saved.Count);
     }
 
+    [Fact]
+    public void Confirm_model_selection_and_set_config_choice_clear_pending_model_for_v2_configId_options()
+    {
+        StartOwningEngine();
+        const string v2Options = """[{"configId":"model","category":"model","type":"select","name":"Model","currentValue":"m2","options":[{"value":"m1","name":"M1"},{"value":"m2","name":"M2"}]}]""";
+        var s1 = _store.Create("claude", "repo");
+        _db.Writer.Write("test.pending.v2", scope => scope.Execute(
+            "INSERT INTO session_config(session_id, pending_model) VALUES($id, 'm1')", new SqlArg("$id", s1.SessionId)));
+        _store.ConfirmModelSelection(s1.SessionId, "model", "m2", v2Options);
+        Assert.Null(_store.Config(s1.SessionId).PendingModel);
+
+        var s2 = _store.Create("claude", "repo");
+        _db.Writer.Write("test.pending.v2.choice", scope => scope.Execute(
+            "INSERT INTO session_config(session_id, options, pending_model) VALUES($id, $opts, 'm1')",
+            new SqlArg("$id", s2.SessionId), new SqlArg("$opts", v2Options)));
+        _store.SetConfigChoice(s2.SessionId, "model", "m2");
+        Assert.Null(_store.Config(s2.SessionId).PendingModel);
+    }
+
     private long Count(string table) => _db.QueryFirst("SELECT COUNT(*) FROM " + table, row => row.Long(0), CancellationToken.None);
     private sealed class Observer : IEngineSessions
     {
