@@ -273,7 +273,7 @@ impl SessionPane {
                                 Button::new("empty:start-thread")
                                     .primary()
                                     .icon(IconName::Plus)
-                                    .label("Start a new thread")
+                                    .label("Start a new session")
                                     .on_click(
                                         cx.listener(|_, _, _, cx| cx.emit(NewThreadRequested)),
                                     ),

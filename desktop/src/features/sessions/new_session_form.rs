@@ -257,14 +257,14 @@ impl NewSessionForm {
     /// Plain-English guidance shown when the selected machine has zero enabled providers.
     pub(super) fn missing_provider_prompt(&self) -> SharedString {
         if !self.all_agents.is_empty() {
-            return "All providers on this machine are turned off. Enable one in Settings to start a thread.".into();
+            return "All providers on this machine are turned off. Enable one in Settings to start a session.".into();
         }
         match self.machine.as_deref().filter(|name| !name.is_empty()) {
             Some(remote) => format!(
-                "No providers installed on {remote}. Install or enable one in Settings to start a thread."
+                "No providers installed on {remote}. Install or enable one in Settings to start a session."
             )
             .into(),
-            None => "Set up an AI provider in Settings to start a thread.".into(),
+            None => "Set up an AI provider in Settings to start a session.".into(),
         }
     }
 

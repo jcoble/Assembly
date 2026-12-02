@@ -129,7 +129,7 @@ fn pressing_enter_with_empty_agents_shows_gentle_prompt_instead_of_swallowing_en
     let error = composer.read_with(cx, |composer, _| composer.error_text().cloned());
     assert_eq!(
         error.as_ref().map(|s| s.as_ref()),
-        Some("Set up an AI provider in Settings to start a thread.")
+        Some("Set up an AI provider in Settings to start a session.")
     );
     assert!(
         !client

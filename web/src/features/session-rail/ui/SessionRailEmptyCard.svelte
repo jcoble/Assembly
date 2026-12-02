@@ -29,9 +29,9 @@
   data-testid="rail-empty-action-card"
 >
   {#if hasReadyProvider}
-    <p class="text-[12px] font-medium text-[var(--color-text-2)]">No conversations yet.</p>
+    <p class="text-[12px] font-medium text-[var(--color-text-2)]">No sessions yet.</p>
     <button type="button" class="action-btn" onclick={onNewSession}>
-      + Start a thread
+      + Start a session
     </button>
   {:else}
     <p class="text-[12px] font-medium text-[var(--color-text-2)]">
