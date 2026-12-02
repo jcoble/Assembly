@@ -12,6 +12,7 @@ export {
   hasNativeHostIpc,
   invokeBrowserHostCommand,
   notifyProviderSignedIn,
+  notifyProvidersChanged,
   openExternalUrl,
   openNativeNewSession,
   postHybridIpc,

@@ -14,14 +14,18 @@ internal sealed class AcpUtilityModel
     private readonly Func<string?> _readUtilityModel;
     private readonly TimeProvider _time;
     private readonly TextWriter _log;
-    private readonly Func<AgentCommand, IPermissionPolicy, IAgentLink> _start;
+    private readonly Func<AgentDescriptor, string, IPermissionPolicy, IAgentLink> _startDescriptor;
 
     internal AcpUtilityModel(IReadOnlyList<AgentDescriptor> agents, Func<string?> readUtilityModel, TimeProvider time, TextWriter log)
-        : this(agents, readUtilityModel, time, log, (command, policy) => AgentConnection.Start(command, policy, TranscriptLog.Discard())) { }
+        : this(agents, readUtilityModel, time, log, (descriptor, temp, policy) => AgentConnection.Start(descriptor.ToCommand(temp), policy, TranscriptLog.Discard())) { }
 
     internal AcpUtilityModel(IReadOnlyList<AgentDescriptor> agents, Func<string?> readUtilityModel, TimeProvider time, TextWriter log,
         Func<AgentCommand, IPermissionPolicy, IAgentLink> start)
-    { _agents = agents; _readUtilityModel = readUtilityModel; _time = time; _log = log; _start = start; }
+        : this(agents, readUtilityModel, time, log, (descriptor, temp, policy) => start(descriptor.ToCommand(temp), policy)) { }
+
+    internal AcpUtilityModel(IReadOnlyList<AgentDescriptor> agents, Func<string?> readUtilityModel, TimeProvider time, TextWriter log,
+        Func<AgentDescriptor, string, IPermissionPolicy, IAgentLink> startDescriptor)
+    { _agents = agents; _readUtilityModel = readUtilityModel; _time = time; _log = log; _startDescriptor = startDescriptor; }
 
     public async Task<UtilityResult> CompleteAsync(string prompt, CancellationToken cancellationToken)
     {
@@ -44,7 +48,7 @@ internal sealed class AcpUtilityModel
         try
         {
             var permissions = new UtilityPermissions();
-            link = _start(descriptor.ToCommand(temp), permissions);
+            link = _startDescriptor(descriptor, temp, permissions);
             disposed = false;
             await link.Client.InitializeAsync(new("Assembly utility", "1"), lifetime.Token);
             session = (await link.Client.NewSessionAsync(new(temp, []), lifetime.Token)).SessionId;

@@ -100,6 +100,10 @@ export function notifyProviderSignedIn(): void {
   postHybridIpc({ t: 'provider_signed_in' });
 }
 
+export function notifyProvidersChanged(): void {
+  postHybridIpc({ t: 'providers_changed' });
+}
+
 /**
  * Opens an external `http://` or `https://` URL in the OS browser via the native GPUI host,
  * falling back to `window.open` only when running standalone outside the native host.

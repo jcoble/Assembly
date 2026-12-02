@@ -147,6 +147,9 @@ fn parses_slot_and_select_session_ipc_messages() {
     let signed_in: HybridIpcMessage =
         serde_json::from_str(r#"{"t":"provider_signed_in"}"#).unwrap();
     assert_eq!(signed_in, HybridIpcMessage::ProviderSignedIn);
+
+    let changed: HybridIpcMessage = serde_json::from_str(r#"{"t":"providers_changed"}"#).unwrap();
+    assert_eq!(changed, HybridIpcMessage::ProvidersChanged);
 }
 
 #[test]

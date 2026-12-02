@@ -366,6 +366,13 @@ impl NewSessionForm {
         }
     }
 
+    /// Reloads the selected machine's agents after custom or API-key providers change in Settings.
+    pub fn refresh_agents(&mut self, cx: &mut Context<Self>) {
+        if !self.starting && self.attempt.is_none() {
+            self.load_agents(cx);
+        }
+    }
+
     fn machine_route(&self, cx: &App) -> String {
         Machines::try_global(cx)
             .and_then(|machines| {

@@ -26,6 +26,34 @@ public static class AccountContext
         _ => null
     };
 
+    /// <summary>
+    /// Reserved built-in provider identifiers that custom providers may not overwrite or delete.
+    /// Kept in <see cref="AccountContext"/> so provider-ID matching stays inside the single allowed boundary.
+    /// </summary>
+    public static bool IsBuiltInProviderId(string? id)
+    {
+        var value = id?.Trim();
+        return string.Equals(value, "claude", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(value, "codex", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(value, "antigravity", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(value, "muse", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Validates a user-supplied custom ACP executable and arguments: rejects empty commands
+    /// and NUL/CR/LF control-character injection.
+    /// </summary>
+    public static bool IsSafeCustomExecutable(string? command, IReadOnlyList<string>? args)
+    {
+        if (string.IsNullOrWhiteSpace(command) || HasUnsafeControlChar(command)) return false;
+        var list = args ?? [];
+        foreach (var arg in list)
+            if (arg is null || HasUnsafeControlChar(arg)) return false;
+        return true;
+    }
+
+    private static bool HasUnsafeControlChar(string value) =>
+        value.IndexOfAny(['\0', '\r', '\n']) >= 0;
     /// <summary>Settings files that a read-only composer probe does not rewrite.</summary>
     public static (string Profile, string[] Project) CatalogueFiles(string vendorFamily) => vendorFamily switch
     {

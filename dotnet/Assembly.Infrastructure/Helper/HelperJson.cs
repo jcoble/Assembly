@@ -29,8 +29,6 @@ internal sealed record SetHelperKeyResult(bool HasKey);
 
 internal sealed record HelperTestResult(bool Ok, string Message);
 
-internal sealed record HelperSecretsFile(Dictionary<string, string> Keys);
-
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 [JsonSerializable(typeof(HelperEmptyArgs))]
 [JsonSerializable(typeof(HelperSettings))]
@@ -39,6 +37,5 @@ internal sealed record HelperSecretsFile(Dictionary<string, string> Keys);
 [JsonSerializable(typeof(SetHelperKeyArgs))]
 [JsonSerializable(typeof(SetHelperKeyResult))]
 [JsonSerializable(typeof(HelperTestResult))]
-[JsonSerializable(typeof(HelperSecretsFile))]
 [JsonSerializable(typeof(string))]
 internal sealed partial class HelperJson : JsonSerializerContext;

@@ -45,6 +45,14 @@ export interface MachineDto {
   updateCancellable?: boolean;
 }
 
+export interface OpenAiCompatibleConfigDto {
+  baseUrl: string;
+  models: string[];
+  defaultModel?: string | null;
+  preset?: string | null;
+  requiresKey?: boolean;
+}
+
 export interface MachineAgentDto {
   id: string;
   name: string;
@@ -52,6 +60,11 @@ export interface MachineAgentDto {
   accountContext?: string | null;
   providerTargetId?: string | null;
   icon?: string | null;
+  origin?: string | null;
+  isApiKey?: boolean | null;
+  hasKey?: boolean | null;
+  acpVersion?: number | null;
+  api?: OpenAiCompatibleConfigDto | null;
 }
 
 /** Subscribes to the .NET `machines` topic. */

@@ -95,14 +95,30 @@ internal sealed partial class RemoteMachine : IMachine, IAsyncDisposable
         {
             string? Field(string name) => item.ValueKind == JsonValueKind.Object && item.TryGetProperty(name, out var value)
                 && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+            bool? BoolField(string name) => item.ValueKind == JsonValueKind.Object && item.TryGetProperty(name, out var value)
+                && value.ValueKind is JsonValueKind.True or JsonValueKind.False ? value.GetBoolean() : null;
+            int? IntField(string name) => item.ValueKind == JsonValueKind.Object && item.TryGetProperty(name, out var value)
+                && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var number) ? number : null;
             var id = Field("id"); var name = Field("name"); var target = Field("targetId");
             var account = Field("accountContext"); var providerTarget = Field("providerTargetId");
             var icon = Field("icon");
+            var origin = Field("origin");
+            var isApiKey = BoolField("isApiKey");
+            var hasKey = BoolField("hasKey");
+            var acpVersion = IntField("acpVersion");
+            OpenAiCompatibleConfig? api = null;
+            if (item.ValueKind == JsonValueKind.Object && item.TryGetProperty("api", out var apiNode) && apiNode.ValueKind == JsonValueKind.Object)
+            {
+                try { api = apiNode.Deserialize(SessionsJson.Default.OpenAiCompatibleConfig); }
+                catch (JsonException) { throw new CallFailed("incompatible backend"); }
+            }
             if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(name) || target is null || target.Length != 64
                 || target.Any(c => c is not (>= '0' and <= '9' or >= 'a' and <= 'f'))
                 || !AccountContext.IsValid(account) || providerTarget != id + "/" + account)
                 throw new CallFailed("incompatible backend");
-            agents.Add(new(id, name, TargetPrefix + target, account, providerTarget, icon ?? Assembly.Application.Common.Acp.ProviderGlyph.Of(id)));
+            agents.Add(new(id, name, TargetPrefix + target, account, providerTarget,
+                icon ?? Assembly.Application.Common.Acp.ProviderGlyph.Of(id),
+                origin, isApiKey, hasKey, acpVersion, api));
         }
         await _socketSend.WaitAsync(cancellationToken);
         try

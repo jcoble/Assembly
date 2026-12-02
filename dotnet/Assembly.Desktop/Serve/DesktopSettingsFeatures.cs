@@ -1,17 +1,21 @@
 using Assembly.Application.Common;
+using Assembly.Application.Common.Acp;
 using Assembly.Application.Common.Agents;
 using Assembly.Application.Common.Calls;
 using Assembly.Application.Common.Database;
+using Assembly.Application.Common.Security;
 using Assembly.Application.Common.Topics;
 using Assembly.Application.Features.Chat.Sessions;
 using Assembly.Application.Features.Terminal;
 using Assembly.Infrastructure.Agents;
+using Assembly.Infrastructure.Agents.OpenAi;
 using Assembly.Infrastructure.Assistance;
 using Assembly.Infrastructure.Engine;
 using Assembly.Infrastructure.Fonts;
 using Assembly.Infrastructure.Helper;
 using Assembly.Infrastructure.Remote;
 using Assembly.Infrastructure.Resources;
+using Assembly.Infrastructure.Security;
 using Assembly.Infrastructure.SourceIntelligence;
 using Assembly.Infrastructure.Usage;
 
@@ -25,6 +29,7 @@ internal sealed class DesktopSettingsFeatures : IAsyncDisposable
     private readonly TextWriter _log;
     private readonly InstalledFontsFeature _fonts;
     private readonly HelperSecretStore _helperSecrets;
+    private readonly OsSecretStore _providerSecrets;
     private readonly HelperFeature _helper;
     private readonly UsageFeature _usage;
     private readonly AssistanceFeature _assistance;
@@ -32,6 +37,8 @@ internal sealed class DesktopSettingsFeatures : IAsyncDisposable
     private ResourcesFeature? _resources;
 
     public IUtilityModel UtilityModel => _helper;
+    public ISecretStore ProviderSecrets => _providerSecrets;
+    public OpenAiSessionStore OpenAiSessions { get; }
 
     public IFeature[] All
     {
@@ -59,6 +66,14 @@ internal sealed class DesktopSettingsFeatures : IAsyncDisposable
         _fonts = new InstalledFontsFeature(TimeProvider.System);
         var secretsPath = Path.Combine(home, "secrets", "helper-keys.json");
         _helperSecrets = new HelperSecretStore(secretsPath, TimeProvider.System, HelperSecretStore.ShouldUseOsKeyring(home));
+        var providerSecretsPath = Path.Combine(home, "secrets", "provider-keys.json");
+        _providerSecrets = new OsSecretStore(providerSecretsPath, TimeProvider.System, OsSecretStore.ShouldUseOsKeyring(home));
+        OpenAiSessions = new OpenAiSessionStore(home);
+        var adapterLauncher = launcher as AdapterLauncher;
+        adapterLauncher?.BindOpenAiRuntime(_providerSecrets, home, http, TimeProvider.System);
+        Func<AgentDescriptor, string, IPermissionPolicy, IAgentLink> startUtility = adapterLauncher is not null
+            ? (descriptor, temp, policy) => adapterLauncher.CreateLink(descriptor, temp, policy)
+            : (descriptor, temp, policy) => AgentConnection.Start(descriptor.ToCommand(temp), policy, TranscriptLog.Discard());
         Func<IReadOnlyList<AgentDescriptor>> readAgents = () => agentsFile is { } configured ? configured : launcher.Agents;
         _helper = new HelperFeature(
             db,
@@ -68,7 +83,7 @@ internal sealed class DesktopSettingsFeatures : IAsyncDisposable
             TimeProvider.System,
             hostStop,
             (agentId, model, prompt, ct) =>
-                new HelperCliRunner(readAgents(), TimeProvider.System, log).RunAsync(agentId, model, prompt, ct));
+                new HelperCliRunner(readAgents(), TimeProvider.System, log, startUtility).RunAsync(agentId, model, prompt, ct));
         _usage = new UsageFeature(db, http, readAgents, TimeProvider.System);
         _assistance = new AssistanceFeature(db, _helper, TimeProvider.System, hostStop);
     }
@@ -101,6 +116,7 @@ internal sealed class DesktopSettingsFeatures : IAsyncDisposable
         _resources?.Dispose();
         _usage.Dispose();
         _fonts.Dispose();
+        _providerSecrets.Dispose();
         _helperSecrets.Dispose();
     }
 }

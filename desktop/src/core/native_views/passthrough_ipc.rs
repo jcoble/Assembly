@@ -134,6 +134,8 @@ pub enum HybridIpcMessage {
     OpenExternalUrl { url: String },
     /// Sent by SvelteKit when an in-app provider sign-in finishes so an open GPUI draft refreshes its models.
     ProviderSignedIn,
+    /// Sent by SvelteKit when providers are added, edited, removed, or re-keyed so an open GPUI draft reloads its agent list.
+    ProvidersChanged,
     /// Drives the native embedded browser host (`BrowserHost`) and receives a matching `browserResponse` reply.
     BrowserCommand {
         request_id: u64,
