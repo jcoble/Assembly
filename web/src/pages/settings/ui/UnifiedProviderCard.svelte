@@ -18,6 +18,7 @@
   import { providerSignInModalStore } from '@/features/provider-auth';
   import { isSocketAbort } from '@/shared/api';
   import { createAbortScope, presentError } from '@/shared/lib';
+  import { workbenchNavigationStore } from '@/shared/routing';
   import { Button } from '@/shared/ui/button';
   import { Chip } from '@/shared/ui/chip';
   import { ProviderIcon } from '@/shared/ui/provider-icon';
@@ -33,18 +34,25 @@
 
   interface Props {
     entry: UnifiedProviderEntry;
+    expanded?: boolean;
+    onToggleExpand?: () => void;
     onEditCustom?: (entry: UnifiedProviderEntry, host: UnifiedProviderHost, focusKey: boolean) => void;
     onRemoveCustom?: (entry: UnifiedProviderEntry, host: UnifiedProviderHost) => void;
     onUninstall?: (request: ProviderUninstallRequest) => void;
   }
 
-  let { entry, onEditCustom, onRemoveCustom, onUninstall }: Props = $props();
+  let {
+    entry,
+    expanded = false,
+    onToggleExpand,
+    onEditCustom,
+    onRemoveCustom,
+    onUninstall
+  }: Props = $props();
 
   const scope = createAbortScope();
   $effect(() => untrack(() => () => scope.dispose()));
 
-  let expanded = $state(false);
-  let focusMachine = $state<string | null>(null);
   let busy = $state(false);
   let actionError = $state('');
   let copiedCommand = $state(false);
@@ -128,8 +136,7 @@
       return;
     }
     if (cta.kind === 'enable_proxy') {
-      focusMachine = cta.machineName;
-      expanded = true;
+      workbenchNavigationStore.openFullFrame('settings', 'connections');
       return;
     }
 
@@ -244,7 +251,7 @@
       type="button"
       class="flex min-w-0 flex-1 items-center gap-3 text-left"
       aria-expanded={expanded}
-      onclick={() => (expanded = !expanded)}
+      onclick={() => onToggleExpand?.()}
     >
       <ProviderIcon icon={entry.icon} size={18} />
       <div class="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -361,7 +368,7 @@
         aria-label={expanded ? `Hide ${entry.name} details` : `Configure ${entry.name}`}
         aria-expanded={expanded}
         title={expanded ? 'Hide details' : 'Models, machines & advanced paths'}
-        onclick={() => (expanded = !expanded)}
+        onclick={() => onToggleExpand?.()}
       >
         {#if expanded}
           <ChevronDown class="size-4" aria-hidden="true" />
@@ -383,10 +390,7 @@
               <Button
                 variant="secondary"
                 size="xs"
-                onclick={() => {
-                  focusMachine = agg.machineNames[0] ?? null;
-                  expanded = true;
-                }}
+                onclick={() => workbenchNavigationStore.openFullFrame('settings', 'connections')}
               >
                 Enable US Proxy &amp; Retry
               </Button>
@@ -438,7 +442,7 @@
   {/if}
 
   {#if expanded}
-    <ProviderPowerDrawer {entry} {focusMachine} {onEditCustom} {onRemoveCustom} {onUninstall} />
+    <ProviderPowerDrawer {entry} {onEditCustom} {onRemoveCustom} {onUninstall} />
   {/if}
 </div>
 

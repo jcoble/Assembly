@@ -9,11 +9,9 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import Laptop from '@lucide/svelte/icons/laptop';
-  import LogIn from '@lucide/svelte/icons/log-in';
   import Plus from '@lucide/svelte/icons/plus';
   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import Server from '@lucide/svelte/icons/server';
-  import X from '@lucide/svelte/icons/x';
   import { isMachineConnected, machineDirectoryStore, type MachineSummary } from '@/entities/machine';
   import { providerOpsStore } from '@/entities/provider';
   import { providerSignInModalStore } from '@/features/provider-auth';
@@ -30,11 +28,10 @@
   import { createAbortScope, presentError } from '@/shared/lib';
   import { openNativeNewSession } from '@/shared/native-host';
   import { workbenchNavigationStore } from '@/shared/routing';
-  import { Button } from '@/shared/ui/button';
-  import { ProviderIcon } from '@/shared/ui/provider-icon';
   import { Switch } from '@/shared/ui/switch';
   import { WorkingSpinner } from '@/shared/ui/working-spinner';
   import CapsuleOnboardingCard from './CapsuleOnboardingCard.svelte';
+  import CapsuleProviderRow from './CapsuleProviderRow.svelte';
   import CapsuleUpdatesCard from './CapsuleUpdatesCard.svelte';
   import type { CapsuleState, OnboardingStepAction } from './capsuleModel';
 
@@ -90,19 +87,6 @@
       (machine) => !machine.local && machine.kind !== 'local' && Boolean(machine.name)
     )
   );
-
-  function dotColorClass(tone: UnifiedProviderEntry['summaryTone']): string {
-    switch (tone) {
-      case 'good':
-        return 'bg-emerald-400';
-      case 'attention':
-        return 'bg-amber-400';
-      case 'bad':
-        return 'bg-rose-400';
-      default:
-        return 'bg-[var(--color-text-3)]/50';
-    }
-  }
 
   function runOnboardingAction(action: OnboardingStepAction): void {
     onClose();
@@ -232,6 +216,42 @@
     } catch (error) {
       if (!signal.aborted && !isSocketAbort(error)) {
         errorMessage = presentError(error).summary;
+      }
+    }
+  }
+
+  async function handleRetryProviderError(entry: UnifiedProviderEntry): Promise<void> {
+    if (busyKey !== null) return;
+    if (!entry.provisioned) {
+      await handleQuickUse(entry);
+      return;
+    }
+    const failedMachines = entry.hosts
+      .filter((h) => h.op && (h.op.state === 'failed' || h.op.state === 'blocked'))
+      .map((h) => h.machineName);
+    if (failedMachines.length === 0) return;
+    const key = `retry:${entry.id}`;
+    const signal = scope.next();
+    busyKey = key;
+    errorMessage = '';
+    try {
+      for (const machine of failedMachines) {
+        if (signal.aborted) return;
+        await providerOpsStore.install({ machine, provider: entry.id }, { signal });
+      }
+    } catch (error) {
+      if (!signal.aborted && !isSocketAbort(error)) {
+        errorMessage = presentError(error).summary;
+      }
+    } finally {
+      if (busyKey === key) busyKey = null;
+    }
+  }
+
+  function handleDismissProviderError(entry: UnifiedProviderEntry): void {
+    for (const host of entry.hosts) {
+      if (host.op && (host.op.state === 'failed' || host.op.state === 'blocked')) {
+        providerOpsStore.dismissOp(host.machineName, entry.id);
       }
     }
   }
@@ -388,94 +408,20 @@
         {:else}
           <div class="flex flex-col gap-1">
             {#each providers as entry (entry.id)}
-              {@const signInHost = entry.needsSignInHost ?? entry.defaultSignInHost}
-              {@const needsAuth =
-                entry.provisioned &&
-                entry.enabled &&
-                !entry.brokenAction &&
-                entry.supportsSignIn &&
-                (Boolean(entry.needsSignInHost) ||
-                  entry.hosts.every((h) => h.state !== 'signed_in'))}
-              <div class="bg-secondary/35 flex flex-col gap-1.5 rounded-lg px-2.5 py-2">
-                <div class="flex items-center justify-between gap-2">
-                  <div class="flex min-w-0 items-center gap-2">
-                    <ProviderIcon icon={entry.icon} size={15} />
-                    <div class="flex min-w-0 flex-col">
-                      <span class="truncate text-[13px] font-medium text-[var(--color-text)]">{entry.name}</span>
-                      <span class="truncate text-[11.5px] text-[var(--color-text-2)]">
-                        {entry.summaryText}
-                      </span>
-                    </div>
-                  </div>
-
-                  {#if entry.installing && entry.aggregateOp}
-                    <div class="flex shrink-0 items-center gap-1.5">
-                      <span class="font-mono text-[11px] font-semibold text-[var(--color-accent)]">
-                        {entry.aggregateOp.percent !== null
-                          ? `${entry.aggregateOp.percent}%`
-                          : `${entry.aggregateOp.stepIndex}/${entry.aggregateOp.stepCount}`}
-                      </span>
-                      {#if entry.aggregateOp.cancellable}
-                        <button
-                          type="button"
-                          class="text-[var(--color-text-3)] hover:text-[var(--color-text)]"
-                          title="Cancel installation"
-                          aria-label={`Cancel ${entry.name}`}
-                          onclick={() => void handleCancelProviderInstall(entry)}
-                        >
-                          <X class="size-3.5" aria-hidden="true" />
-                        </button>
-                      {/if}
-                    </div>
-                  {:else if !entry.provisioned}
-                    <Button
-                      variant={entry.hasDetectedHost ? 'default' : 'secondary'}
-                      size="xs"
-                      disabled={busyKey !== null}
-                      onclick={() => void handleQuickUse(entry)}
-                    >
-                      Use
-                    </Button>
-                  {:else if entry.brokenAction && entry.headerCta}
-                    <Button
-                      variant={entry.headerCta.kind === 'reset_custom_path' ? 'secondary' : 'destructive'}
-                      size="xs"
-                      disabled={busyKey !== null}
-                      onclick={() => void handleQuickRepair(entry)}
-                    >
-                      Repair
-                    </Button>
-                  {:else if needsAuth && signInHost?.engineMachine && signInHost.entityId}
-                    <Button
-                      variant={entry.needsSignInHost ? 'default' : 'secondary'}
-                      size="xs"
-                      onclick={() => openSignIn(entry, signInHost)}
-                    >
-                      <LogIn class="size-3" aria-hidden="true" />Sign in
-                    </Button>
-                  {:else if !entry.enabled}
-                    <span class="text-[11px] text-[var(--color-text-3)]">Off</span>
-                  {:else}
-                    <span
-                      class="size-2 shrink-0 rounded-full {dotColorClass(entry.summaryTone)}"
-                      title={entry.summaryText}
-                    ></span>
-                  {/if}
-                </div>
-
-                {#if entry.installing && entry.aggregateOp}
-                  {@const barPct =
-                    entry.aggregateOp.percent !== null
-                      ? entry.aggregateOp.percent
-                      : Math.round((entry.aggregateOp.stepIndex / entry.aggregateOp.stepCount) * 100)}
-                  <div class="bg-border/60 h-1 w-full overflow-hidden rounded-full">
-                    <div
-                      class="h-full rounded-full bg-[var(--color-accent)] transition-[width] duration-150"
-                      style:width={`${Math.max(4, Math.min(100, barPct))}%`}
-                    ></div>
-                  </div>
-                {/if}
-              </div>
+              <CapsuleProviderRow
+                {entry}
+                busy={busyKey !== null}
+                onQuickUse={(e) => void handleQuickUse(e)}
+                onQuickRepair={(e) => void handleQuickRepair(e)}
+                onCancelInstall={(e) => void handleCancelProviderInstall(e)}
+                onRetryError={(e) => void handleRetryProviderError(e)}
+                onDismissError={handleDismissProviderError}
+                onOpenSignIn={openSignIn}
+                onOpenSettings={() => {
+                  onClose();
+                  workbenchNavigationStore.openFullFrame('settings', 'connections');
+                }}
+              />
             {/each}
           </div>
         {/if}
