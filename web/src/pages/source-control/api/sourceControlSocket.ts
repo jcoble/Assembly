@@ -13,7 +13,11 @@ import {
   resolveExpectedSourceForTarget,
   type EngineCheckoutObserver
 } from '@/entities/git-repository';
-import { sessionInspectedTargetStore, sessionSelectionStore } from '@/entities/session';
+import {
+  agentCwdStore,
+  sessionInspectedTargetStore,
+  sessionSelectionStore
+} from '@/entities/session';
 import {
   fetchGitCheckouts,
   fetchProjectWorktrees,
@@ -90,8 +94,12 @@ function filterValidWorktrees(rows: readonly WorktreeDto[]): SourceControlWorktr
 
 /**
  * Loads non-prunable, non-bare worktrees for the active repository.
- * Prefers `projects/worktrees` when a project ID is known so remote repos AND
- * deleted active worktrees still list every surviving checkout cleanly.
+ * - For `folder-view` targets (e.g. following an agent CWD into another repo or inspecting
+ *   another project), inspects the viewed folder via `worktrees/list` (then `git/checkouts`)
+ *   first so cross-repo targets list their own worktrees instead of a fallback project's;
+ *   falls back to `projects/worktrees` only if that fails or returns empty (e.g. deleted folder).
+ * - For `session` targets or `null` target, prefers `projects/worktrees` when a project ID is
+ *   known so remote repos and deleted active worktrees list surviving checkouts immediately.
  */
 export async function fetchSourceControlWorktrees(
   target: WorkbenchTarget | null,
@@ -99,6 +107,56 @@ export async function fetchSourceControlWorktrees(
   signal?: AbortSignal
 ): Promise<SourceControlWorktreeItem[]> {
   const projectId = target?.projectId ?? fallbackProjectId;
+
+  if (target?.kind === 'folder-view') {
+    const sessionField = workbenchTargetSessionField(target);
+    const targetKey = workbenchTargetKey(target);
+    try {
+      const res = await listSessionWorktrees(sessionField, {
+        signal,
+        key: `source-control:wt-list:${targetKey}`
+      });
+      const items = filterValidWorktrees(res.worktrees ?? []);
+      if (items.length > 0) return items;
+    } catch (error) {
+      invalidateExpectedSourceIfStale(error, target.machine);
+      if (signal?.aborted || isSocketAbort(error)) throw error;
+    }
+
+    try {
+      const res = await fetchGitCheckouts(sessionField, {
+        signal,
+        key: `source-control:checkouts:${targetKey}`,
+        expectedSource: null
+      });
+      const rows: WorktreeDto[] = [];
+      if (res.sessionRoot) {
+        rows.push({ path: res.sessionRoot, branch: null, isMain: false });
+      }
+      for (const wt of res.worktrees ?? []) {
+        rows.push({ path: wt.path, branch: wt.branch ?? null });
+      }
+      const items = filterValidWorktrees(rows);
+      if (items.length > 0) return items;
+    } catch (error) {
+      invalidateExpectedSourceIfStale(error, target.machine);
+      if (signal?.aborted || isSocketAbort(error)) throw error;
+    }
+
+    if (projectId) {
+      try {
+        const res = await fetchProjectWorktrees(projectId, {
+          signal,
+          key: `source-control:worktrees:${projectId}`
+        });
+        return filterValidWorktrees(res.worktrees ?? []);
+      } catch (error) {
+        if (signal?.aborted || isSocketAbort(error)) throw error;
+      }
+    }
+    return [];
+  }
+
   if (projectId) {
     try {
       const res = await fetchProjectWorktrees(projectId, {
@@ -130,8 +188,7 @@ export async function fetchSourceControlWorktrees(
   }
 
   try {
-    const expectedSource =
-      target.kind === 'session' ? await resolveExpectedSourceForTarget(target, signal) : null;
+    const expectedSource = await resolveExpectedSourceForTarget(target, signal);
     const res = await fetchGitCheckouts(sessionField, {
       signal,
       key: `source-control:checkouts:${targetKey}`,
@@ -217,6 +274,7 @@ export function startWorktreeCheckoutSwitch(args: {
       sessionRoot === normalizedTargetPath
     ) {
       sessionInspectedTargetStore.clearFolderOverride();
+      agentCwdStore.returnToSession(selected.id);
     } else {
       sessionInspectedTargetStore.setFolderOverride({
         kind: 'folder-view',

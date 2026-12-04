@@ -8,19 +8,23 @@
   import TerminalIcon from '@lucide/svelte/icons/terminal';
   import X from '@lucide/svelte/icons/x';
 
-  import { folderBasename, type AgentCwdChange } from '@/entities/session';
+  import {
+    folderBasename,
+    type AgentCwdChange,
+    type FolderViewTarget
+  } from '@/entities/session';
   import type { RightPanelTabId } from '@/shared/routing';
   import { Button } from '@/shared/ui/button';
   import { Switch } from '@/shared/ui/switch';
 
   interface Props {
     activeTab: RightPanelTabId;
-    agentCwd: AgentCwdChange;
+    agentCwd?: AgentCwdChange | null;
+    explicitTerminalFolder?: FolderViewTarget | null;
     sessionCheckoutLabel: string;
     isFollowing: boolean;
     autoFollow: boolean;
     canSwitchView: boolean;
-    terminalOnAgentFolder: boolean;
     onSwitchView: () => void;
     onToggleAutoFollow: (enabled: boolean) => void;
     onPause: () => void;
@@ -32,12 +36,12 @@
 
   let {
     activeTab,
-    agentCwd,
+    agentCwd = null,
+    explicitTerminalFolder = null,
     sessionCheckoutLabel,
     isFollowing,
     autoFollow,
     canSwitchView,
-    terminalOnAgentFolder,
     onSwitchView,
     onToggleAutoFollow,
     onPause,
@@ -47,9 +51,13 @@
     onReturnTerminalToSession
   }: Props = $props();
 
-  const agentFolderName = $derived(folderBasename(agentCwd.observedFolder, 'worktree'));
+  const agentFolderName = $derived(folderBasename(agentCwd?.observedFolder, 'worktree'));
+  const explicitTerminalFolderName = $derived(
+    folderBasename(explicitTerminalFolder?.folder, 'worktree')
+  );
   const isTerminalTab = $derived(activeTab === 'terminal');
   const subtitle = $derived.by(() => {
+    if (!agentCwd) return '';
     const parts: string[] = [];
     if (agentCwd.observedBranch) parts.push(`Branch ${agentCwd.observedBranch}`);
     parts.push(agentCwd.sameRepo ? 'Same repository' : 'Different repository');
@@ -68,8 +76,8 @@
         aria-hidden="true"
       />
       <span class="min-w-0 truncate">
-        {#if terminalOnAgentFolder}
-          Shell in <strong class="font-medium">{agentFolderName}</strong>
+        {#if explicitTerminalFolder}
+          Shell in <strong class="font-medium">{explicitTerminalFolderName}</strong>
         {:else}
           Shell kept alive in <strong class="font-medium">{sessionCheckoutLabel}</strong>
         {/if}
@@ -77,7 +85,7 @@
     </div>
 
     <div class="flex shrink-0 items-center gap-1">
-      {#if terminalOnAgentFolder}
+      {#if explicitTerminalFolder}
         <Button
           size="xs"
           variant="secondary"
@@ -87,7 +95,7 @@
         >
           Return to {sessionCheckoutLabel}
         </Button>
-      {:else}
+      {:else if agentCwd}
         <Button
           size="xs"
           variant="secondary"
@@ -113,7 +121,7 @@
       {/if}
     </div>
   </div>
-{:else if isFollowing}
+{:else if isFollowing && agentCwd}
   <div
     class="flex min-w-0 flex-wrap items-center justify-between gap-1.5 rounded-lg border border-[color-mix(in_srgb,var(--color-info,#3b82f6)_35%,transparent)] bg-[color-mix(in_srgb,var(--color-info,#3b82f6)_11%,transparent)] px-2.5 py-1.5"
     data-testid="agent-cwd-following-banner"
@@ -146,7 +154,7 @@
       </Button>
     </div>
   </div>
-{:else}
+{:else if agentCwd}
   <div
     class="flex min-w-0 flex-col gap-2 rounded-lg border border-[color-mix(in_srgb,var(--color-info,#3b82f6)_35%,transparent)] bg-[color-mix(in_srgb,var(--color-info,#3b82f6)_10%,transparent)] p-2.5"
     data-testid="agent-cwd-follow-banner"

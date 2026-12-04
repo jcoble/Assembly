@@ -7,6 +7,7 @@
 import { socketClient } from '@/shared/api';
 import { preferencesStore } from '@/shared/config';
 import {
+  followModeAfterReturnToSession,
   normalizeAgentCwdChange,
   normalizeCheckoutPath,
   type AgentCwdChange,
@@ -133,7 +134,7 @@ class AgentCwdStore {
   }
 
   returnToSession(sessionId: string): void {
-    this.setFollowMode(sessionId, this.autoFollow ? 'paused' : 'manual');
+    this.setFollowMode(sessionId, followModeAfterReturnToSession(this.autoFollow));
   }
 
   dismissBanner(sessionId: string): void {
@@ -195,15 +196,12 @@ class AgentCwdStore {
   }
 
   #clearSessionTransient(sessionId: string): void {
+    // Only clear per-session follow mode when agent drift clears; preserve any explicit
+    // opt-in terminal folder until the user clicks "Return to <session>" or switches sessions.
     if (this.#modesBySessionId.has(sessionId)) {
       const nextModes = new Map(this.#modesBySessionId);
       nextModes.delete(sessionId);
       this.#modesBySessionId = nextModes;
-    }
-    if (this.#explicitTerminalBySession.has(sessionId)) {
-      const nextTerms = new Map(this.#explicitTerminalBySession);
-      nextTerms.delete(sessionId);
-      this.#explicitTerminalBySession = nextTerms;
     }
   }
 

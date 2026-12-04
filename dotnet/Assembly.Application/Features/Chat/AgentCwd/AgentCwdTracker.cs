@@ -121,11 +121,8 @@ public sealed class AgentCwdTracker : IAsyncDisposable
         lock (_gate)
         {
             if (_disposed || !_sessions.TryGetValue(sessionId, out var state)) return;
-            // New adapter process always starts its shell at sessionFolder.
-            state.PersistentShellCwd = state.SessionFolder;
-            state.ProcessedTools.Clear();
-            if (state.AcpSessionId is not null && !string.Equals(state.AcpSessionId, acpSessionId, StringComparison.Ordinal))
-                cleared = ClearLocked(state, state.SessionFolder, resetAcp: true);
+            // Every newly connected adapter starts fresh in sessionFolder, even when resuming the same ACP session ID.
+            cleared = ClearLocked(state, state.SessionFolder, resetAcp: false);
             state.AcpSessionId = acpSessionId;
         }
         if (cleared is not null) Publish(cleared);

@@ -16,7 +16,8 @@
     isAgentCwdFollowActive,
     normalizeCheckoutPath,
     sessionInspectedTargetStore,
-    sessionSelectionStore
+    sessionSelectionStore,
+    shouldShowExplicitTerminalBanner
   } from '@/entities/session';
   import type { RightPanelTabId } from '@/shared/routing';
   import { resolveProjectIdForObservedFolder } from '../model/otherProjectOptions';
@@ -81,23 +82,24 @@
   );
 
   const explicitTerminalFolder = $derived(agentCwdStore.explicitTerminalFolderFor(sessionId));
-  const terminalOnAgentFolder = $derived(
-    Boolean(
-      explicitTerminalFolder &&
-        activeAgentCwd?.observedFolder &&
-        normalizeCheckoutPath(explicitTerminalFolder.folder) ===
-          normalizeCheckoutPath(activeAgentCwd.observedFolder)
-    )
+  const showExplicitTerminalBanner = $derived(
+    shouldShowExplicitTerminalBanner({
+      sessionId,
+      activeTab,
+      folderOverride,
+      explicitTerminalFolder
+    })
   );
 
   const showFollowBanner = $derived(
-    Boolean(
-      sessionId &&
-        activeAgentCwd &&
-        drifted &&
-        folderOverride === null &&
-        (terminalOnAgentFolder || isFollowing || followMode !== 'dismissed')
-    )
+    showExplicitTerminalBanner ||
+      Boolean(
+        sessionId &&
+          activeAgentCwd &&
+          drifted &&
+          folderOverride === null &&
+          (isFollowing || followMode !== 'dismissed')
+      )
   );
 
   function handleSwitchView(): void {
@@ -147,15 +149,15 @@
     agentCwdDrifted={drifted}
   />
 
-  {#if showFollowBanner && activeAgentCwd}
+  {#if showFollowBanner && (activeAgentCwd || showExplicitTerminalBanner)}
     <AgentCwdFollowBanner
       {activeTab}
       agentCwd={activeAgentCwd}
+      {explicitTerminalFolder}
       {sessionCheckoutLabel}
       {isFollowing}
       {autoFollow}
       canSwitchView={followFolderTarget !== null}
-      {terminalOnAgentFolder}
       onSwitchView={handleSwitchView}
       onToggleAutoFollow={handleToggleAutoFollow}
       onPause={handlePause}

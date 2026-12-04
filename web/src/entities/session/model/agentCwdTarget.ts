@@ -194,6 +194,33 @@ export function resolveTerminalTarget(
   };
 }
 
+/**
+ * Computes the next per-session follow mode when the user explicitly returns to the
+ * session checkout (via banner, picker, or Source Control worktree switch).
+ */
+export function followModeAfterReturnToSession(autoFollow: boolean): AgentCwdFollowMode {
+  return autoFollow ? 'paused' : 'manual';
+}
+
+/**
+ * Determines whether the Terminal tab should show its explicit-shell return banner.
+ * Stays visible whenever an opt-in FolderView terminal is active (and not shadowed by
+ * an explicit `OpenAnotherProject` override), even after `agentCwd` drift clears.
+ */
+export function shouldShowExplicitTerminalBanner(args: {
+  sessionId: string | null;
+  activeTab: string;
+  folderOverride: FolderViewTarget | null;
+  explicitTerminalFolder: FolderViewTarget | null;
+}): boolean {
+  return Boolean(
+    args.sessionId &&
+      args.activeTab === 'terminal' &&
+      args.folderOverride === null &&
+      args.explicitTerminalFolder !== null
+  );
+}
+
 export function normalizeAgentCwdChange(
   key: string,
   raw: Partial<AgentCwdChange> | null | undefined

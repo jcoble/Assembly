@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  followModeAfterReturnToSession,
   isAgentCwdDrifted,
   normalizeAgentCwdChange,
   resolveTerminalTarget,
   resolveWorkspaceTarget,
+  shouldShowExplicitTerminalBanner,
   type AgentCwdChange,
   type FolderViewTarget
 } from '../../../entities/session/model/agentCwdTarget.ts';
@@ -199,4 +201,106 @@ test('normalizeAgentCwdChange clears when observedFolder is null and detects dri
     isAgentCwdDrifted(driftedAgentCwd, '/dev/work/worktrees/Assembly/tsk-1764/'),
     false
   );
+});
+
+test('explicit opt-in terminal target and return banner persist after agent CWD drift clears', () => {
+  const optInShell: FolderViewTarget = {
+    kind: 'folder-view',
+    machine: 'local',
+    projectId: 'proj-assembly',
+    folder: '/dev/work/worktrees/Assembly/tsk-1764'
+  };
+
+  // Agent returns to the session folder -> agentCwd clears to null, but explicit terminal stays pinned.
+  const clearedAgentCwd = normalizeAgentCwdChange('sess-1', {
+    ...driftedAgentCwd,
+    observedFolder: null
+  });
+  assert.equal(clearedAgentCwd, null);
+
+  assert.deepEqual(
+    resolveTerminalTarget({
+      folderOverride: null,
+      explicitTerminalFolder: optInShell,
+      session: baseSession
+    }),
+    optInShell
+  );
+
+  // Way back out: Terminal tab still shows the explicit-shell return banner when drift has cleared.
+  assert.equal(
+    shouldShowExplicitTerminalBanner({
+      sessionId: 'sess-1',
+      activeTab: 'terminal',
+      folderOverride: null,
+      explicitTerminalFolder: optInShell
+    }),
+    true
+  );
+
+  // Non-terminal tabs and explicit OpenAnotherProject overrides do not show the terminal return banner.
+  assert.equal(
+    shouldShowExplicitTerminalBanner({
+      sessionId: 'sess-1',
+      activeTab: 'source-control',
+      folderOverride: null,
+      explicitTerminalFolder: optInShell
+    }),
+    false
+  );
+  assert.equal(
+    shouldShowExplicitTerminalBanner({
+      sessionId: 'sess-1',
+      activeTab: 'terminal',
+      folderOverride: explicitOverride,
+      explicitTerminalFolder: optInShell
+    }),
+    false
+  );
+
+  // Clicking "Return to session" clears explicitTerminalFolder and restores the session shell.
+  assert.deepEqual(
+    resolveTerminalTarget({
+      folderOverride: null,
+      explicitTerminalFolder: null,
+      session: baseSession
+    }),
+    {
+      kind: 'session',
+      machine: 'local',
+      sessionId: 'sess-1',
+      projectId: 'proj-assembly',
+      checkoutRoot: '/dev/work/Assembly'
+    }
+  );
+});
+
+test('returning to the session checkout while following an agent worktree pauses follow and restores session target', () => {
+  for (const autoFollow of [false, true]) {
+    const beforeReturn = resolveWorkspaceTarget({
+      folderOverride: null,
+      session: baseSession,
+      agentCwd: driftedAgentCwd,
+      followMode: 'following',
+      autoFollow
+    });
+    assert.equal(beforeReturn.source, 'agent-follow');
+
+    const modeAfterReturn = followModeAfterReturnToSession(autoFollow);
+    const afterReturn = resolveWorkspaceTarget({
+      folderOverride: null,
+      session: baseSession,
+      agentCwd: driftedAgentCwd,
+      followMode: modeAfterReturn,
+      autoFollow
+    });
+    assert.equal(afterReturn.source, 'session-checkout');
+    assert.deepEqual(afterReturn.target, {
+      kind: 'session',
+      machine: 'local',
+      sessionId: 'sess-1',
+      projectId: 'proj-assembly',
+      checkoutRoot: '/dev/work/Assembly'
+    });
+  }
 });

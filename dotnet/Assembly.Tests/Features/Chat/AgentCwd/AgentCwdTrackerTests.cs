@@ -205,6 +205,32 @@ public sealed class AgentCwdTrackerTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task OnSessionConnected_with_same_acpSessionId_clears_published_drift_and_cancels_pending_probe()
+    {
+        // 1. Observe drift into _worktree on acp-1.
+        _tracker.ObserveBatch("s-resume", _repo, "acp-1", [new TerminalChanged(1, "t1", CwdReplaced: true, Cwd: _worktree, AcpSessionId: "acp-1")]);
+        _time.Advance(TimeSpan.FromMilliseconds(250));
+        var drifted = await WaitChangeAsync("s-resume", c => c.ObservedFolder == _worktree);
+        Assert.Equal(_worktree, drifted.ObservedFolder);
+
+        // Queue a pending probe to _worktreeB right before the idle adapter suspends/reconnects.
+        _tracker.ObserveBatch("s-resume", _repo, "acp-1", [new TerminalChanged(2, "t1", CwdReplaced: true, Cwd: _worktreeB, AcpSessionId: "acp-1")]);
+
+        // 2. Resuming the SAME provider session ID on a fresh adapter immediately clears published drift and cancels the pending probe.
+        _tracker.OnSessionConnected("s-resume", "acp-1");
+        var cleared = await WaitChangeAsync("s-resume", c => c.ObservedFolder is null);
+        Assert.Null(cleared.ObservedFolder);
+        Assert.Equal(_repo, cleared.SessionFolder);
+        Assert.Empty(_tracker.SnapshotAll());
+
+        // Advancing time past coalesce + anti-flap windows emits nothing from the cancelled pre-resume probe.
+        var countBeforeAdvance = _topics.Snapshot().Count(p => p.Key == "s-resume");
+        _time.Advance(TimeSpan.FromMilliseconds(3000));
+        await FlushAsync();
+        Assert.Equal(countBeforeAdvance, _topics.Snapshot().Count(p => p.Key == "s-resume"));
+    }
+
+    [Fact]
     public async Task Supervised_remote_bridge_forwards_clears_on_disconnect_and_resubscribes_on_reconnect()
     {
         var desktopTopics = new TopicSet();
