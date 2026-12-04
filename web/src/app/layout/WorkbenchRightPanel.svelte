@@ -99,8 +99,8 @@
     });
   });
 
-  function handleNewSessionFromStrip(projectId: string, _folder: string, _machine: string): void {
-    openNativeNewSession(projectId);
+  function handleNewSessionFromStrip(projectId: string, folder: string, _machine: string): void {
+    openNativeNewSession(projectId, folder);
   }
 </script>
 

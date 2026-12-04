@@ -346,7 +346,13 @@
             {/if}
             <span class="project-label">{projectLabel(item.label)}</span>
             {#if item.machines.length > 0}
-              <span class="machine-chip">{machineChipLabel(item.machines[0])}</span>
+              {@const uniqueMachines = [...new Set(item.machines)]}
+              {#each uniqueMachines.slice(0, 2) as machine (machine)}
+                <span class="machine-chip">{machineChipLabel(machine)}</span>
+              {/each}
+              {#if uniqueMachines.length > 2}
+                <span class="machine-chip">+{uniqueMachines.length - 2}</span>
+              {/if}
             {/if}
             <span class="header-count">{item.count}</span>
           </button>

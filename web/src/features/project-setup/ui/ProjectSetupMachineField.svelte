@@ -28,8 +28,12 @@
 
   let { value, remotes, disabled = false, onChange, onAddRemote, onManageRemotes }: Props = $props();
 
+  const isMac =
+    typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform || navigator.userAgent);
+  const localMachineLabel = isMac ? 'This Mac' : 'This machine';
+
   const selectedLabel = $derived.by(() => {
-    if (value === 'local') return 'This Mac';
+    if (value === 'local') return localMachineLabel;
     return remotes.find((r) => r.id === value)?.name ?? value;
   });
 
@@ -85,10 +89,10 @@
       </span>
     </Select.Trigger>
     <Select.Content class="z-[320]" data-occludes-chat="">
-      <Select.Item value="local" label="This Mac">
+      <Select.Item value="local" label={localMachineLabel}>
         <span class="flex items-center gap-2">
           <Laptop size={13} class="shrink-0 text-muted-foreground" />
-          <span>This Mac</span>
+          <span>{localMachineLabel}</span>
         </span>
       </Select.Item>
       {#each visibleRemotes as remote (remote.id)}

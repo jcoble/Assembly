@@ -37,11 +37,11 @@ export async function fetchWorktreesForProjects(
   return result;
 }
 
-/** Opens the native new-session composer preselected to the viewed project. */
+/** Opens the native new-session composer preselected to the viewed project and folder. */
 export function startNewSessionInViewedFolder(
   projectId: string,
-  _folder: string,
+  folder: string,
   _machine: string
 ): void {
-  openNativeNewSession(projectId);
+  openNativeNewSession(projectId, folder);
 }

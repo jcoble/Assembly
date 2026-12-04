@@ -90,7 +90,7 @@
 
   <div class="flex min-w-0 flex-col gap-1.5">
     <div class="field-label-row">
-      <Label for="setup-existing-title">Project name</Label>
+      <Label for="setup-existing-title" class="shrink-0 whitespace-nowrap">Project name</Label>
       <span class="field-hint">Stays fixed across worktrees &amp; branches</span>
     </div>
     <Input
@@ -106,7 +106,7 @@
 {:else if form.activeTab === 'new'}
   <div class="flex min-w-0 flex-col gap-1.5">
     <div class="field-label-row">
-      <Label for="setup-new-name">Project name</Label>
+      <Label for="setup-new-name" class="shrink-0 whitespace-nowrap">Project name</Label>
       {#if form.newFolderPreview}
         <span class="field-hint mono-hint" title={form.newFolderPreview}>
           Folder: {form.newFolderPreview}
@@ -200,7 +200,7 @@
 
   <div class="flex min-w-0 flex-col gap-1.5">
     <div class="field-label-row">
-      <Label for="setup-clone-title">Project name</Label>
+      <Label for="setup-clone-title" class="shrink-0 whitespace-nowrap">Project name</Label>
       <span class="field-hint">Independent display name in Assembly</span>
     </div>
     <Input
@@ -267,7 +267,7 @@
 
 <style>
   .field-label-row { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; min-width: 0; }
-  .field-hint { font-size: 11.5px; color: var(--color-text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .field-hint { min-width: 0; font-size: 11.5px; color: var(--color-text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .mono-hint { font-family: var(--font-mono); font-size: 11px; }
   .field-error { margin: 0; font-size: 12px; color: var(--color-bad); }
   .toggle-card { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border-radius: var(--radius-md); background: var(--color-elevated); border: 1px solid var(--color-border); }

@@ -135,7 +135,7 @@ export function isCheckoutConflictError(message: string | null | undefined): boo
 export function isMissingCheckoutError(message: string | null | undefined): boolean {
   const text = (message ?? '').trim();
   if (!text) return false;
-  return /does not exist|no such file or directory|cannot find the path|checkout is unavailable|folder_unavailable|checkout_unavailable|missing on disk|checkout\/worktree deleted/i.test(
+  return /does not exist|no such file or directory|cannot find the path|checkout is unavailable|folder_unavailable|checkout_unavailable|missing on disk|checkout\/worktree deleted|cannot chdir|folder is missing|unable to read current working directory|working directory.*not found|directory.*not found/i.test(
     text
   );
 }

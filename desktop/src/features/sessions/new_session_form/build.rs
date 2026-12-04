@@ -154,6 +154,7 @@ impl NewSessionForm {
             project_selection_revision: 0,
             attempt: None,
             selected_project: None,
+            preferred_folder: None,
             _project_created: None,
             machine: None,
             agent: None,

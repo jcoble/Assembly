@@ -66,10 +66,11 @@ export function sendNativeFilesCommand(
   });
 }
 
-export function openNativeNewSession(projectId?: string | null): void {
+export function openNativeNewSession(projectId?: string | null, folder?: string | null): void {
   postHybridIpc({
     t: 'new_session',
-    project_id: projectId ?? null
+    project_id: projectId ?? null,
+    folder: folder ?? null
   });
 }
 

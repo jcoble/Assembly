@@ -43,6 +43,7 @@
 
   const isMac =
     typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform || navigator.userAgent);
+  const localMachineLabel = isMac ? 'This Mac' : 'This machine';
   const nativePickerShortLabel = isMac ? 'Finder' : 'Browse OS…';
 
   const form = new ProjectSetupFormController();
@@ -72,7 +73,7 @@
 
   const machineLabel = $derived(
     form.machine === 'local'
-      ? 'This Mac'
+      ? localMachineLabel
       : remoteOptions.find((entry) => entry.id === form.machine)?.name ?? form.machine
   );
 

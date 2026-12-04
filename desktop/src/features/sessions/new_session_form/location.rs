@@ -2,8 +2,19 @@ use super::NewSessionForm;
 use super::start_source::StartSource;
 use crate::features::projects::projects::{FolderInspection, ProjectRecord};
 use gpui_kit::*;
+use serde::Deserialize;
 use serde_json::json;
 use std::rc::Rc;
+
+/// Result of `projects/inspectPath`, used to validate a linked worktree override belongs to the
+/// selected project on its owning machine before running discovery or starting a session there.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PathInspectionReply {
+    inspection: FolderInspection,
+    existing_project: Option<ProjectRecord>,
+}
+
 impl NewSessionForm {
     pub(super) fn reload_location(&mut self, cx: &mut Context<Self>) {
         if self.attempt.is_some() || !self.backend_connected {
@@ -13,13 +24,14 @@ impl NewSessionForm {
         // pre-selection nor overwrites an explicit project pick made before this deferred callback runs.
         let revision = self.project_selection_revision;
         let project = self.selected_project.clone();
+        let preferred_folder = self.preferred_folder.clone();
         let window = self.draft_window;
         let form = cx.weak_entity();
         cx.defer(move |cx| {
             let _ = window.update(cx, |_, window, cx| {
                 let _ = form.update(cx, |form, cx| {
                     if form.project_selection_revision == revision {
-                        form.apply_location(project, window, cx);
+                        form.apply_location(project, preferred_folder, window, cx);
                     }
                 });
             });
@@ -31,15 +43,25 @@ impl NewSessionForm {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.select_project_with_folder(project, None, window, cx);
+    }
+    pub(super) fn select_project_with_folder(
+        &mut self,
+        project: Option<ProjectRecord>,
+        preferred_folder: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.attempt.is_some() {
             return;
         }
         self.project_selection_revision += 1;
-        self.apply_location(project, window, cx);
+        self.apply_location(project, preferred_folder, window, cx);
     }
     fn apply_location(
         &mut self,
         project: Option<ProjectRecord>,
+        preferred_folder: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -53,6 +75,12 @@ impl NewSessionForm {
         self.inspection = None;
         self.cwd = None;
         self.config = None;
+        let preferred_folder = project.as_ref().and_then(|_| {
+            preferred_folder
+                .map(|path| path.trim().to_string())
+                .filter(|path| !path.is_empty())
+        });
+        self.preferred_folder = preferred_folder.clone();
         let machine = project
             .as_ref()
             .map(|p| p.machine.clone())
@@ -74,16 +102,18 @@ impl NewSessionForm {
         }
         self.sync_start_state(cx);
         let resolved = StartSource::resolve(route.clone(), cx);
-        let root_args = if let Some(project) = &project {
-            json!({"projectId":project.id})
-        } else {
-            json!({"machine":machine,"path":"~"})
+        let inspect_override = match (&project, &preferred_folder) {
+            (Some(project), Some(folder)) if folder != &project.root_path => Some(folder.clone()),
+            _ => None,
         };
-        let method = if project.is_some() {
-            "inspect"
+        let (method, root_args) = if let Some(folder) = &inspect_override {
+            ("inspectPath", json!({"machine": machine, "path": folder}))
+        } else if let Some(project) = &project {
+            ("inspect", json!({"projectId": project.id}))
         } else {
-            "folders"
+            ("folders", json!({"machine": machine, "path": "~"}))
         };
+        let using_override = inspect_override.is_some();
         self.location_read = Some(cx.spawn(async move |form, cx| {
             let source = match resolved.await {
                 Ok(source) => Rc::new(source),
@@ -127,7 +157,34 @@ impl NewSessionForm {
                         return;
                     }
                 };
-                let (cwd, inspection) = if project.is_some() {
+                let (cwd, inspection) = if using_override {
+                    let expected_id = project.as_ref().map(|p| p.id.as_str());
+                    match serde_json::from_value::<PathInspectionReply>(value) {
+                        Ok(reply)
+                            if reply
+                                .existing_project
+                                .as_ref()
+                                .map(|existing| existing.id.as_str())
+                                == expected_id =>
+                        {
+                            let canonical = reply.inspection.root_path.clone();
+                            form.preferred_folder = Some(canonical.clone());
+                            (canonical, Some(reply.inspection))
+                        }
+                        Ok(_) => {
+                            form.location_error(
+                                generation,
+                                "The selected worktree folder does not belong to this project.",
+                                cx,
+                            );
+                            return;
+                        }
+                        Err(error) => {
+                            form.location_error(generation, &error.to_string(), cx);
+                            return;
+                        }
+                    }
+                } else if project.is_some() {
                     match serde_json::from_value::<FolderInspection>(value) {
                         Ok(inspection) => (inspection.root_path.clone(), Some(inspection)),
                         Err(error) => {

@@ -109,3 +109,45 @@ fn original_source_is_required_for_both_create_and_reconciliation_and_route_cann
     invalid.generation = 8;
     assert!(StartRequest::capture("agent".into(), None, None, None, invalid, json!({})).is_err());
 }
+
+#[test]
+fn checkout_path_is_forwarded_only_for_a_linked_worktree_and_rejected_without_a_project() {
+    let actual = project("proj-1", "local");
+    let worktree = StartRequest::capture(
+        "agent".into(),
+        Some(actual.clone()),
+        None,
+        Some(CheckoutIntent::Current),
+        source(None),
+        json!({}),
+    )
+    .unwrap()
+    .with_checkout_path(Some("/actual/worktrees/feat-verify-wt".into()))
+    .unwrap();
+    let args = worktree.arguments();
+    assert_eq!(args["projectId"], "proj-1");
+    assert_eq!(args["checkoutPath"], "/actual/worktrees/feat-verify-wt");
+    assert_eq!(args, worktree.arguments());
+
+    // Equal to project.root_path -> omitted so normal root start stays untouched.
+    let primary = StartRequest::capture(
+        "agent".into(),
+        Some(actual),
+        None,
+        Some(CheckoutIntent::Current),
+        source(None),
+        json!({}),
+    )
+    .unwrap()
+    .with_checkout_path(Some("/actual/project".into()))
+    .unwrap();
+    assert!(primary.arguments().get("checkoutPath").is_none());
+
+    // No project cannot carry a checkoutPath.
+    assert!(
+        StartRequest::capture("agent".into(), None, None, None, source(None), json!({}))
+            .unwrap()
+            .with_checkout_path(Some("/actual/worktrees/feat-verify-wt".into()))
+            .is_err()
+    );
+}

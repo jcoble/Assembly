@@ -74,7 +74,7 @@ public sealed partial class ProjectStore
     public (ProjectRecord Project, bool AlreadyExisted) AddOrRestore(IWriteScope s, string machine, string rootPath, string title, string? repoKey, bool explicitTitle = false)
     {
         title = title.Trim();
-        if (title.Length == 0) throw new CallBadArguments("A project title is required.");
+        if (explicitTitle && title.Length == 0) throw new CallBadArguments("A project title is required.");
         var existing = s.QueryFirst($"SELECT {Columns} FROM projects WHERE machine=$machine AND root_path=$root", Read,
             new SqlArg("$machine", machine), new SqlArg("$root", rootPath));
         if (existing is not null)

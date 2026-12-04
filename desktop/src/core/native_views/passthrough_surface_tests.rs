@@ -115,7 +115,10 @@ fn parses_slot_and_select_session_ipc_messages() {
     let new_session: HybridIpcMessage = serde_json::from_str(r#"{"t":"new_session"}"#).unwrap();
     assert_eq!(
         new_session,
-        HybridIpcMessage::NewSession { project_id: None }
+        HybridIpcMessage::NewSession {
+            project_id: None,
+            folder: None,
+        }
     );
 
     let new_session_for_project: HybridIpcMessage =
@@ -124,6 +127,19 @@ fn parses_slot_and_select_session_ipc_messages() {
         new_session_for_project,
         HybridIpcMessage::NewSession {
             project_id: Some("proj-1".into()),
+            folder: None,
+        }
+    );
+
+    let new_session_for_worktree: HybridIpcMessage = serde_json::from_str(
+        r#"{"t":"new_session","project_id":"proj-1","folder":"/dev/worktrees/feat-verify-wt"}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        new_session_for_worktree,
+        HybridIpcMessage::NewSession {
+            project_id: Some("proj-1".into()),
+            folder: Some("/dev/worktrees/feat-verify-wt".into()),
         }
     );
 

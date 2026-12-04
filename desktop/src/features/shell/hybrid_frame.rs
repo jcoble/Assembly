@@ -253,8 +253,8 @@ impl HybridFrame {
                             pane.handle_command(action, path, destination, window, cx);
                         });
                     }
-                    HybridIpcMessage::NewSession { project_id } => {
-                        frame.show_new_session(project_id, window, cx);
+                    HybridIpcMessage::NewSession { project_id, folder } => {
+                        frame.show_new_session(project_id, folder, window, cx);
                     }
                     HybridIpcMessage::Ready => {
                         SharedWebView::push_backend(cx);

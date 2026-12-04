@@ -12,7 +12,7 @@
   import Laptop from '@lucide/svelte/icons/laptop';
   import Search from '@lucide/svelte/icons/search';
   import X from '@lucide/svelte/icons/x';
-  import { tick, untrack } from 'svelte';
+  import { onDestroy, tick, untrack } from 'svelte';
 
   import { projectDirectoryStore } from '@/entities/project';
   import { isSocketAbort } from '@/shared/api';
@@ -323,21 +323,26 @@
     }
   });
 
-  // Initial directory load & auto-focus Live Filter input on mount/target change.
+  // Initial directory load & auto-focus Live Filter input on mount or machine switch.
+  // Never track `initialPath` (home resolution updates parent state) and never dispose scopes here.
   $effect(() => {
     const startMachine = machine;
-    const startPath = initialPath;
     void startMachine;
     return untrack(() => {
       directoryWasTruncated = false;
       activeServerFilter = null;
-      void loadDirectory(startPath.trim() || '~', { clearFilter: true });
+      void loadDirectory(initialPath.trim() || '~', { clearFilter: true });
       void focusFilter();
       return () => {
-        listScope.dispose();
-        osPickerScope.dispose();
+        listScope.next();
+        osPickerScope.next();
       };
     });
+  });
+
+  onDestroy(() => {
+    listScope.dispose();
+    osPickerScope.dispose();
   });
 </script>
 
@@ -520,9 +525,9 @@
 
   <div class="picker-hints">
     <span class="hint-keys">
-      <kbd>↑↓</kbd> Highlight · <kbd>↵</kbd> Open · <kbd>⌫</kbd> Up · <kbd>{modKeyGlyph}↵</kbd> Select
+      <kbd>↑↓</kbd> Move · <kbd>↵</kbd> Open · <kbd>⌫</kbd> Up · <kbd>{modKeyGlyph}↵</kbd> Select
     </span>
-    <span class="hint-count">{countSummary}</span>
+    <span class="hint-count" title={countSummary}>{countSummary}</span>
   </div>
 
   <div class="picker-footer">
@@ -575,9 +580,10 @@
   .folder-chip { padding: 1px 7px; border-radius: 999px; background: rgba(255, 255, 255, 0.06); color: var(--color-text-3); font-size: 11px; font-weight: 500; }
   .drill-btn { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border: none; border-radius: 4px; background: transparent; color: var(--color-text-3); cursor: pointer; }
   .drill-btn:hover { background: var(--color-selected); color: var(--color-text); }
-  .picker-hints { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--color-text-3); }
+  .picker-hints { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; font-size: 11px; color: var(--color-text-3); }
+  .hint-keys { white-space: nowrap; flex-shrink: 0; }
   .hint-keys kbd { padding: 1px 4px; border-radius: 4px; background: var(--color-elevated); border: 1px solid var(--color-border); color: var(--color-text-2); font-family: inherit; font-size: 10.5px; }
-  .hint-count { white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .hint-count { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; text-align: right; }
   .picker-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-top: 8px; border-top: 1px solid var(--color-border); }
   .target-path { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: 11.5px; color: var(--color-text-2); }
   .footer-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }

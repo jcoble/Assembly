@@ -100,6 +100,13 @@ impl NewSessionForm {
             .as_ref()
             .filter(|inspection| inspection.is_git)
             .map(|_| CheckoutIntent::Current);
+        let checkout_path = self.selected_project.as_ref().and_then(|project| {
+            self.preferred_folder
+                .as_deref()
+                .map(str::trim)
+                .filter(|path| !path.is_empty() && *path != project.root_path)
+                .map(String::from)
+        });
         let request = match StartRequest::capture(
             agent.clone(),
             self.selected_project.clone(),
@@ -111,7 +118,9 @@ impl NewSessionForm {
                 .source
                 .clone(),
             json!({"targetId":target,"choices":config.config.choices}),
-        ) {
+        )
+        .and_then(|request| request.with_checkout_path(checkout_path))
+        {
             Ok(request) => request,
             Err(error) => {
                 self.start_error(&error, cx);

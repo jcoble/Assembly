@@ -220,7 +220,7 @@
       <DropdownMenu.Content
         align="end"
         sideOffset={6}
-        class="z-[250] w-[248px] p-1.5"
+        class="z-[250] w-[264px] p-1.5"
         data-occludes-chat=""
         data-testid="rail-add-menu"
       >
@@ -254,7 +254,7 @@
           </span>
           <span class="add-item-copy">
             <span class="add-item-title">New Project</span>
-            <span class="add-item-sub">Existing folder, new repo, or clone</span>
+            <span class="add-item-sub">Existing folder, new, or clone</span>
           </span>
         </DropdownMenu.Item>
       </DropdownMenu.Content>

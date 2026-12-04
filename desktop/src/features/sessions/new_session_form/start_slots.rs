@@ -148,22 +148,51 @@ fn settings(form: Entity<NewSessionForm>, compact: bool, cx: &App) -> AnyElement
     .into_any_element()
 }
 
-/// A project already says where it lives, so only a remote one's machine shows; with no project the place is a choice.
+/// A project already says where it lives, so only a remote one's machine (and any linked worktree
+/// override) shows; with no project the place is a choice.
 fn place_picker(form: Entity<NewSessionForm>, cx: &App) -> AnyElement {
     let read = form.read(cx);
     let here = read.machine.clone();
-    if read.selected_project.is_some() {
+    if let Some(project) = &read.selected_project {
         let muted = cx.theme().muted_foreground;
-        return match here {
-            Some(machine) => h_flex()
-                .gap(px(6.))
-                .text_role(TextRole::Meta, cx)
-                .text_color(muted)
-                .child(Icon::new(Glyph::Cloud).size(px(14.)))
-                .child(machine)
-                .into_any_element(),
-            None => Empty.into_any_element(),
-        };
+        let worktree_label = read
+            .preferred_folder
+            .as_deref()
+            .map(str::trim)
+            .filter(|path| !path.is_empty() && *path != project.root_path)
+            .map(|path| {
+                let trimmed = path.trim_end_matches(['/', '\\']);
+                trimmed
+                    .rsplit(['/', '\\'])
+                    .next()
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or(path)
+                    .to_string()
+            });
+        if here.is_none() && worktree_label.is_none() {
+            return Empty.into_any_element();
+        }
+        let mut row = h_flex()
+            .gap(px(10.))
+            .text_role(TextRole::Meta, cx)
+            .text_color(muted);
+        if let Some(machine) = here {
+            row = row.child(
+                h_flex()
+                    .gap(px(5.))
+                    .child(Icon::new(Glyph::Cloud).size(px(14.)))
+                    .child(machine),
+            );
+        }
+        if let Some(worktree) = worktree_label {
+            row = row.child(
+                h_flex()
+                    .gap(px(5.))
+                    .child(Icon::new(Glyph::GitBranch).size(px(13.)))
+                    .child(worktree),
+            );
+        }
+        return row.into_any_element();
     }
     let machines: Vec<String> = Machines::try_global(cx)
         .map(|machines| {

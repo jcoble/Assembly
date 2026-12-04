@@ -255,7 +255,7 @@ async fn project_created_fetches_uncached_project_and_respects_manual_override(
     });
     let (frame, cx) = cx.add_window_view(HybridFrame::new);
     frame.update_in(cx, |frame, window, cx| {
-        frame.show_new_session(None, window, cx);
+        frame.show_new_session(None, None, window, cx);
     });
     cx.run_until_parked();
     let form = frame.read_with(cx, |frame, _| {
@@ -323,4 +323,137 @@ async fn project_created_fetches_uncached_project_and_respects_manual_override(
             Some("proj-manual")
         );
     });
+}
+
+#[gpui::test]
+async fn new_session_with_worktree_folder_preserves_worktree_cwd_and_project(
+    cx: &mut TestAppContext,
+) {
+    let (changed, mut changes) = unbounded();
+    let sent = changed.clone();
+    let backend = FakeBackend::start(move |frame| {
+        if frame["t"] == "hello" {
+            let _ = sent.unbounded_send(());
+            return vec![Reply::Frame(
+                json!({"t": "welcome", "protocol": 1, "machine": "fixture-host", "engine": "box"}),
+            )];
+        }
+        let _ = sent.unbounded_send(());
+        if frame["t"] == "sub" {
+            return vec![Reply::Frame(
+                json!({"t": "state", "sub": frame["id"], "items": []}),
+            )];
+        }
+        if frame["t"] != "call" {
+            return vec![];
+        }
+        let project = json!({
+            "id": "proj-1",
+            "machine": "local",
+            "rootPath": "/dev/Assembly",
+            "title": "Assembly Core",
+            "repoKey": null,
+            "pinnedAt": null,
+            "removedAt": null,
+            "createdAt": 1,
+            "lastUsedAt": null
+        });
+        if frame["feature"] == "sessions" && frame["method"] == "resolve_source" {
+            return vec![Reply::Frame(json!({
+                "t": "result",
+                "id": frame["id"],
+                "result": { "machine": "box", "generation": 0, "routeMachine": null }
+            }))];
+        }
+        if frame["feature"] == "projects" && frame["method"] == "list" {
+            return vec![Reply::Frame(json!({
+                "t": "result",
+                "id": frame["id"],
+                "result": { "projects": [project], "next": null }
+            }))];
+        }
+        if frame["feature"] == "projects" && frame["method"] == "inspectPath" {
+            assert_eq!(frame["args"]["machine"], "local");
+            assert_eq!(frame["args"]["path"], "/dev/worktrees/feat-verify-wt");
+            return vec![Reply::Frame(json!({
+                "t": "result",
+                "id": frame["id"],
+                "result": {
+                    "inspection": {
+                        "rootPath": "/dev/worktrees/feat-verify-wt",
+                        "isGit": true
+                    },
+                    "existingProject": project,
+                    "isLinkedWorktree": true,
+                    "mainCheckoutPath": "/dev/Assembly"
+                }
+            }))];
+        }
+        vec![Reply::Frame(json!({
+            "t": "result",
+            "id": frame["id"],
+            "result": {}
+        }))]
+    });
+    cx.executor().allow_parking();
+    let (main_socket, bulk_socket) = cx.update(|cx| {
+        gpui_kit::init(cx);
+        SelectedSession::init(cx);
+        Preferences::init(cx);
+        let endpoint = Endpoint {
+            port: backend.port,
+            token: "secret".into(),
+        };
+        let main = SocketClient::start(endpoint.clone(), cx);
+        let bulk = SocketClient::start_bulk(endpoint, cx);
+        (main, bulk)
+    });
+    let sent_main = changed.clone();
+    let sent_bulk = changed.clone();
+    let _sockets = cx.update(|cx| {
+        (
+            cx.observe(&main_socket, move |_, _| _ = sent_main.unbounded_send(())),
+            cx.observe(&bulk_socket, move |_, _| _ = sent_bulk.unbounded_send(())),
+        )
+    });
+    until(
+        "main and bulk sockets ready",
+        &mut changes,
+        &changed,
+        || {
+            cx.read(|cx| {
+                main_socket.read(cx).connection_generation().is_some()
+                    && bulk_socket.read(cx).connection_generation().is_some()
+            })
+        },
+    )
+    .await;
+
+    let (frame, cx) = cx.add_window_view(HybridFrame::new);
+    frame.update_in(cx, |frame, window, cx| {
+        frame.show_new_session(
+            Some("proj-1".into()),
+            Some("/dev/worktrees/feat-verify-wt".into()),
+            window,
+            cx,
+        );
+    });
+    let form = frame.read_with(cx, |frame, _| {
+        frame.creating.as_ref().expect("draft open").0.clone()
+    });
+    let sent = changed.clone();
+    let _observe = cx.update(|_, cx| {
+        cx.observe(&form, move |_, _| {
+            let _ = sent.unbounded_send(());
+        })
+    });
+    until("worktree cwd inspected", &mut changes, &changed, || {
+        cx.run_until_parked();
+        form.read_with(cx, |form, _| {
+            form.selected_project_id() == Some("proj-1")
+                && form.preferred_folder() == Some("/dev/worktrees/feat-verify-wt")
+                && form.cwd() == Some("/dev/worktrees/feat-verify-wt")
+        })
+    })
+    .await;
 }

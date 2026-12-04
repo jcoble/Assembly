@@ -7,9 +7,11 @@
 
 import {
   checkoutRefusalSentence,
+  createEngineCheckoutObserver,
   invalidateExpectedSourceIfStale,
   resolveExpectedSourceForProject,
-  resolveExpectedSourceForTarget
+  resolveExpectedSourceForTarget,
+  type EngineCheckoutObserver
 } from '@/entities/git-repository';
 import { sessionInspectedTargetStore, sessionSelectionStore } from '@/entities/session';
 import {
@@ -191,22 +193,6 @@ function createCommandId(): string {
   return `${Date.now().toString(16)}-${Math.random().toString(16).slice(2)}`;
 }
 
-function observeCheckoutFolderItem(
-  item: Record<string, unknown>,
-  sessionId: string,
-  operationId: string
-): 'waiting' | 'ready' | { refused: string } {
-  const id = String(item.id ?? item.entityId ?? '');
-  if (id !== sessionId) return 'waiting';
-  if (String(item.checkoutOperationId ?? '') !== operationId) return 'waiting';
-  const state = String(item.checkoutState ?? '');
-  if (state === 'ready') return 'ready';
-  if (state === 'refused') {
-    return { refused: String(item.checkoutReason ?? 'checkout_not_applied') };
-  }
-  return 'waiting';
-}
-
 /**
  * Switches the active checkout to `worktreePath`:
  * - For `folder-view` targets, switches the inspected `FolderView` cleanly (or returns to session).
@@ -248,10 +234,13 @@ export function startWorktreeCheckoutSwitch(args: {
   let disposed = false;
   let finished = false;
   let engineHandle: { unsubscribe: () => void } | null = null;
+  let observer: EngineCheckoutObserver | null = null;
   let activeCommandId = createCommandId();
 
   function finish(): void {
     finished = true;
+    observer?.dispose();
+    observer = null;
     engineHandle?.unsubscribe();
     engineHandle = null;
   }
@@ -266,24 +255,6 @@ export function startWorktreeCheckoutSwitch(args: {
     createBranch: false,
     expectedHead: null
   };
-
-  function inspectRows(rows: Record<string, unknown>[] | null | undefined): void {
-    if (!rows || disposed || finished) return;
-    for (const row of rows) {
-      const seen = observeCheckoutFolderItem(row, sessionId, activeCommandId);
-      if (seen === 'ready') {
-        finish();
-        workbenchSignalsStore.bumpGitWorkingCopy();
-        args.callbacks.onSuccess(`Switched to ${label}.`);
-        return;
-      }
-      if (seen !== 'waiting') {
-        finish();
-        args.callbacks.onError(checkoutRefusalSentence(seen.refused), seen.refused);
-        return;
-      }
-    }
-  }
 
   void (async () => {
     try {
@@ -303,28 +274,45 @@ export function startWorktreeCheckoutSwitch(args: {
         return;
       }
 
+      const readSessionEntity = async (): Promise<Record<string, unknown> | null> =>
+        await socketClient.call<Record<string, unknown> | null>(
+          'engine',
+          'entity',
+          { entityKind: 'session', entityId: sessionId, machine: engineMachine },
+          { channel: 'bulk', signal: controller.signal }
+        );
+
+      observer = createEngineCheckoutObserver({
+        sessionId,
+        getOperationId: () => activeCommandId,
+        fetchEntity: readSessionEntity,
+        onReady() {
+          if (disposed || finished) return;
+          finish();
+          workbenchSignalsStore.bumpGitWorkingCopy();
+          args.callbacks.onSuccess(`Switched to ${label}.`);
+        },
+        onRefused(reason) {
+          if (disposed || finished) return;
+          finish();
+          args.callbacks.onError(checkoutRefusalSentence(reason), reason);
+        },
+        onStreamError(message) {
+          if (disposed || finished) return;
+          finish();
+          args.callbacks.onError(message, 'stream_error');
+        }
+      });
+
       engineHandle = socketClient.subscribeEngine(
         { machine: engineMachine, topic: 'sessions' },
         (frame) => {
           if (disposed || finished) return;
-          if (frame.type === 'snapshot') inspectRows(frame.items);
-          else if (frame.type === 'events') inspectRows(frame.rows);
-          else if (frame.type === 'error') {
-            finish();
-            args.callbacks.onError(
-              frame.message || 'Could not observe checkout update.',
-              'stream_error'
-            );
-          }
+          observer?.handleFrame(frame);
         }
       );
 
-      const entity = await socketClient.call<Record<string, unknown> | null>(
-        'engine',
-        'entity',
-        { entityKind: 'session', entityId: sessionId, machine: engineMachine },
-        { channel: 'bulk', signal: controller.signal }
-      );
+      const entity = await readSessionEntity();
       if (disposed || finished) return;
       if (!entity) {
         finish();
@@ -374,13 +362,8 @@ export function startWorktreeCheckoutSwitch(args: {
         return;
       }
 
-      const refreshed = await socketClient.call<Record<string, unknown> | null>(
-        'engine',
-        'entity',
-        { entityKind: 'session', entityId: sessionId, machine: engineMachine },
-        { channel: 'bulk', signal: controller.signal }
-      );
-      if (refreshed) inspectRows([refreshed]);
+      const refreshed = await readSessionEntity();
+      if (refreshed) observer?.inspectRows([refreshed]);
     } catch (error) {
       invalidateExpectedSourceIfStale(error, args.target.machine);
       if (disposed || finished) return;

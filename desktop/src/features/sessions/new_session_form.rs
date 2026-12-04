@@ -30,6 +30,8 @@ pub struct NewSessionForm {
     project_selection_revision: u64,
     attempt: Option<first_send::StartAttempt>,
     selected_project: Option<crate::features::projects::projects::ProjectRecord>,
+    /// Optional linked worktree/checkout folder requested alongside `selected_project`.
+    preferred_folder: Option<String>,
     _project_created: Option<Subscription>,
     /// `None` for this computer.
     machine: Option<String>,
@@ -118,6 +120,7 @@ impl NewSessionForm {
         if self.machine != machine {
             self.project_selection_revision += 1;
             self.selected_project = None;
+            self.preferred_folder = None;
             self.location_source = None;
             self.inspection = None;
             self.cwd = None;

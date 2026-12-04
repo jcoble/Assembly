@@ -145,22 +145,45 @@
     loading = true;
     listError = '';
     try {
-      let wtRows: SourceControlWorktreeItem[];
-      let branchList: Awaited<ReturnType<GitRepositoryService['listBranches']>> = null;
-      let stashList: Awaited<ReturnType<GitRepositoryService['listStashes']>> = null;
       if (panel.activated && !missingWorktree) {
-        [wtRows, branchList, stashList] = await Promise.all([
+        const [wtSettled, branchSettled, stashSettled] = await Promise.allSettled([
           fetchSourceControlWorktrees(target, fallbackProjectId, signal),
           service.listBranches(signal),
           service.listStashes(signal)
         ]);
+        if (seq !== loadSeq || signal.aborted) return;
+
+        const wtRows = wtSettled.status === 'fulfilled' ? wtSettled.value : [];
+        const branchList = branchSettled.status === 'fulfilled' ? branchSettled.value : null;
+        const stashList = stashSettled.status === 'fulfilled' ? stashSettled.value : null;
+
+        worktrees = wtRows;
+        branches = branchList?.branches ?? [];
+        stashes = stashList ?? [];
+
+        const firstRejection =
+          wtSettled.status === 'rejected'
+            ? wtSettled.reason
+            : branchSettled.status === 'rejected'
+              ? branchSettled.reason
+              : stashSettled.status === 'rejected'
+                ? stashSettled.reason
+                : null;
+        const allFailed =
+          wtSettled.status === 'rejected' &&
+          branchSettled.status === 'rejected' &&
+          stashSettled.status === 'rejected';
+        if (firstRejection !== null && (allFailed || (wtRows.length === 0 && branches.length === 0))) {
+          listError =
+            firstRejection instanceof Error ? firstRejection.message : String(firstRejection);
+        }
       } else {
-        wtRows = await fetchSourceControlWorktrees(target, fallbackProjectId, signal);
+        const wtRows = await fetchSourceControlWorktrees(target, fallbackProjectId, signal);
+        if (seq !== loadSeq || signal.aborted) return;
+        worktrees = wtRows;
+        branches = [];
+        stashes = [];
       }
-      if (seq !== loadSeq || signal.aborted) return;
-      worktrees = wtRows;
-      branches = branchList?.branches ?? [];
-      stashes = stashList ?? [];
     } catch (error) {
       if (seq !== loadSeq || signal.aborted) return;
       listError = error instanceof Error ? error.message : String(error);
@@ -280,7 +303,6 @@
     <Popover.Portal>
       <div
         class="dismiss-backdrop z-[249]"
-        data-occludes-chat=""
         aria-hidden="true"
         onpointerdown={(event) => {
           event.stopPropagation();

@@ -163,6 +163,7 @@
     !notARepository &&
       (!rootAvailable ||
         isMissingCheckoutError(panel.statusError) ||
+        isMissingCheckoutError(panel.historyError) ||
         (!panel.activated &&
           Boolean(selectedSession) &&
           Boolean(mainCheckoutPath) &&
@@ -433,7 +434,7 @@
         onSwitchToMain={() => mainCheckoutPath && handleSwitchWorktree(mainCheckoutPath, true)}
         onChooseWorktree={() => (menuOpen = true)}
       />
-      {#if panel.actionError !== ''}
+      {#if panel.actionError !== '' && !isMissingCheckoutError(panel.actionError)}
         <p class="m-0 text-sm text-[var(--color-bad)]" role="alert">{panel.actionError}</p>
       {/if}
     </div>

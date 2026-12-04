@@ -2,6 +2,7 @@ using Assembly.Application.Common.Projects;
 using Assembly.Application.Common.Calls;
 using Assembly.Application.Common.Git;
 using Assembly.Application.Features.Projects;
+using Assembly.Infrastructure.Engine.Handoff;
 
 namespace Assembly.Infrastructure.Projects;
 
@@ -115,6 +116,37 @@ internal sealed partial class LocalProjectFolders(IGit git) : IProjectFolders
         var mainCheckoutPath = main is null ? null : NormalizeRow(main.Path);
         var checkoutPaths = nonBare.Select(row => NormalizeRow(row.Path)).Distinct(StringComparer.Ordinal).ToArray();
         return new WorktreeRootsInfo(mainCheckoutPath, checkoutPaths);
+    }
+
+    public async Task<string> ResolveProjectCheckoutAsync(string projectRoot, string checkoutPath, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (string.IsNullOrWhiteSpace(checkoutPath) || checkoutPath.Contains('\0')
+            || !Path.IsPathFullyQualified(checkoutPath)
+            || checkoutPath.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar]).Any(part => part is "." or ".."))
+            throw new CallFailed("Checkout path is invalid.", "invalid_folder");
+        try { HandoffGit.NoLinks(checkoutPath); }
+        catch (HandoffRefused) { throw new CallFailed("Checkout path cannot traverse a symbolic link.", "invalid_folder"); }
+        FolderInspection inspected;
+        string canonicalProject;
+        try
+        {
+            canonicalProject = Canonical(projectRoot);
+            inspected = await InspectAsync(checkoutPath, ct);
+        }
+        catch (CallFailed error)
+        {
+            throw new CallFailed(error.Message, "invalid_folder");
+        }
+        if (string.Equals(inspected.RootPath, canonicalProject, StringComparison.Ordinal))
+            return inspected.RootPath;
+        if (inspected.IsGit)
+        {
+            var roots = await WorktreeRootsAsync(canonicalProject, ct);
+            if (roots.CheckoutPaths.Contains(inspected.RootPath, StringComparer.Ordinal))
+                return inspected.RootPath;
+        }
+        throw new CallFailed("Checkout path is not a registered worktree of the selected project.", "invalid_folder");
     }
 
     private static bool HasGitMarker(string dir)

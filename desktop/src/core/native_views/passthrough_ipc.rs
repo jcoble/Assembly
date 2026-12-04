@@ -111,10 +111,12 @@ pub enum HybridIpcMessage {
         destination: Option<String>,
     },
     /// Opens the native GPUIKit `NewSessionForm` draft composer inside `#native-chat-slot`,
-    /// optionally pre-selecting a registered project by ID.
+    /// optionally pre-selecting a registered project by ID and a linked worktree/checkout folder.
     NewSession {
         #[serde(default)]
         project_id: Option<String>,
+        #[serde(default)]
+        folder: Option<String>,
     },
     /// Sent by SvelteKit on mount/HMR reload when `window.__BACKEND__` needs to be pushed again.
     Ready,

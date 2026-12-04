@@ -236,7 +236,6 @@
       <Popover.Portal>
         <div
           class="dismiss-backdrop z-[249]"
-          data-occludes-chat=""
           aria-hidden="true"
           onpointerdown={(event) => {
             event.stopPropagation();
@@ -379,30 +378,22 @@
       class="flex min-w-0 flex-col gap-1.5 rounded-lg border border-border/70 bg-secondary/50 p-2"
       data-testid="other-project-pinned-card"
     >
-      <div class="flex min-w-0 items-start justify-between gap-2">
-        <div class="flex min-w-0 flex-col">
-          <span class="truncate text-[12.5px] font-semibold text-foreground">
-            Viewing {viewedName}
-          </span>
-          <span
-            class="truncate text-[11.5px] text-muted-foreground"
-            title={folderOverride.folder}
-          >
-            {viewedMachine} · {otherProjectMiddleTruncatePath(
-              otherProjectShortPath(folderOverride.folder),
-              30
-            )}
-          </span>
-        </div>
-        <Button
-          size="xs"
-          variant="secondary"
-          class="h-6 shrink-0 px-2 text-[11.5px]"
-          data-testid="other-project-return-session"
-          onclick={backToSession}
+      <div class="flex min-w-0 flex-col gap-0.5">
+        <span
+          class="truncate text-[12.5px] font-semibold text-foreground"
+          title={`Viewing ${viewedName}`}
         >
-          Return to {sessionCheckoutLabel}
-        </Button>
+          Viewing {viewedName}
+        </span>
+        <span
+          class="truncate text-[11.5px] text-muted-foreground"
+          title={folderOverride.folder}
+        >
+          {viewedMachine} · {otherProjectMiddleTruncatePath(
+            otherProjectShortPath(folderOverride.folder),
+            36
+          )}
+        </span>
       </div>
 
       {#if readOnlyReason}
@@ -419,19 +410,28 @@
         <p class="m-0 text-[11.5px] text-[var(--color-bad)]">{actionError}</p>
       {/if}
 
-      <div class="flex min-w-0 items-center justify-between gap-2">
-        {#if pinnedAgentLabel}
-          <span
-            class="inline-flex min-w-0 items-center gap-1.5 truncate text-[11.5px] text-[var(--color-info,#60a5fa)]"
-            title={`Agent is active in ${activeAgentCwd?.observedFolder ?? pinnedAgentLabel}`}
-            data-testid="other-project-pinned-agent-pill"
-          >
-            <span class="size-1.5 shrink-0 rounded-full bg-[var(--color-info,#60a5fa)]"></span>
-            <span class="truncate">Agent active in {pinnedAgentLabel}</span>
-          </span>
-        {:else}
-          <span></span>
-        {/if}
+      {#if pinnedAgentLabel}
+        <span
+          class="inline-flex min-w-0 items-center gap-1.5 truncate text-[11.5px] text-[var(--color-info,#60a5fa)]"
+          title={`Agent is active in ${activeAgentCwd?.observedFolder ?? pinnedAgentLabel}`}
+          data-testid="other-project-pinned-agent-pill"
+        >
+          <span class="size-1.5 shrink-0 rounded-full bg-[var(--color-info,#60a5fa)]"></span>
+          <span class="truncate">Agent active in {pinnedAgentLabel}</span>
+        </span>
+      {/if}
+
+      <div class="flex min-w-0 flex-wrap items-center justify-between gap-1.5">
+        <Button
+          size="xs"
+          variant="secondary"
+          class="h-6 min-w-0 max-w-full px-2 text-[11.5px]"
+          title={`Return to ${sessionCheckoutLabel}`}
+          data-testid="other-project-return-session"
+          onclick={backToSession}
+        >
+          <span class="truncate">Return to {sessionCheckoutLabel}</span>
+        </Button>
 
         <Button
           size="xs"
