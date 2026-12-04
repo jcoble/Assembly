@@ -4,6 +4,7 @@
 use super::{NewSessionForm, Rc};
 use crate::core::state::machines::{Machines, THIS_MACHINE};
 use crate::core::theme::text::{TextRole, TextRoleExt as _};
+use crate::core::ui::access::{Control as _, control_ids::new_session as ids};
 use crate::features::session::composer::composer_view::StartSlots;
 use crate::features::session::composer::config_pills::{ConfigPills, OnSelect};
 use gpui_kit::assets::IconName as Glyph;
@@ -70,6 +71,7 @@ fn agent_picker(form: Entity<NewSessionForm>, cx: &App) -> AnyElement {
         .debug_selector(|| "new:agent".into())
         .child(
             Button::new("new:agent")
+                .control(ids::AGENT, "Choose provider")
                 .ghost()
                 .xsmall()
                 .label(name)
@@ -198,6 +200,7 @@ fn place_picker(form: Entity<NewSessionForm>, cx: &App) -> AnyElement {
     };
     let form = form.downgrade();
     Button::new("new:place")
+        .control(ids::PLACE, "Choose machine")
         .ghost()
         .xsmall()
         .icon(glyph)

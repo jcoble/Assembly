@@ -100,4 +100,66 @@ public sealed class ProviderReviewFixesTests : IDisposable
         Assert.True(File.Exists(targetFile), "Auth wipe must unlink symlink only, never delete target file.");
         Assert.Equal("keep-me", File.ReadAllText(targetFile));
     }
+
+    [Fact]
+    public async Task Antigravity_auth_wipe_removes_real_linux_oauth_tokens_and_preserves_gemini_settings()
+    {
+        var home = Directory.CreateDirectory(Path.Combine(_root, "home-agy-wipe")).FullName;
+        var owningHome = Directory.CreateDirectory(Path.Combine(_root, "user-agy-wipe")).FullName;
+        var geminiRoot = Directory.CreateDirectory(Path.Combine(owningHome, ".gemini")).FullName;
+        var agyCliDir = Directory.CreateDirectory(Path.Combine(geminiRoot, "antigravity-cli")).FullName;
+        var agyAcpDir = Directory.CreateDirectory(Path.Combine(geminiRoot, "antigravity-acp")).FullName;
+
+        var oauthToken = Path.Combine(agyCliDir, "antigravity-oauth-token");
+        var jetskiToken = Path.Combine(geminiRoot, "jetski-standalone-oauth-token");
+        var acpToken = Path.Combine(agyAcpDir, "acp_token.json");
+        var settingsFile = Path.Combine(geminiRoot, "settings.json");
+
+        File.WriteAllText(oauthToken, "tok-1");
+        File.WriteAllText(jetskiToken, "tok-2");
+        File.WriteAllText(acpToken, "{}");
+        File.WriteAllText(settingsFile, "{\"keep\":true}");
+
+        var agentsPath = Path.Combine(home, "agents.json");
+        AgentsFile.EnsureEmptyFile(agentsPath);
+        var topics = new Topics();
+        var agents = new AgentsFile(agentsPath);
+        agents.BindOwner("local", topics);
+        var loginEnv = new LoginEnvironmentSnapshot("/bin/sh", owningHome, home);
+
+        var uninstaller = new ProviderUninstaller(
+            loginEnv, agents, new AgentsOnlyLauncher(() => agents), home, owningHome, TimeProvider.System, () => []);
+
+        var result = await uninstaller.UninstallAsync(
+            BuiltinProviderCatalog.All["antigravity"], "local", "all",
+            cliInstalledByAssembly: false, removePreexistingCli: false, wipeConfigAndAuth: true, CancellationToken.None);
+
+        Assert.True(result.Succeeded);
+        Assert.False(File.Exists(oauthToken));
+        Assert.False(File.Exists(jetskiToken));
+        Assert.False(File.Exists(acpToken));
+        Assert.True(File.Exists(settingsFile), "Wipe must preserve ~/.gemini/settings.json.");
+    }
+
+    [Fact]
+    public void LoginEnvironmentSnapshot_preserves_proxy_and_tls_ca_environment_variables()
+    {
+        var prevProxy = Environment.GetEnvironmentVariable("HTTPS_PROXY");
+        var prevCa = Environment.GetEnvironmentVariable("NODE_EXTRA_CA_CERTS");
+        try
+        {
+            Environment.SetEnvironmentVariable("HTTPS_PROXY", "http://127.0.0.1:3128");
+            Environment.SetEnvironmentVariable("NODE_EXTRA_CA_CERTS", "/etc/ssl/certs/qa-proxy.crt");
+            var snapshot = new LoginEnvironmentSnapshot("/bin/sh", _root, _root);
+            var overlay = snapshot.EnvironmentOverlay();
+            Assert.Equal("http://127.0.0.1:3128", overlay["HTTPS_PROXY"]);
+            Assert.Equal("/etc/ssl/certs/qa-proxy.crt", overlay["NODE_EXTRA_CA_CERTS"]);
+            Assert.False(string.IsNullOrWhiteSpace(overlay["PATH"]));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("HTTPS_PROXY", prevProxy);
+            Environment.SetEnvironmentVariable("NODE_EXTRA_CA_CERTS", prevCa);
+        }
+    }
 }

@@ -1,7 +1,7 @@
 use super::{DraftEvent, NewSessionForm};
 use crate::core::state::machines::THIS_MACHINE;
 use crate::core::theme::text::{TextRole, TextRoleExt as _};
-use crate::core::ui::access::Named as _;
+use crate::core::ui::access::{Control as _, Named as _, control_ids::new_session as ids};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
@@ -71,6 +71,7 @@ impl NewSessionForm {
                     .child(
                         div().debug_selector(|| "new:setup-providers".into()).child(
                             Button::new("new:setup-providers")
+                                .control(ids::SETUP_PROVIDERS, "Set up providers")
                                 .ghost()
                                 .compact()
                                 .label("Set up providers →")

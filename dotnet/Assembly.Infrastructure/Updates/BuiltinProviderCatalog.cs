@@ -233,9 +233,17 @@ internal static class BuiltinProviderCatalog
                 StandalonePathMarkers: ["/.local/share/antigravity/"],
                 NativeManagerName: "standalone",
                 SafeUninstallBinaries: ["~/.local/bin/agy"],
-                // NEVER include ~/.gemini root; only Antigravity-specific subpaths.
+                // NEVER include ~/.gemini root; only Antigravity-specific subpaths and explicit auth files.
                 SafeUninstallDirs: ["~/.antigravity", "~/.gemini/antigravity-cli", "~/.antigravity_tools", "~/.local/share/antigravity"],
-                SafeOptionalWipeFiles: ["~/.gemini/antigravity-cli/credentials.json", "~/.gemini/antigravity-cli/oauth_creds.json", "~/.antigravity/auth.json"],
+                SafeOptionalWipeFiles:
+                [
+                    "~/.gemini/antigravity-cli/antigravity-oauth-token",
+                    "~/.gemini/jetski-standalone-oauth-token",
+                    "~/.gemini/antigravity-acp/acp_token.json",
+                    "~/.gemini/antigravity-cli/credentials.json",
+                    "~/.gemini/antigravity-cli/oauth_creds.json",
+                    "~/.antigravity/auth.json"
+                ],
                 ProbeDisableEnvVar: "AGY_CLI_DISABLE_AUTO_UPDATE")
         ];
         return recipes.ToDictionary(r => r.Id, StringComparer.Ordinal);

@@ -18,6 +18,7 @@ use crate::core::state::preferences::Preferences;
 use crate::core::theme::look::Look;
 use crate::core::theme::metrics::composer_shadow;
 use crate::core::theme::text::{TextRole, TextRoleExt as _};
+use crate::core::ui::access::{Control as _, control_ids::chat as chat_ids};
 use crate::features::session::client::session_client::CallError;
 use crate::features::session::composer::agent_config::{AgentList, AgentTarget};
 
@@ -271,6 +272,7 @@ impl SessionPane {
                         .child(
                             div().debug_selector(|| "empty:start-thread".into()).child(
                                 Button::new("empty:start-thread")
+                                    .control(chat_ids::START_SESSION, "Start a new session")
                                     .primary()
                                     .icon(IconName::Plus)
                                     .label("Start a new session")
@@ -360,6 +362,7 @@ impl SessionPane {
                                     .debug_selector(|| "empty:setup-providers".into())
                                     .child(
                                         Button::new("empty:setup-providers")
+                                            .control(chat_ids::SETUP_PROVIDERS, "Set up providers")
                                             .custom(emerald)
                                             .bg(emerald_fill)
                                             .text_color(emerald_fg)
@@ -377,6 +380,7 @@ impl SessionPane {
                                     .debug_selector(|| "empty:skip-welcome".into())
                                     .child(
                                         Button::new("empty:skip-welcome")
+                                            .control(chat_ids::SKIP_WELCOME, "Skip for now")
                                             .ghost()
                                             .label("Skip for now")
                                             .on_click(

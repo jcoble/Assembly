@@ -23,11 +23,26 @@ internal sealed class LoginEnvironmentSnapshot(string? loginShell, string? homeD
         lock (_gate) _resolvedPath = null;
     }
 
-    internal IReadOnlyDictionary<string, string> EnvironmentOverlay() =>
-        new Dictionary<string, string>(ConfigTargetIdentity.EnvironmentComparer)
+    private static readonly string[] PreservedProxyAndTlsEnvVars =
+    [
+        "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+        "http_proxy", "https_proxy", "all_proxy", "no_proxy",
+        "SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE", "NODE_EXTRA_CA_CERTS"
+    ];
+
+    internal IReadOnlyDictionary<string, string> EnvironmentOverlay()
+    {
+        var env = new Dictionary<string, string>(ConfigTargetIdentity.EnvironmentComparer)
         {
             ["PATH"] = ResolvePath()
         };
+        foreach (var key in PreservedProxyAndTlsEnvVars)
+        {
+            if (Environment.GetEnvironmentVariable(key) is { Length: > 0 } value)
+                env[key] = value;
+        }
+        return env;
+    }
 
     internal async Task<string> EnsureRefreshedAsync(CancellationToken ct)
     {
