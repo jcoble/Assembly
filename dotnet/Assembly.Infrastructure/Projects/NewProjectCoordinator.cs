@@ -23,7 +23,7 @@ internal sealed class NewProjectCoordinator(ProjectStore store, IAppDatabase db,
             var inspected = await local.InspectAsync(prepared.RootPath, ct);
             RequireInspection(prepared, inspected);
             operations.RequireDirectoryClaim(operationId);
-            return Register(request.Machine, inspected, null);
+            return Register(request.Machine, request.Name, request.Title, inspected, null);
         }
         var owner = await connections.CaptureProjectOwnerAsync(request.Machine, ct);
         await using var remote = new RemoteProjectPreparation(connections, owner, operations, gitHubTokens);
@@ -32,18 +32,20 @@ internal sealed class NewProjectCoordinator(ProjectStore store, IAppDatabase db,
         var current = await remote.InspectFinalAsync(created, ct);
         RequireInspection(created, current);
         connections.RequireProjectOwner(owner, ct);
-        return Register(request.Machine, current, owner);
+        return Register(request.Machine, request.Name, request.Title, current, owner);
     }
 
-    private NewProjectResult Register(string machine, FolderInspection inspection, RemoteConnections.ProjectOwner? owner)
+    private NewProjectResult Register(string machine, string name, string? title, FolderInspection inspection, RemoteConnections.ProjectOwner? owner)
     {
+        var explicitTitle = !string.IsNullOrWhiteSpace(title);
+        var chosenTitle = explicitTitle ? title!.Trim() : name;
         NewProjectResult? attempted = null;
         try
         {
             return db.Writer.Write("projects.create", scope =>
             {
                 if (owner is not null) connections.RequireProjectOwner(scope, owner);
-                var result = store.AddOrRestore(scope, machine, inspection.RootPath, inspection.Title, inspection.RepoKey);
+                var result = store.AddOrRestore(scope, machine, inspection.RootPath, chosenTitle, inspection.RepoKey, explicitTitle);
                 return attempted = new NewProjectResult(result.Project, inspection, result.AlreadyExisted);
             });
         }

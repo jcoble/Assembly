@@ -1,12 +1,42 @@
+using System.Runtime.CompilerServices;
 using System.Text.Json;
+using Assembly.Application.Features.Chat.AgentCwd;
 using Assembly.Application.Features.Preferences;
+using Assembly.Application.Features.Terminal;
+using Assembly.Infrastructure.Chat;
+using Assembly.Infrastructure.Chat.AgentCwd;
+using Assembly.Infrastructure.Remote;
 using Microsoft.Extensions.Hosting;
 
 namespace Assembly.Desktop.Serve;
 
 public sealed partial class DesktopBackend
 {
+    private AgentCwdTracker? _agentCwd;
+    private AgentCwdRemoteBridge? _agentCwdBridge;
+
     public Task WaitForShutdownAsync() => _app.WaitForShutdownAsync();
+
+    internal static ValueTask CloseViewTerminalsInFolderAsync(TerminalHost terminals, string folder, CancellationToken ct)
+    {
+        var resolvedFolder = FolderViews.Resolved(folder);
+        return terminals.CloseMatchingOwnersAsync(info =>
+        {
+            if (info.Command is not null || !FolderView.IsView(info.Owner)) return false;
+            var resolvedCwd = FolderViews.Resolved(info.Cwd);
+            if (FolderViews.Overlap(resolvedCwd, resolvedFolder, FolderViews.DefaultPathComparison)) return true;
+            var viewFolder = FolderViews.Resolved(FolderView.Parse(info.Owner!).Folder);
+            return FolderViews.Overlap(viewFolder, resolvedFolder, FolderViews.DefaultPathComparison);
+        }, ct);
+    }
+
+    private static async IAsyncEnumerable<JsonElement> OpenRemoteAgentCwdAsync(
+        RemoteConnections connections, string machineName, [EnumeratorCancellation] CancellationToken ct)
+    {
+        var owner = await connections.CaptureProjectOwnerAsync(machineName, ct);
+        await foreach (var frame in owner.Machine.TopicFramesAsync(AgentCwdFeature.Topic, owner.Binding, ct))
+            yield return frame;
+    }
 
     private static string? ReadPreferenceString(PreferenceStore preferences, string key)
     {
@@ -52,6 +82,7 @@ public sealed partial class DesktopBackend
         await _gitOperations.DisposeAsync();
         _hostStop.Dispose();
         // Before the remote, so no probe is still out on it.
+        if (_agentCwdBridge is not null) await _agentCwdBridge.DisposeAsync();
         await _providerRuntimeSubscriptions.DisposeAsync();
         await _routedTerminals.DisposeAsync();
         await _signInRelay.DisposeAsync();
@@ -60,6 +91,7 @@ public sealed partial class DesktopBackend
         await _terminals.DisposeAsync();
         await _helperCards.DisposeAsync();
         await _sessions.DisposeAsync();
+        if (_agentCwd is not null) await _agentCwd.DisposeAsync();
         if (_branches is not null) await _branches.DisposeAsync();
         // After the sessions, so a stop's cancel fails fast; before the database, which a write still finishing needs.
         await _work.DisposeAsync();

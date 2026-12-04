@@ -2,7 +2,7 @@
   import '../styles/assemblyTheme.css';
   import { untrack, type Snippet } from 'svelte';
   import { machineDirectoryStore } from '@/entities/machine';
-  import { projectDirectoryStore } from '@/entities/project';
+  import { projectDirectoryStore, projectSetupRequestStore } from '@/entities/project';
   import { providerDirectoryStore } from '@/entities/provider';
   import {
     sessionDirectoryStore,
@@ -52,6 +52,17 @@
     }
     if (event.type === 'openNeed') {
       workbenchNavigationStore.openFullFrame('build-board');
+      return;
+    }
+    if (event.type === 'openNewProject') {
+      projectSetupRequestStore.openSetup({
+        source: event.source,
+        machine: event.machine
+      });
+      return;
+    }
+    if (event.type === 'openProviderSettings') {
+      workbenchNavigationStore.openFullFrame('settings', 'plugins');
       return;
     }
     sessionSelectionStore.syncFromNative(event);

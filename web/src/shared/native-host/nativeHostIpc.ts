@@ -104,6 +104,15 @@ export function notifyProvidersChanged(): void {
   postHybridIpc({ t: 'providers_changed' });
 }
 
+export function notifyProjectCreated(projectId: string, machine: string, title: string): void {
+  postHybridIpc({
+    t: 'project_created',
+    project_id: projectId,
+    machine,
+    title
+  });
+}
+
 /**
  * Opens an external `http://` or `https://` URL in the OS browser via the native GPUI host,
  * falling back to `window.open` only when running standalone outside the native host.
@@ -215,6 +224,14 @@ export type HybridHostEvent =
       type: 'openNeed';
       machine: string;
       id: string;
+    }
+  | {
+      type: 'openNewProject';
+      machine: string | null;
+      source: 'composer' | 'command_palette';
+    }
+  | {
+      type: 'openProviderSettings';
     };
 
 export type NativeBrowserHostEvent =
@@ -431,6 +448,21 @@ export function parseHybridHostEvent(raw: unknown): HybridHostEvent | null {
       machine: candidate.machine,
       id: candidate.id
     };
+  }
+  if (candidate.type === 'openNewProject') {
+    const source = candidate.source === 'command_palette' ? 'command_palette' : 'composer';
+    const machine =
+      typeof candidate.machine === 'string' && candidate.machine.trim().length > 0
+        ? candidate.machine.trim()
+        : null;
+    return {
+      type: 'openNewProject',
+      machine,
+      source
+    };
+  }
+  if (candidate.type === 'openProviderSettings') {
+    return { type: 'openProviderSettings' };
   }
   return null;
 }

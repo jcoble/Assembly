@@ -28,6 +28,151 @@ public static class ShellPaths
         return found;
     }
 
+    /// <summary>
+    /// Directory movements observed in one shell command: <paramref name="TargetFolder"/> is the last explicit working
+    /// folder targeted (<c>cd</c>, <c>git -C</c>, <c>git worktree add</c>, including inside subshells);
+    /// <paramref name="PersistentCwd"/> is the top-level shell working directory after the command completes.
+    /// </summary>
+    public sealed record ShellCwdObservation(string? TargetFolder, string? PersistentCwd);
+
+    public static ShellCwdObservation ObserveCwd(string command, string? baseFolder)
+    {
+        string? observedTarget = null;
+        var persistent = WalkCwd(command, baseFolder, ref observedTarget, depth: 0, inSubshell: false);
+        if (persistent == Unknown) persistent = null;
+        if (observedTarget == Unknown) observedTarget = null;
+        return new ShellCwdObservation(observedTarget, persistent);
+    }
+
+    private static string? WalkCwd(string script, string? cwd, ref string? observedTarget, int depth, bool inSubshell)
+    {
+        var current = cwd;
+        var segment = new List<Token>();
+        var outside = new Stack<string?>();
+        foreach (var token in Tokenize(script).Append(new Token(Kind.Separator, ";")))
+        {
+            if (token.Kind != Kind.Separator)
+            {
+                segment.Add(token);
+                continue;
+            }
+            var subshell = inSubshell || outside.Count > 0;
+            current = CommandCwd(segment, current, ref observedTarget, depth, subshell);
+            segment.Clear();
+            if (token.Text == "(") outside.Push(current);
+            else if (token.Text == ")" && outside.Count > 0) current = outside.Pop();
+        }
+        return inSubshell ? cwd : current;
+    }
+
+    private static string? CommandCwd(List<Token> tokens, string? baseFolder, ref string? observedTarget, int depth, bool inSubshell)
+    {
+        var words = new List<string>();
+        for (var i = 0; i < tokens.Count; i++)
+        {
+            var token = tokens[i];
+            if (token.Kind is Kind.Redirect or Kind.HereString)
+            {
+                if (i + 1 < tokens.Count && tokens[i + 1].Kind == Kind.Word) i++;
+                continue;
+            }
+            words.Add(token.Text);
+        }
+
+        var start = 0;
+        while (start < words.Count && (Prefixes.Contains(words[start]) || IsAssignment(words[start])))
+            start++;
+        if (start == words.Count) return baseFolder;
+        var name = words[start];
+        name = name[(name.LastIndexOf('/') + 1)..];
+        var args = words.Skip(start + 1).ToList();
+
+        if (name is "cd" or "pushd")
+        {
+            string? target = null;
+            var endOfOptions = false;
+            foreach (var arg in args)
+            {
+                if (!endOfOptions && arg == "--") { endOfOptions = true; continue; }
+                if (!endOfOptions && arg.StartsWith('-') && arg.Length > 1) continue;
+                target = arg;
+                break;
+            }
+            if (target is null or "-" || Skipped(target) || Resolve(target, baseFolder) is not { } place)
+                return Unknown;
+            var resolved = place.Length == 0 ? baseFolder : place;
+            if (!string.IsNullOrEmpty(resolved))
+                observedTarget = resolved;
+            return resolved;
+        }
+
+        if (name == "git")
+        {
+            var gitDir = baseFolder;
+            var idx = 0;
+            while (idx < args.Count)
+            {
+                var arg = args[idx];
+                if (arg == "-C" && idx + 1 < args.Count)
+                {
+                    var dirArg = args[idx + 1];
+                    if (!Skipped(dirArg) && Resolve(dirArg, gitDir) is { Length: > 0 } resolvedDir)
+                    {
+                        gitDir = resolvedDir;
+                        observedTarget = resolvedDir;
+                    }
+                    idx += 2;
+                    continue;
+                }
+                if (arg.StartsWith("-C", StringComparison.Ordinal) && arg.Length > 2)
+                {
+                    var dirArg = arg[2..];
+                    if (!Skipped(dirArg) && Resolve(dirArg, gitDir) is { Length: > 0 } resolvedDir)
+                    {
+                        gitDir = resolvedDir;
+                        observedTarget = resolvedDir;
+                    }
+                    idx++;
+                    continue;
+                }
+                if (arg is "-c" or "--git-dir" or "--work-tree" or "--namespace" or "--super-prefix" or "--config-env")
+                {
+                    idx += 2;
+                    continue;
+                }
+                if (arg.StartsWith('-')) { idx++; continue; }
+                break;
+            }
+
+            if (idx + 1 < args.Count && args[idx] == "worktree" && args[idx + 1] == "add")
+            {
+                var wtIdx = idx + 2;
+                var endOfOptions = false;
+                while (wtIdx < args.Count)
+                {
+                    var arg = args[wtIdx];
+                    if (!endOfOptions && arg == "--") { endOfOptions = true; wtIdx++; continue; }
+                    if (!endOfOptions && arg is "-b" or "-B" or "--reason") { wtIdx += 2; continue; }
+                    if (!endOfOptions && arg.StartsWith('-')) { wtIdx++; continue; }
+                    if (!Skipped(arg) && Resolve(arg, gitDir) is { Length: > 0 } wtPath)
+                        observedTarget = wtPath;
+                    break;
+                }
+            }
+            return baseFolder;
+        }
+
+        if (Shells.Contains(name))
+        {
+            var flag = args.FindIndex(arg => arg.StartsWith('-') && !arg.StartsWith("--") && arg.Contains('c'));
+            if (flag >= 0 && flag + 1 < args.Count && depth < 4)
+                WalkCwd(args[flag + 1], baseFolder, ref observedTarget, depth + 1, inSubshell: true);
+            return baseFolder;
+        }
+
+        return baseFolder;
+    }
+
     private enum Kind { Word, Separator, Redirect, HereString }
 
     private sealed record Token(Kind Kind, string Text);

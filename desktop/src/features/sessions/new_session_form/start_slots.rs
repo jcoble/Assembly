@@ -2,8 +2,11 @@
 //! and where it works directly under the box. They only present the form's pickers; what a pick does stays in the form.
 
 use super::{NewSessionForm, Rc};
+use crate::core::intents::open_settings::OpenProviderSettings;
 use crate::core::state::machines::Machines;
 use crate::core::theme::text::{TextRole, TextRoleExt as _};
+use crate::core::ui::access::ExposedElement as _;
+use crate::core::ui::access::control_ids::composer as ids;
 use crate::features::session::composer::composer_view::StartSlots;
 use crate::features::session::composer::config_pills::{ConfigPills, OnSelect};
 use gpui_kit::assets::IconName as Glyph;
@@ -66,9 +69,24 @@ fn agent_picker(form: Entity<NewSessionForm>, cx: &App) -> AnyElement {
         .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, _| {
             menu = menu.min_w(px(230.)).label("Which agent runs this");
             if agents.is_empty() {
-                menu = menu.item(
-                    PopupMenuItem::new("No enabled providers (enable in Settings)").disabled(true),
-                );
+                menu = menu
+                    .item(PopupMenuItem::new("No enabled providers").disabled(true))
+                    .item(
+                        PopupMenuItem::element(|_, _| {
+                            div()
+                                .id("new:open-provider-settings")
+                                .exposed(
+                                    Role::Button,
+                                    ids::OPEN_PROVIDER_SETTINGS,
+                                    "Open Provider Settings…",
+                                )
+                                .child("Open Provider Settings…")
+                        })
+                        .icon(Icon::new(Glyph::SlidersHorizontal))
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(OpenProviderSettings), cx);
+                        }),
+                    );
             }
             for agent in agents.clone() {
                 let form = form.clone();

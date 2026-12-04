@@ -23,7 +23,7 @@ pub struct NewSessionForm {
     _project_choice: Subscription,
     _start_requested: Subscription,
     location_source: Option<Rc<start_source::StartSource>>,
-    inspection: Option<crate::features::projects::new_project::FolderInspection>,
+    inspection: Option<crate::features::projects::projects::FolderInspection>,
     location_read: Option<Task<()>>,
     location_generation: u64,
     /// Advances on every explicit project or machine selection so stale async pre-selections are ignored.

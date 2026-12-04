@@ -1,23 +1,19 @@
 <script lang="ts">
   /**
-   * SourceControlPanel.svelte — the Source control tab of the right column.
-   * Implements Jesse's recorded Git panel decisions:
-   * - Removed: 3rd checkout picker dropdown, "Viewing (read-only)" line, "Use as session checkout" button + hint.
-   * - Kept: BranchMenu, commit box + Amend + Stage All + Commit + Draft message, Staged/Changes/Untracked
-   *   sections (with conflicts shown as `U` in both Staged and Changes), CommitTimeline, and Git history below commits.
+   * SourceControlPanel.svelte — the Source Control tab of the right column.
+   * Integrates Option A unified Worktree + Branch switching (`WorktreeBranchMenu`),
+   * explicit `checkout_conflict` stash-and-switch recovery, and deleted active worktree
+   * recovery backed by `projectDirectoryStore`.
    */
-  import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import GitBranch from '@lucide/svelte/icons/git-branch';
   import History from '@lucide/svelte/icons/history';
-  import Sparkles from '@lucide/svelte/icons/sparkles';
-  import { untrack } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import {
     describeGitBranchTitle,
     gitCommitFiles as defaultCommitFilesState,
     gitCommitFilesService as defaultCommitFilesService,
     gitCommitFilesView,
     gitRepositoryService as defaultService,
-    hasStagedChanges,
     isGitFileUntracked,
     isNotARepositoryError,
     isPlainFolderError,
@@ -26,14 +22,27 @@
     type GitRepositoryService,
     type GitWorkingFile
   } from '@/entities/git-repository';
+  import { projectDirectoryStore } from '@/entities/project';
+  import {
+    folderBasename,
+    sessionInspectedTargetStore,
+    sessionSelectionStore
+  } from '@/entities/session';
   import { workbenchNavigationStore, type WorkbenchTarget } from '@/shared/routing';
   import { Button } from '@/shared/ui/button';
-  import { Chip } from '@/shared/ui/chip';
   import { EmptyState } from '@/shared/ui/empty-state';
   import { PanelHeader } from '@/shared/ui/panel-header';
   import { ScrollArea } from '@/shared/ui/scroll-area';
-  import { Switch } from '@/shared/ui/switch';
-  import { WorkingSpinner } from '@/shared/ui/working-spinner';
+  import {
+    startWorktreeCheckoutSwitch,
+    type WorktreeSwitchHandle
+  } from '../api/sourceControlSocket';
+  import {
+    isCheckoutConflictError,
+    isMissingCheckoutError,
+    normalizeGitPath,
+    type PendingBranchConflict
+  } from '../model/branchPicker';
   import {
     describeDiscardQuestion,
     type DiscardQuestion,
@@ -45,11 +54,13 @@
     sourceControlSections
   } from '../model/sourceControlSections';
   import AddRemoteDialog from './AddRemoteDialog.svelte';
-  import BranchMenu from './BranchMenu.svelte';
-  import ChangedFileRow from './ChangedFileRow.svelte';
   import CommitTimeline from './CommitTimeline.svelte';
   import DiscardConfirmDialog from './DiscardConfirmDialog.svelte';
+  import SourceControlCommitBox from './SourceControlCommitBox.svelte';
+  import SourceControlFileSections from './SourceControlFileSections.svelte';
   import SourceControlHeaderActions from './SourceControlHeaderActions.svelte';
+  import SourceControlRecoveryBar from './SourceControlRecoveryBar.svelte';
+  import WorktreeBranchMenu from './WorktreeBranchMenu.svelte';
 
   const READ_ONLY_REASON = 'This repository is currently read-only.';
 
@@ -76,6 +87,12 @@
 
   const panel = $derived(service.state);
   const commitInteraction = $derived(gitCommitFilesView(commitFilesState, 'compact'));
+  const selectedSession = $derived(sessionSelectionStore.selected);
+  const effectiveProjectId = $derived(target?.projectId ?? selectedSession?.projectId ?? null);
+  const linkedProject = $derived(
+    effectiveProjectId ? projectDirectoryStore.getById(effectiveProjectId) : null
+  );
+  const mainCheckoutPath = $derived(normalizeGitPath(linkedProject?.rootPath));
   const folder = $derived(
     panel.root ?? (target?.kind === 'folder-view' ? target.folder : (target?.checkoutRoot ?? ''))
   );
@@ -83,6 +100,16 @@
 
   let historyKey = '';
   let wasVisible = false;
+  let menuOpen = $state(false);
+  let lastAttemptedBranchSwitch = $state<PendingBranchConflict | null>(null);
+  let worktreeSwitchBusy = $state(false);
+  let worktreeSwitchHandle: WorktreeSwitchHandle | null = null;
+
+  function stopWorktreeSwitch(): void {
+    worktreeSwitchHandle?.dispose();
+    worktreeSwitchHandle = null;
+    worktreeSwitchBusy = false;
+  }
 
   function releaseHistorySurface(): void {
     if (historyKey === '') return;
@@ -124,16 +151,41 @@
     });
   });
 
-  $effect(() => () => releaseHistorySurface());
+  onDestroy(() => {
+    releaseHistorySurface();
+    stopWorktreeSwitch();
+  });
 
   const notARepository = $derived(
     isNotARepositoryError(panel.statusError) || isNotARepositoryError(panel.historyError)
   );
+  const missingWorktree = $derived(
+    !notARepository &&
+      (!rootAvailable ||
+        isMissingCheckoutError(panel.statusError) ||
+        (!panel.activated &&
+          Boolean(selectedSession) &&
+          Boolean(mainCheckoutPath) &&
+          !selectedSession?.checkoutRoot &&
+          !selectedSession?.root))
+  );
+  const missingWorktreeName = $derived(
+    folderBasename(
+      folder || selectedSession?.checkoutRoot || selectedSession?.root,
+      'checkout'
+    )
+  );
+  const activeConflict = $derived(
+    panel.actionBusy === '' &&
+      lastAttemptedBranchSwitch !== null &&
+      isCheckoutConflictError(panel.actionError)
+      ? lastAttemptedBranchSwitch
+      : null
+  );
 
   const sections = $derived(sourceControlSections(panel.status));
   const diffstat = $derived(sourceControlDiffstat(panel.status));
-  const staged = $derived(hasStagedChanges(panel.status));
-  const busy = $derived(panel.actionBusy !== '');
+  const busy = $derived(panel.actionBusy !== '' || worktreeSwitchBusy);
   const cancellableBusy = $derived(
     panel.actionBusy === 'fetch' ||
       panel.actionBusy === 'pull' ||
@@ -143,32 +195,26 @@
   );
   const files = $derived(panel.status?.files ?? []);
 
-  const canChange = $derived(rootAvailable && canWrite && !readOnlyReason);
+  const canChange = $derived(rootAvailable && !missingWorktree && canWrite && !readOnlyReason);
   const cannotChangeReason = $derived(
-    !rootAvailable ? 'Checkout/Worktree deleted.' : (readOnlyReason ?? READ_ONLY_REASON)
+    !rootAvailable || missingWorktree
+      ? 'Worktree is missing from disk.'
+      : (readOnlyReason ?? READ_ONLY_REASON)
   );
   const canInitRepository = $derived(canChange && isPlainFolderError(panel.statusError));
 
-  let sectionOverrides = $state<Record<string, boolean>>({});
   let lastTargetKey = '';
   $effect(() => {
     if (panel.targetKey === lastTargetKey) return;
     lastTargetKey = panel.targetKey;
-    sectionOverrides = {};
+    lastAttemptedBranchSwitch = null;
+    stopWorktreeSwitch();
   });
-
-  function isSectionOpen(id: string, fileCount: number): boolean {
-    if (id in sectionOverrides) return Boolean(sectionOverrides[id]);
-    return fileCount > 0 && files.length <= 200;
-  }
-
-  function toggleSection(id: string, fileCount: number): void {
-    sectionOverrides = { ...sectionOverrides, [id]: !isSectionOpen(id, fileCount) };
-  }
 
   let addRemoteOpen = $state(false);
   let addRemoteTargetKey = '';
   const canAddRemote = $derived(canChange && !busy);
+  const canDiscardAll = $derived(canChange && !busy && files.length > 0);
 
   function openAddRemote(): void {
     if (!canAddRemote) return;
@@ -185,20 +231,9 @@
     return panel.actionError || 'The remote was not added. Refresh Source Control and try again.';
   }
 
-  const stageablePaths = $derived(
-    files
-      .filter((file) => file.worktreeStatus !== '' || file.badge === '?')
-      .map((file) => file.relativePath)
-  );
-  const canStageAll = $derived(canChange && !busy && stageablePaths.length > 0);
-  const canCommit = $derived(canChange && !busy && staged && panel.commitMessage.trim() !== '');
-  const canAmend = $derived(canChange && !busy);
-  const canDiscardAll = $derived(canChange && !busy && files.length > 0);
-  const canDraftMessage = $derived(canChange && !busy && files.length > 0);
-
   const stillRunning = 'Wait for the current source-control action to finish.';
   const refreshReason = $derived(
-    !rootAvailable
+    !rootAvailable || missingWorktree
       ? cannotChangeReason
       : panel.statusLoading || panel.historyLoading
         ? 'Source control is already refreshing.'
@@ -217,53 +252,6 @@
     canAddRemote ? null : canChange ? stillRunning : cannotChangeReason
   );
 
-  const stageHint = $derived.by(() => {
-    if (!canChange) return cannotChangeReason;
-    if (busy) return stillRunning;
-    if (stageablePaths.length === 0) {
-      return diffstat.filesChanged > files.length
-        ? 'Only the files listed can be staged here; commit, stash or ignore files to see the rest.'
-        : 'Everything is already staged.';
-    }
-    return `Stage ${stageablePaths.length === 1 ? 'the one changed file' : `all ${stageablePaths.length} changed files`}`;
-  });
-
-  const commitHint = $derived.by(() => {
-    if (!canChange) return cannotChangeReason;
-    if (busy) return stillRunning;
-    if (panel.amend) {
-      if (panel.commitMessage.trim() === '') {
-        return 'Rewrite the last commit and keep its message. Do not amend a commit that is already pushed.';
-      }
-      return 'Rewrite the last commit. Do not amend a commit that is already pushed and shared.';
-    }
-    if (!staged) return 'Stage something first — a commit takes what is staged.';
-    if (panel.commitMessage.trim() === '') return 'Type a commit message first.';
-    return 'Commit the staged files';
-  });
-
-  function stageAll(): void {
-    if (!canStageAll) return;
-    if (diffstat.filesChanged <= files.length) void service.stageAll();
-    else void service.stagePaths(stageablePaths);
-  }
-
-  function commit(): void {
-    if (panel.amend) {
-      if (!canAmend) return;
-      void service.amendCommit();
-      return;
-    }
-    if (!canCommit) return;
-    void service.commit();
-  }
-
-  function commitOnShortcut(event: KeyboardEvent): void {
-    if (event.key !== 'Enter' || !(event.metaKey || event.ctrlKey)) return;
-    event.preventDefault();
-    commit();
-  }
-
   function stageOne(file: GitWorkingFile): void {
     if (!canChange || busy) return;
     void service.stagePaths([file.relativePath]);
@@ -277,6 +265,82 @@
   function initRepository(): void {
     if (!canInitRepository || busy) return;
     void service.initRepository();
+  }
+
+  function handleSwitchWorktree(worktreePath: string, allowFolderFallback = false): void {
+    const cleanPath = normalizeGitPath(worktreePath);
+    if (!cleanPath || busy) return;
+    lastAttemptedBranchSwitch = null;
+    stopWorktreeSwitch();
+
+    const switchTarget: WorkbenchTarget | null =
+      target ??
+      (effectiveProjectId
+        ? {
+            kind: 'folder-view',
+            machine: linkedProject?.machine || selectedSession?.machine || 'local',
+            projectId: effectiveProjectId,
+            folder: cleanPath
+          }
+        : null);
+    if (!switchTarget) return;
+
+    worktreeSwitchBusy = true;
+    panel.actionError = '';
+    panel.actionStatus = `Switching to ${folderBasename(cleanPath)}…`;
+
+    worktreeSwitchHandle = startWorktreeCheckoutSwitch({
+      target: switchTarget,
+      worktreePath: cleanPath,
+      callbacks: {
+        onSuccess(message) {
+          worktreeSwitchHandle = null;
+          worktreeSwitchBusy = false;
+          panel.actionError = '';
+          panel.actionStatus = message;
+          void service.refresh();
+        },
+        onError(message, code) {
+          worktreeSwitchHandle = null;
+          worktreeSwitchBusy = false;
+          if (
+            (allowFolderFallback || missingWorktree) &&
+            effectiveProjectId &&
+            (code === 'folder_unavailable' || code === 'unsupported_resume' || code === 'busy')
+          ) {
+            sessionInspectedTargetStore.setFolderOverride({
+              kind: 'folder-view',
+              machine: switchTarget.machine,
+              projectId: effectiveProjectId,
+              folder: cleanPath
+            });
+            panel.actionError = '';
+            panel.actionStatus = `Opened ${folderBasename(cleanPath)} in the right panel.`;
+            return;
+          }
+          panel.actionStatus = '';
+          panel.actionError = message;
+        }
+      }
+    });
+  }
+
+  async function handleStashAndSwitch(): Promise<void> {
+    const attempt = activeConflict;
+    if (!attempt || busy) return;
+    const stashed = await service.stashChanges(true, `Before switching to ${attempt.branch}`);
+    if (!stashed) return;
+    lastAttemptedBranchSwitch = attempt;
+    if (attempt.kind === 'create') {
+      await service.createBranch(attempt.branch, true);
+    } else {
+      await service.switchBranch(attempt.branch);
+    }
+  }
+
+  function handleCancelConflict(): void {
+    lastAttemptedBranchSwitch = null;
+    panel.actionError = '';
   }
 
   let pendingDiscard = $state<{ question: DiscardQuestion; run: () => void } | null>(null);
@@ -334,12 +398,46 @@
       />
     {/snippet}
 
-    <span class="min-w-0" title={describeGitBranchTitle(panel.status)}>
-      <BranchMenu {panel} {service} canWrite={canChange} readOnlyReason={cannotChangeReason} />
-    </span>
+    <div class="w-full min-w-0" title={describeGitBranchTitle(panel.status)}>
+      <WorktreeBranchMenu
+        {panel}
+        {service}
+        {target}
+        canWrite={canChange}
+        readOnlyReason={cannotChangeReason}
+        {missingWorktree}
+        {missingWorktreeName}
+        fallbackProjectId={effectiveProjectId}
+        fallbackRoot={mainCheckoutPath || null}
+        bind:open={menuOpen}
+        pendingConflict={activeConflict}
+        onBranchSwitchStart={(attempt) => {
+          lastAttemptedBranchSwitch = attempt;
+        }}
+        onStashAndSwitch={() => void handleStashAndSwitch()}
+        onCancelConflict={handleCancelConflict}
+        onSwitchWorktree={(wtPath) => handleSwitchWorktree(wtPath, missingWorktree)}
+        onWorktreeCreated={(wtPath) => handleSwitchWorktree(wtPath, true)}
+      />
+    </div>
   </PanelHeader>
 
-  {#if !panel.activated && rootAvailable}
+  {#if missingWorktree}
+    <div class="flex flex-col gap-2 p-2.5">
+      <SourceControlRecoveryBar
+        missingWorktree={true}
+        {missingWorktreeName}
+        projectTitle={linkedProject?.title ?? 'project'}
+        canSwitchToMain={Boolean(mainCheckoutPath)}
+        {busy}
+        onSwitchToMain={() => mainCheckoutPath && handleSwitchWorktree(mainCheckoutPath, true)}
+        onChooseWorktree={() => (menuOpen = true)}
+      />
+      {#if panel.actionError !== ''}
+        <p class="m-0 text-sm text-[var(--color-bad)]" role="alert">{panel.actionError}</p>
+      {/if}
+    </div>
+  {:else if !panel.activated && rootAvailable}
     <EmptyState
       title="No project selected yet"
       body="Pick a session and this panel shows that folder's source control."
@@ -374,97 +472,26 @@
   {:else if visible}
     <ScrollArea class="min-h-0 flex-1">
       <div class="flex flex-col gap-2 p-2">
-        {#if !rootAvailable}
-          <p class="text-sm text-muted-foreground" data-testid="source-control-checkout-deleted">
-            Checkout/Worktree deleted.
-          </p>
+        {#if activeConflict}
+          <SourceControlRecoveryBar
+            conflict={activeConflict}
+            {busy}
+            onStashAndSwitch={() => void handleStashAndSwitch()}
+            onCancelConflict={handleCancelConflict}
+          />
         {/if}
 
-        <label class="flex flex-col gap-1">
-          <span class="sr-only">Commit message</span>
-          <textarea
-            bind:value={panel.commitMessage}
-            rows="3"
-            data-testid="source-control-commit-message"
-            placeholder="Message. Press Command-Enter to commit."
-            disabled={!canChange}
-            onkeydown={commitOnShortcut}
-            class="dark:bg-input/30 border-input focus-visible:border-(color:--focus-border)
-                   w-full min-w-0 resize-y rounded-lg border bg-transparent px-2.5 py-1.5 text-[13px]
-                   leading-snug outline-none transition-colors placeholder:text-muted-foreground
-                   disabled:pointer-events-none disabled:opacity-50"
-          ></textarea>
-        </label>
-
-        <div class="flex items-center justify-between gap-2">
-          <label
-            class="flex shrink-0 items-center gap-1.5 text-sm text-muted-foreground"
-            title="Rewrite the last commit instead of adding one. Never do this to a commit that is already pushed and shared."
-          >
-            <Switch
-              size="sm"
-              disabled={!canChange}
-              checked={panel.amend}
-              onCheckedChange={(on) => service.setAmend(on)}
-              data-testid="source-control-amend-toggle"
-            />
-            Amend
-          </label>
-          <Button
-            variant="ghost"
-            size="xs"
-            class="gap-1 px-1.5 text-xs text-muted-foreground"
-            disabled={!canDraftMessage}
-            title={canDraftMessage ? 'Draft a commit message from the current changes' : 'Make changes first to draft a commit message'}
-            data-testid="source-control-draft-message"
-            onclick={() => service.draftCommitMessage()}
-          >
-            {#if panel.actionBusy === 'draft'}
-              <WorkingSpinner size={12} />
-            {:else}
-              <Sparkles class="size-3" aria-hidden="true" />
-            {/if}
-            Draft
-          </Button>
-        </div>
-
-        <div class="flex items-center gap-2">
-          <Button
-            variant="secondary"
-            size="sm"
-            class="flex-1 rounded-full"
-            disabled={!canStageAll}
-            title={stageHint}
-            data-testid="source-control-stage-all"
-            onclick={stageAll}
-          >
-            Stage All
-          </Button>
-          <Button
-            variant={(panel.amend ? canAmend : canCommit) ? 'default' : 'secondary'}
-            size="sm"
-            class="flex-1 rounded-full"
-            disabled={panel.amend ? !canAmend : !canCommit}
-            title={commitHint}
-            data-testid="source-control-commit"
-            onclick={commit}
-          >
-            {panel.amend ? 'Amend' : 'Commit'}
-          </Button>
-        </div>
-
-        {#if panel.actionError !== ''}
-          <p class="text-sm text-[var(--color-bad)]" role="alert">{panel.actionError}</p>
-        {:else if panel.actionStatus !== ''}
-          <div class="flex items-center gap-2 text-sm text-muted-foreground">
-            <span class="min-w-0 flex-1">{panel.actionStatus}</span>
-            {#if cancellableBusy}
-              <Button variant="ghost" size="xs" onclick={() => service.cancelOperation()}>
-                Cancel
-              </Button>
-            {/if}
-          </div>
-        {/if}
+        <SourceControlCommitBox
+          {panel}
+          {service}
+          {files}
+          totalChanged={diffstat.filesChanged}
+          {canChange}
+          {cannotChangeReason}
+          {busy}
+          {cancellableBusy}
+          suppressActionError={activeConflict !== null}
+        />
 
         {#if panel.statusError !== ''}
           <p class="text-sm text-[var(--color-bad)]">{panel.statusError}</p>
@@ -477,63 +504,27 @@
           </p>
         {/if}
 
-        {#each sections as section (section.id)}
-          {@const open = isSectionOpen(section.id, section.files.length)}
-          <section class="flex min-w-0 flex-col">
-            <button
-              type="button"
-              class="flex min-h-6 items-center gap-1 rounded-md px-2 text-left text-sm
-                     font-medium tracking-wide text-muted-foreground uppercase outline-none
-                     transition-colors hover:text-foreground focus-visible:ring-3
-                     focus-visible:ring-ring/50"
-              aria-expanded={open}
-              data-testid={`source-control-section-${section.id}`}
-              onclick={() => toggleSection(section.id, section.files.length)}
-            >
-              <ChevronRight
-                class={`chevron size-3.5 ${open ? 'is-open' : ''}`}
-                aria-hidden="true"
-              />
-              <span>{section.label}</span>
-              <Chip tone="count">{section.files.length}</Chip>
-            </button>
-
-            {#if open}
-              {#if section.files.length === 0}
-                <p class="px-2 py-1 text-sm text-muted-foreground">
-                  {section.id === 'staged'
-                    ? 'Nothing is staged yet.'
-                    : section.id === 'untracked'
-                      ? 'No new files.'
-                      : 'No changes to files git already knows about.'}
-                </p>
-              {:else}
-                {#each section.files as file (section.id + ':' + file.relativePath)}
-                  <ChangedFileRow
-                    {file}
-                    root={rootAvailable ? folder : ''}
-                    selected={panel.selectedPaths.compact === file.relativePath}
-                    canWrite={canChange}
-                    canOpenInEditor={rootAvailable && !readOnlyReason}
-                    readOnlyReason={cannotChangeReason}
-                    {busy}
-                    {isRemote}
-                    onStage={stageOne}
-                    onUnstage={unstageOne}
-                    onRequestDiscard={askToDiscard}
-                    onActionError={(message) => {
-                      panel.actionError = message;
-                    }}
-                  />
-                {/each}
-              {/if}
-            {/if}
-          </section>
-        {/each}
+        <SourceControlFileSections
+          {sections}
+          totalFiles={files.length}
+          root={rootAvailable ? folder : ''}
+          selectedPath={panel.selectedPaths.compact}
+          canWrite={canChange}
+          canOpenInEditor={rootAvailable && !readOnlyReason}
+          readOnlyReason={cannotChangeReason}
+          {busy}
+          {isRemote}
+          targetKey={panel.targetKey}
+          onStage={stageOne}
+          onUnstage={unstageOne}
+          onRequestDiscard={askToDiscard}
+          onActionError={(message) => {
+            panel.actionError = message;
+          }}
+        />
 
         <CommitTimeline {panel} {service} {commitFiles} {commitFilesState} />
 
-        <!-- Per Jesse's decision: Git history sits directly below Commits. -->
         <div class="px-2 pb-2">
           <Button
             variant="ghost"
@@ -561,22 +552,3 @@
 />
 
 <AddRemoteDialog bind:open={addRemoteOpen} onAdd={addRemote} />
-
-<style>
-  section :global(.row) {
-    content-visibility: auto;
-    contain-intrinsic-size: auto 28px;
-  }
-
-  section :global(.chevron) {
-    transition: transform 120ms ease-out;
-  }
-  section :global(.chevron.is-open) {
-    transform: rotate(90deg);
-  }
-  @media (prefers-reduced-motion: reduce) {
-    section :global(.chevron) {
-      transition: none;
-    }
-  }
-</style>

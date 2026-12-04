@@ -136,6 +136,17 @@ pub enum HybridIpcMessage {
     ProviderSignedIn,
     /// Sent by SvelteKit when providers are added, edited, removed, or re-keyed so an open GPUI draft reloads its agent list.
     ProvidersChanged,
+    /// Sent by SvelteKit after the unified Project Setup modal creates/adds a project.
+    ProjectCreated {
+        project_id: String,
+        // Carried in the SvelteKit IPC payload for contract parity; Desktop re-reads the authoritative record by `project_id`.
+        #[serde(default)]
+        #[allow(dead_code)]
+        machine: String,
+        #[serde(default)]
+        #[allow(dead_code)]
+        title: String,
+    },
     /// Drives the native embedded browser host (`BrowserHost`) and receives a matching `browserResponse` reply.
     BrowserCommand {
         request_id: u64,

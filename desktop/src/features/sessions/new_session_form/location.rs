@@ -1,6 +1,6 @@
 use super::NewSessionForm;
 use super::start_source::StartSource;
-use crate::features::projects::{new_project::FolderInspection, projects::ProjectRecord};
+use crate::features::projects::projects::{FolderInspection, ProjectRecord};
 use gpui_kit::*;
 use serde_json::json;
 use std::rc::Rc;

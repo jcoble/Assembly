@@ -12,7 +12,9 @@
     Terminal,
     X
   } from '@lucide/svelte';
-  import { OtherProjectPicker } from '@/features/other-project-picker';
+  import { untrack } from 'svelte';
+  import { agentCwdStore, sessionSelectionStore } from '@/entities/session';
+  import { WorkspaceTargetStrip } from '@/features/other-project-picker';
   import { isCodeEditorPathDirty } from '@/pages/code-editor';
   import { FileExplorerPage } from '@/pages/file-explorer';
   import { NotionTasksPage } from '@/pages/notion-tasks';
@@ -30,7 +32,7 @@
   } from '@/pages/workflows';
   import { WorktreesPage } from '@/pages/worktrees';
   import { engineStreamStore } from '@/shared/api';
-  import { hasNativeHostIpc } from '@/shared/native-host';
+  import { hasNativeHostIpc, openNativeNewSession } from '@/shared/native-host';
   import {
     RIGHT_CORE_TABS,
     RIGHT_OVERFLOW_TABS,
@@ -73,6 +75,33 @@
   const isNativeFilesHost = $derived(
     workbenchNavigationStore.activeRightTab === 'file-explorer' && hasNativeHostIpc()
   );
+
+  const showWorkspaceTargetStrip = $derived(
+    workbenchNavigationStore.activeRightTab === 'file-explorer' ||
+      workbenchNavigationStore.activeRightTab === 'source-control' ||
+      workbenchNavigationStore.activeRightTab === 'worktrees' ||
+      workbenchNavigationStore.activeRightTab === 'terminal'
+  );
+
+  $effect(() =>
+    untrack(() => {
+      const stopAgentCwd = agentCwdStore.acquire();
+      return () => {
+        stopAgentCwd();
+      };
+    })
+  );
+
+  $effect(() => {
+    const selectedId = sessionSelectionStore.selectedId;
+    untrack(() => {
+      agentCwdStore.syncActiveSession(selectedId);
+    });
+  });
+
+  function handleNewSessionFromStrip(projectId: string, _folder: string, _machine: string): void {
+    openNativeNewSession(projectId);
+  }
 </script>
 
 <svelte:window
@@ -162,10 +191,11 @@
     </div>
   </div>
 
-  {#if workbenchNavigationStore.activeRightTab === 'file-explorer' || workbenchNavigationStore.activeRightTab === 'source-control'}
-    <div class="right-picker-bar">
-      <OtherProjectPicker />
-    </div>
+  {#if showWorkspaceTargetStrip}
+    <WorkspaceTargetStrip
+      activeTab={workbenchNavigationStore.activeRightTab}
+      onNewSessionHere={handleNewSessionFromStrip}
+    />
   {/if}
 
   <div class="right-body" class:native-files-host={isNativeFilesHost}>
@@ -319,12 +349,6 @@
   .menu-item:hover,
   .menu-item.selected {
     background: var(--color-selected);
-  }
-
-  .right-picker-bar {
-    flex-shrink: 0;
-    padding: 6px 8px 0;
-    background: var(--color-surface);
   }
 
   .right-body {

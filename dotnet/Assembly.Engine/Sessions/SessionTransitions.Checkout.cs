@@ -43,6 +43,7 @@ public static partial class SessionTransitions
     private static CommandResult Change(IWriteScope scope, CommandContext context, Session current, ChangeCheckout request)
     {
         if (context.Actor.Kind != ActorKind.Window) return Refused(context, "forbidden", current);
+        if (request.ExpectedHead is "") request = request with { ExpectedHead = null };
         var previous = scope.QueryFirst("SELECT checkout_intent_json FROM engine_session WHERE id=$id",
             row => row.IsNull(0) ? null : row.Text(0), new SqlArg("$id", context.EntityId));
         var accepted = previous is null ? null : JsonSerializer.Deserialize(previous, EngineJson.Default.CheckoutOperation);

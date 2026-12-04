@@ -45,9 +45,11 @@ public sealed record FolderView(string ProjectId, string Folder)
 /// <summary>Where a viewed folder lives, and whether it may be changed here.</summary>
 internal sealed class FolderViews(IAppDatabase db, IProjectRoots? projects, StringComparison? paths = null)
 {
+    internal static readonly StringComparison DefaultPathComparison =
+        OperatingSystem.IsMacOS() || OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
     /// <summary>macOS and Windows disks treat differently cased paths as one folder.</summary>
-    private readonly StringComparison _paths = paths ??
-        (OperatingSystem.IsMacOS() || OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+    private readonly StringComparison _paths = paths ?? DefaultPathComparison;
 
     /// <summary>The machine to forward to, or null for this one. A project this machine doesn't list was forwarded here.</summary>
     public string? RemoteMachine(FolderView view)
@@ -74,7 +76,7 @@ internal sealed class FolderViews(IAppDatabase db, IProjectRoots? projects, Stri
     }
 
     /// <summary>The path with every symlink along it followed; a part that isn't there yet stays as written.</summary>
-    private static string Resolved(string path)
+    internal static string Resolved(string path)
     {
         var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
         try

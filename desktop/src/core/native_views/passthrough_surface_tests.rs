@@ -150,6 +150,19 @@ fn parses_slot_and_select_session_ipc_messages() {
 
     let changed: HybridIpcMessage = serde_json::from_str(r#"{"t":"providers_changed"}"#).unwrap();
     assert_eq!(changed, HybridIpcMessage::ProvidersChanged);
+
+    let created: HybridIpcMessage = serde_json::from_str(
+        r#"{"t":"project_created","project_id":"proj-9","machine":"workbox-test","title":"Assembly Core"}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        created,
+        HybridIpcMessage::ProjectCreated {
+            project_id: "proj-9".into(),
+            machine: "workbox-test".into(),
+            title: "Assembly Core".into(),
+        }
+    );
 }
 
 #[test]

@@ -58,9 +58,21 @@ impl NewSessionForm {
                 .update(cx, |composer, cx| composer.focus_input(window, cx))
         });
     }
+    /// Suppresses any in-flight initial default project pick while the user creates a new project.
+    pub fn suppress_auto_project_pick(&mut self, cx: &mut Context<Self>) {
+        self.project_chooser
+            .update(cx, |chooser, _| chooser.suppress_auto_pick());
+    }
+
     /// Current revision of explicit project or machine choices on this draft, used to ignore stale async pre-selections.
     pub fn project_selection_revision(&self) -> u64 {
         self.project_selection_revision
+    }
+    #[cfg(test)]
+    pub fn selected_project_id(&self) -> Option<&str> {
+        self.selected_project
+            .as_ref()
+            .map(|project| project.id.as_str())
     }
     /// Selects an actual registry record as an unsent draft. It never invokes sessions/create.
     pub fn fill_project(
@@ -83,10 +95,11 @@ impl NewSessionForm {
         expected_revision: u64,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         if self.project_selection_revision != expected_revision {
-            return;
+            return false;
         }
         self.fill_project(project, window, cx);
+        true
     }
 }

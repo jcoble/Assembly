@@ -16,6 +16,9 @@ pub struct SessionItem {
     /// The project it was started in; older repository sessions may also have no project id.
     #[serde(default)]
     pub project_id: Option<String>,
+    /// Custom Assembly project display name from the project registry when available.
+    #[serde(default)]
+    pub project_title: Option<String>,
     /// Classified by the owning backend, which knows its actual home.
     #[serde(default)]
     pub is_bare: bool,
@@ -44,6 +47,14 @@ pub struct SessionItem {
 }
 
 impl SessionItem {
+    /// Custom Assembly project title from the registry, trimmed, when present and non-empty.
+    pub fn project_title(&self) -> Option<&str> {
+        self.project_title
+            .as_deref()
+            .map(str::trim)
+            .filter(|title| !title.is_empty())
+    }
+
     /// The session's title, or its repo/folder; bare sessions use the untitled-session label.
     pub fn title(&self) -> String {
         match self

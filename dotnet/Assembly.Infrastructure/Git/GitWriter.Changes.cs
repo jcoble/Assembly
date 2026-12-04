@@ -72,6 +72,7 @@ public sealed partial class GitWriter
     public async Task<GitWriteResult> CommitAsync(string root, string message, bool amend, string? expectedHead, CancellationToken ct)
     {
         if (message.Contains('\0') || (!amend && string.IsNullOrWhiteSpace(message))) throw new CallFailed("A commit message is required.");
+        expectedHead = string.IsNullOrWhiteSpace(expectedHead) ? null : expectedHead.Trim();
         var full = await new GitStatusReader(git).ReadFullAsync(root, ct);
         if (full.Status.Head != expectedHead) throw new CallFailed("The branch moved since you looked. Refresh and try again.");
         var count = full.All.Count(file => file.Index is not ('.' or '?'));

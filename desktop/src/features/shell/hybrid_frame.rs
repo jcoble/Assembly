@@ -13,7 +13,10 @@ use futures_channel::mpsc::unbounded;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::core::commands::command_registry::CommandRegistry;
 use crate::core::intents::open_file::{OpenFile, OpenFileDiff};
+use crate::core::intents::open_new_project::OpenNewProject;
+use crate::core::intents::open_settings::OpenProviderSettings;
 use crate::core::intents::open_url::OpenUrl;
 use crate::core::intents::session_open::SessionOpenResult;
 use crate::core::native_views::browser::BrowserHost;
@@ -27,16 +30,17 @@ use crate::core::theme::look::Look;
 use crate::core::theme::metrics::TOP_BAR_HEIGHT;
 use crate::features::board::owner_notify::{OpenNeed, OwnerNotify};
 use crate::features::files::hybrid::{FilesTarget, HybridFilesPane};
-use crate::features::projects::projects::Projects;
 use crate::features::session::client::socket_session_client::SocketSessionClient;
 use crate::features::session::view::session_pane::SessionPane;
-use crate::features::sessions::new_session_form::{Created, DraftEvent, NewSessionForm};
+use crate::features::sessions::new_session_form::NewSessionForm;
 
+#[path = "hybrid_frame_draft.rs"]
+mod draft;
 #[path = "hybrid_frame_links.rs"]
 mod links;
 use links::{
-    dispatch_open_external_url, push_open_diff, push_open_file, push_open_need, push_open_url,
-    push_selected_session,
+    dispatch_open_external_url, push_open_diff, push_open_file, push_open_need,
+    push_open_new_project, push_open_provider_settings, push_open_url, push_selected_session,
 };
 
 /// From the window's left edge to the macOS traffic-light buttons.
@@ -90,7 +94,9 @@ pub struct HybridFrame {
     browser: Entity<BrowserHost>,
     /// Active new-session draft shown inside `chat` when triggered by SvelteKit's `+` button.
     creating: Option<(Entity<NewSessionForm>, [Subscription; 2])>,
-    /// In-flight lookup when Projects ▶ opens a draft before the project cache has loaded that ID.
+    /// Draft entity + selection revision captured when Composer opens SvelteKit's New Project modal.
+    pending_new_project: Option<(EntityId, u64)>,
+    /// In-flight lookup when Projects ▶ or `ProjectCreated` selects a project before the cache refreshes.
     _pending_project: Option<Task<()>>,
     /// The single full-window transparent WebView registered with `NativeViews`.
     webview_id: Option<NativeViewId>,
@@ -117,6 +123,18 @@ pub struct HybridFrame {
 }
 
 impl HybridFrame {
+    /// Registers the Command Palette `"New project"` command and global fallback handlers so
+    /// `OpenNewProject` and `OpenProviderSettings` always route into SvelteKit's hybrid shell.
+    pub fn register(cx: &mut App) {
+        CommandRegistry::add(
+            "New project",
+            Box::new(OpenNewProject::from_command_palette()),
+            cx,
+        );
+        cx.on_action(|intent: &OpenNewProject, cx| push_open_new_project(intent, cx));
+        cx.on_action(|_: &OpenProviderSettings, cx| push_open_provider_settings(cx));
+    }
+
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let chat = cx.new(|cx| SessionPane::chat(Rc::new(SocketSessionClient), window, cx));
         let files = cx.new(|cx| HybridFilesPane::new(window, cx));
@@ -188,6 +206,7 @@ impl HybridFrame {
                         }
                     }
                     HybridIpcMessage::SelectSession { id, machine } => {
+                        frame.pending_new_project = None;
                         frame._pending_project = None;
                         frame.creating = None;
                         frame.chat.update(cx, |pane, cx| {
@@ -281,6 +300,9 @@ impl HybridFrame {
                             form.update(cx, |form, cx| form.refresh_agents(cx));
                         }
                     }
+                    HybridIpcMessage::ProjectCreated { project_id, .. } => {
+                        frame.handle_project_created(project_id, window, cx);
+                    }
                     HybridIpcMessage::BrowserCommand {
                         request_id,
                         command,
@@ -296,7 +318,7 @@ impl HybridFrame {
             }
         });
 
-        let _gtk_pump = if cfg!(target_os = "linux") {
+        let _gtk_pump = if cfg!(target_os = "linux") && webview_id.is_some() {
             Some(cx.spawn_in(window, async move |_, cx| {
                 loop {
                     cx.background_executor()
@@ -316,6 +338,7 @@ impl HybridFrame {
             files,
             browser,
             creating: None,
+            pending_new_project: None,
             _pending_project: None,
             webview_id,
             chat_rect: None,
@@ -329,99 +352,6 @@ impl HybridFrame {
             _selected,
             _owner_notifications,
         }
-    }
-
-    /// Shows the native GPUIKit `NewSessionForm` inside the Chat slot (reusing an open draft if one exists),
-    /// optionally pre-selecting a registered project by ID.
-    fn show_new_session(
-        &mut self,
-        project_id: Option<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self._pending_project = None;
-        let form = match &self.creating {
-            Some((form, _)) => form.clone(),
-            None => {
-                let form = cx.new(|cx| NewSessionForm::in_center(window, cx));
-                let made = cx.subscribe(&form, |frame, form, Created, cx| {
-                    frame._pending_project = None;
-                    frame.chat.update(cx, |pane, cx| {
-                        pane.clear_draft(form.entity_id(), cx);
-                    });
-                    frame.creating = None;
-                    cx.notify();
-                });
-                let draft = cx.subscribe_in(
-                    &form,
-                    window,
-                    |frame, form, event: &DraftEvent, window, cx| match event {
-                        DraftEvent::Discard => {
-                            frame._pending_project = None;
-                            frame.chat.update(cx, |pane, cx| {
-                                pane.clear_draft(form.entity_id(), cx);
-                            });
-                            frame.creating = None;
-                            cx.notify();
-                        }
-                        DraftEvent::Failed => {
-                            frame.chat.update(cx, |pane, cx| {
-                                pane.set_draft(form.clone().into(), cx);
-                            });
-                            form.update(cx, |form, cx| form.focus_start(window, cx));
-                            cx.notify();
-                        }
-                    },
-                );
-                self.creating = Some((form.clone(), [made, draft]));
-                form
-            }
-        };
-        SharedWebView::focus_parent(cx);
-        self.chat.update(cx, |pane, cx| {
-            pane.set_draft(form.clone().into(), cx);
-        });
-        if let Some(project_id) = project_id.filter(|id| !id.is_empty())
-            && let Some(projects) = Projects::get(cx)
-        {
-            if let Some(project) = projects.read(cx).by_id(&project_id) {
-                form.update(cx, |form, cx| form.fill_project(project, window, cx));
-            } else {
-                // Capture the draft's explicit selection revision before awaiting the lookup so a slow
-                // response never overwrites a newer project or machine choice made while it was in flight.
-                let expected_revision = form.read(cx).project_selection_revision();
-                let lookup =
-                    projects.update(cx, |projects, cx| projects.fetch_by_id(project_id, cx));
-                let target_form = form.downgrade();
-                self._pending_project = Some(cx.spawn_in(window, async move |frame, cx| {
-                    let Some(project) = lookup.await else {
-                        return;
-                    };
-                    let _ = frame.update_in(cx, |frame, window, cx| {
-                        frame._pending_project = None;
-                        let Some(form) = target_form.upgrade() else {
-                            return;
-                        };
-                        if frame
-                            .creating
-                            .as_ref()
-                            .is_some_and(|(active, _)| active.entity_id() == form.entity_id())
-                        {
-                            form.update(cx, |form, cx| {
-                                form.fill_project_if_unchanged(
-                                    project,
-                                    expected_revision,
-                                    window,
-                                    cx,
-                                )
-                            });
-                        }
-                    });
-                }));
-            }
-        }
-        form.update(cx, |form, cx| form.focus_start(window, cx));
-        cx.notify();
     }
 
     /// Native macOS titlebar drag strip rendered in Layer 1 behind SvelteKit's top chrome. Only clicks inside
@@ -471,6 +401,10 @@ impl Render for HybridFrame {
             .on_action(|intent: &OpenFile, _, cx| push_open_file(intent, cx))
             .on_action(|intent: &OpenFileDiff, _, cx| push_open_diff(intent, cx))
             .on_action(|intent: &OpenUrl, _, cx| push_open_url(&intent.url, cx))
+            .on_action(cx.listener(|frame, intent: &OpenNewProject, _, cx| {
+                frame.open_new_project(intent, cx);
+            }))
+            .on_action(|_: &OpenProviderSettings, _, cx| push_open_provider_settings(cx))
             // Match SvelteKit's active outer canvas (`--color-canvas`) so panel gutters and rounded Chat corners blend seamlessly.
             .bg(self.canvas_bg.unwrap_or_else(|| rgb(0x000000).into()))
             // Record full-window bounds for the transparent WKWebView BEFORE painting Chat so nothing sits above

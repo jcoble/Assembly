@@ -10,6 +10,8 @@ pub struct ProjectGroup {
     /// Empty for bare sessions, which share one group on each machine.
     pub folder: String,
     pub machine: Option<String>,
+    /// Custom Assembly project title when sessions in this group belong to a named project.
+    pub project_title: Option<String>,
     /// Newest first.
     pub sessions: Vec<SessionItem>,
 }
@@ -20,19 +22,28 @@ impl ProjectGroup {
         let mut groups: Vec<ProjectGroup> = Vec::new();
         for item in items {
             let machine = item.machine.clone().filter(|machine| !machine.is_empty());
-            let folder = if item.is_bare {
-                ""
+            let (folder, title) = if item.is_bare {
+                ("", None)
             } else {
-                item.repo_url.as_str()
+                (
+                    item.repo_url.as_str(),
+                    item.project_title().map(str::to_owned),
+                )
             };
             match groups
                 .iter_mut()
                 .find(|group| group.folder == folder && group.machine == machine)
             {
-                Some(group) => group.sessions.push(item.clone()),
+                Some(group) => {
+                    if group.project_title.is_none() {
+                        group.project_title = title;
+                    }
+                    group.sessions.push(item.clone());
+                }
                 None => groups.push(ProjectGroup {
                     folder: folder.to_owned(),
                     machine,
+                    project_title: title,
                     sessions: vec![item.clone()],
                 }),
             }
@@ -40,10 +51,18 @@ impl ProjectGroup {
         groups
     }
 
-    /// Its header's name, as the sessions column's project header says it: "owner/repo · Workbox Test".
+    /// Its header's name, preferring custom Assembly `project_title` when present, else as the
+    /// sessions column's project header says it: "owner/repo · Workbox Test".
     pub fn label(&self) -> String {
         let name = if self.folder.is_empty() {
             NO_PROJECT
+        } else if let Some(title) = self
+            .project_title
+            .as_deref()
+            .map(str::trim)
+            .filter(|title| !title.is_empty())
+        {
+            title
         } else {
             project_label(&self.folder)
         };

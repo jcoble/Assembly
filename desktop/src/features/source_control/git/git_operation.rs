@@ -71,6 +71,7 @@ impl GitOperation {
     pub fn occupied(&self) -> bool {
         self.busy || self.unconfirmed
     }
+    #[cfg(test)]
     pub fn start(
         &mut self,
         action: &'static str,
