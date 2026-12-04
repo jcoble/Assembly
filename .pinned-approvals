@@ -12,3 +12,11 @@ deleted app/scripts/guards-allowed.txt by:jesse
 62311144b99363cd4c54d23786dd182fb757bb22 web/scripts/guard-frontend.ts by:jesse
 # PR #226: Jesse approved reverting PR #221 (restores AGENTS.md and scripts/locked-paths.txt to pre-#221; scripts/locked-paths.txt matches 93c2f84c above).
 513ad86de20761de076abbb1f64e5624129f5bfa AGENTS.md by:jesse
+# TSK-1761: Jesse approved Q3 on 2026-12-04 (locking exact repo rule files and AGY/git guard hooks, plus wiring .agents/hooks.json).
+# https://app.notion.com/p/42c394b0689d8160ad49c252df6d7c58
+6dc5650a5d3c9fbde92358de4520d909d1407215 AGENTS.md by:jesse
+c48a2a39d94ce10059e8abc4a9ad81f6c04397ed scripts/AGENTS.md by:jesse
+fa143f05b5ab637f5c62d451e416e35503814721 scripts/hooks/agy-pre-tool.ts by:jesse
+6c0f66ef06e2c76c42e156e4f821fbf0462b300b scripts/hooks/merge-guard.ts by:jesse
+e37d686c7e3f6c7c4773fe1815879d419165c83a .agents/hooks.json by:jesse
+64b68e542ba3e84c643cae5025e9c728ea3f2b85 scripts/locked-paths.txt by:jesse
