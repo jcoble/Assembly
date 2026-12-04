@@ -28,7 +28,7 @@ You are the **Orchestrator**. Keep your own context sharp and strategic: keep sp
 - **Session length & compaction discipline:** Scope one orchestrator session to **one initiative or one parallel wave**. Hand off cleanly via Notion Live Runbook and start a fresh orchestrator session after `<= 4` compactions (do not let a single orchestrator drag on across 10+ compactions). After any compaction, `PreInvocation` automatically re-injects the invariant card; re-read the active Notion task and Live Runbook before continuing.
 - **Never touch live data:** Never open read-write, start a server against, or delete Jesse's live `~/assembly-dotnet`, `~/.local/share/assembly`, or macOS production app data. Use isolated profiles under `~/assembly-dev/worktrees/<worktree>-<hash>` (never weaken `ui-check.sh`'s allowlist).
 - **Remote target:** Connect test apps **only** to `workbox-test`, never to Jesse's saved machines (`workbox` / `agent-workbox`). Serialize live `workbox-test` test runs across parallel lanes (it shares one OS user's provider auth directories).
-- **Agents author PRs; Jesse merges:** Commit, push, and open/update PRs as `jcoble-agents` using `GH_CONFIG_DIR=$HOME/.config/gh-agents` (`source scripts/lane-env.sh` where available) so Jesse (`jcoble`) can review, test locally, approve, and merge. **Never merge to `main` without Jesse's explicit permission.**
+- **Agents author PRs; Jesse merges:** Commit, push, and open/update PRs as `jcoble-agents` (`source scripts/lane-env.sh` sets `GH_CONFIG_DIR=$HOME/.config/gh-agents` on Mac where `jcoble` is default; on Workbox default `gh` is already `jcoble-agents`) so Jesse (`jcoble`) can review, test locally, approve, and merge. **Never merge to `main` without Jesse's explicit permission.**
 - **Never kill by name & never `git reset --hard`:** Never run `pkill -f`, `pgrep | kill`, or `git reset --hard`. Stop only exact PIDs you spawned (or `scripts/bench.sh down` / `scripts/ui-check.sh stop`).
 - **Locked paths (never edit without Jesse's explicit OK + `.pinned-approvals`):** Anything listed in `scripts/locked-paths.txt` plus `.agents/hooks.json` (`AGENTS.md`, folder `AGENTS.md`s, `web/scripts/guard-frontend.ts`, `scripts/lint.sh`, core hook scripts, `scripts/check-commit-msg.sh`, `dotnet/Assembly.Tests/Pinned/**`).
 - **Providers & ACP policy:** Default to signed-in provider CLIs/adapters; optional user-added OpenAI-compatible API key providers are supported while Anthropic/Google stay subscription sign-in only. All three built-in providers (Claude Code, Codex, Antigravity) work freely through ACP and sub-agents (`agy acp`, native `invoke_subagent`, MCP helpers). **Never** invoke headless `agy -p` / `--print` / `--prompt` (owner preference — ACP and native sub-agents are cleaner). Keep all provider quirks strictly behind adapter boundaries (`dotnet/Assembly.Infrastructure/Providers/`, `ProviderTranscriptAdapters.cs`, `ProviderQuotaService.cs`, `AccountContext.cs`, `agents.json`) — zero provider-name branching in `web/src/`, `desktop/src/`, or `Assembly.Engine/`.
@@ -106,7 +106,7 @@ Spawn ONE fresh Implementer per lane/track (`TypeName: "self"`, `Model: "inherit
 - Commit footers (`Task: TSK-XXXX <url>`, `Architecture: unchanged`, `TEST-CHANGE:` only when intentionally changing a kept test assertion, final line `Committed-by: <Exact Model>`). Never add `Co-Authored-By`.
 - Push branch and open a **Draft PR** as `jcoble-agents`:
   ```bash
-  GH_CONFIG_DIR=$HOME/.config/gh-agents gh -R jcoble/Assembly pr create --draft --body-file <file>
+  source scripts/lane-env.sh && gh -R jcoble/Assembly pr create --draft --body-file <file>
   ```
   PR body must contain: Task link (`TSK-XXXX`), Summary (with **Merge Danger: One-way / Two-way door + Blast Radius**), User Flow paragraph, Affected Providers, Tests Added (each with 3-Kind reason), Verification plan/results, and `Not covered` (never claim `"Phone client (not yet ported)"`).
 
@@ -201,7 +201,7 @@ Explicitly pick the profile tier in every Verifier brief:
    - Task link, Summary + **Merge Danger**, User Flow paragraph, Affected Providers + explicit coverage matrix, Tests Added (3-Kind reasons), exact verified `<host>:<port> (<unit>)`, embedded/linked Drive PNGs + chaptered highlight video + clickable timestamp index, and `Not covered`.
 3. Mark PR Ready as `jcoble-agents`:
    ```bash
-   GH_CONFIG_DIR=$HOME/.config/gh-agents gh -R jcoble/Assembly pr ready <num>
+   source scripts/lane-env.sh && gh -R jcoble/Assembly pr ready <num>
    ```
 4. Use **reactive `schedule` timers** (`180–240s`, `TimerCondition: "any"`, never polling loops!) to watch:
    - GitHub Codex review (`chatgpt-codex-connector` GraphQL `reviewThreads`).
