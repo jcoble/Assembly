@@ -165,7 +165,7 @@
   >
     <Ellipsis aria-hidden="true" />
   </DropdownMenu.Trigger>
-  <DropdownMenu.Content align="end" class="w-auto max-w-72">
+  <DropdownMenu.Content align="end" class="z-[250] w-auto max-w-72" data-occludes-chat="">
     {@render menuAction('source-control-refresh', 'Refresh', refreshReason, () => void service.refresh())}
     {@render menuAction('source-control-discard-all', 'Discard all…', discardAllReason, onDiscardAll)}
     <DropdownMenu.Separator />

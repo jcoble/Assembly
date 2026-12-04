@@ -103,6 +103,23 @@ public sealed class ProjectStoreTests : IDisposable
         Assert.Equal(p with { RepoKey = "host/o/r" }, restored.Project);
     }
     [Fact]
+    public void Explicit_title_updates_both_active_and_restored_projects_without_changing_identity()
+    {
+        var p = Add("/w/app").Project;
+        var updatedActive = Write(s => _store.AddOrRestore(s, "local", p.RootPath, "  Custom Active  ", null, explicitTitle: true));
+        Assert.True(updatedActive.AlreadyExisted);
+        Assert.Equal(p.Id, updatedActive.Project.Id);
+        Assert.Equal("Custom Active", updatedActive.Project.Title);
+
+        Write(s => _store.Remove(s, p.Id, false));
+        var restoredWithTitle = Write(s => _store.AddOrRestore(s, "local", p.RootPath, "Custom Restored", "host/o/r", explicitTitle: true));
+        Assert.True(restoredWithTitle.AlreadyExisted);
+        Assert.Equal(p.Id, restoredWithTitle.Project.Id);
+        Assert.Null(restoredWithTitle.Project.RemovedAt);
+        Assert.Equal("Custom Restored", restoredWithTitle.Project.Title);
+        Assert.Equal("host/o/r", restoredWithTitle.Project.RepoKey);
+    }
+    [Fact]
     public void SetRoot_preserves_identity_and_refuses_even_a_removed_duplicate()
     {
         var a = Add("/w/a").Project; var b = Add("/w/b").Project;

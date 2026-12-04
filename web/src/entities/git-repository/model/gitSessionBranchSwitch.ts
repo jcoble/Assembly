@@ -13,6 +13,7 @@ import {
 } from '@/shared/api';
 import type { WorkbenchTarget } from '@/shared/routing';
 import { workbenchTargetSessionField } from '@/shared/routing';
+import { createEngineCheckoutObserver } from './engineCheckoutObserver';
 
 export function checkoutRefusalSentence(reason: string): string {
   switch (reason) {
@@ -73,22 +74,6 @@ function createCommandId(): string {
     return crypto.randomUUID();
   }
   return `${Date.now().toString(16)}-${Math.random().toString(16).slice(2)}`;
-}
-
-function observeCheckoutItem(
-  item: Record<string, unknown>,
-  sessionId: string,
-  operationId: string
-): 'waiting' | 'ready' | { refused: string } {
-  const id = String(item.id ?? item.entityId ?? '');
-  if (id !== sessionId) return 'waiting';
-  if (String(item.checkoutOperationId ?? '') !== operationId) return 'waiting';
-  const state = String(item.checkoutState ?? '');
-  if (state === 'ready') return 'ready';
-  if (state === 'refused') {
-    return { refused: String(item.checkoutReason ?? 'checkout_not_applied') };
-  }
-  return 'waiting';
 }
 
 export function startCheckoutBranchSwitch(args: {
@@ -174,44 +159,47 @@ export function startCheckoutBranchSwitch(args: {
     expectedHead: args.expectedHead
   };
 
-  function inspectRows(rows: Record<string, unknown>[] | null | undefined): void {
-    if (!rows || disposed || finished) return;
-    for (const row of rows) {
-      const seen = observeCheckoutItem(row, sessionId, activeCommandId);
-      if (seen === 'ready') {
-        finish();
-        args.callbacks.onSuccess(doneMessage);
-        return;
-      }
-      if (seen !== 'waiting') {
-        finish();
-        args.callbacks.onError(checkoutRefusalSentence(seen.refused));
-        return;
-      }
-    }
+  async function readSessionEntity(): Promise<Record<string, unknown> | null> {
+    return await socketClient.call<Record<string, unknown> | null>(
+      'engine',
+      'entity',
+      { entityKind: 'session', entityId: sessionId, machine: engineMachine },
+      { channel: 'bulk', signal: controller.signal }
+    );
   }
+
+  const observer = createEngineCheckoutObserver({
+    sessionId,
+    getOperationId: () => activeCommandId,
+    fetchEntity: readSessionEntity,
+    onReady() {
+      if (disposed || finished) return;
+      finish();
+      args.callbacks.onSuccess(doneMessage);
+    },
+    onRefused(reason) {
+      if (disposed || finished) return;
+      finish();
+      args.callbacks.onError(checkoutRefusalSentence(reason));
+    },
+    onStreamError(message) {
+      if (disposed || finished) return;
+      finish();
+      args.callbacks.onError(message);
+    }
+  });
 
   engineHandle = socketClient.subscribeEngine(
     { machine: engineMachine, topic: 'sessions' },
     (frame) => {
       if (disposed || finished) return;
-      if (frame.type === 'snapshot') inspectRows(frame.items);
-      else if (frame.type === 'events') inspectRows(frame.rows);
-      else if (frame.type === 'error') {
-        finish();
-        args.callbacks.onError(frame.message || 'Could not observe checkout update.');
-      }
+      observer.handleFrame(frame);
     }
   );
 
   void (async () => {
     try {
-      const entity = await socketClient.call<Record<string, unknown> | null>(
-        'engine',
-        'entity',
-        { entityKind: 'session', entityId: sessionId, machine: engineMachine },
-        { channel: 'bulk', signal: controller.signal }
-      );
+      const entity = await readSessionEntity();
       if (disposed || finished) return;
       if (!entity) {
         finish();
@@ -256,13 +244,8 @@ export function startCheckoutBranchSwitch(args: {
         return;
       }
       // Check current entity once in case the transition completed before the snapshot arrived.
-      const refreshed = await socketClient.call<Record<string, unknown> | null>(
-        'engine',
-        'entity',
-        { entityKind: 'session', entityId: sessionId, machine: engineMachine },
-        { channel: 'bulk', signal: controller.signal }
-      );
-      if (refreshed) inspectRows([refreshed]);
+      const refreshed = await readSessionEntity();
+      if (refreshed) observer.inspectRows([refreshed]);
     } catch (error) {
       if (disposed || finished) return;
       finish();
@@ -273,6 +256,7 @@ export function startCheckoutBranchSwitch(args: {
   return {
     dispose() {
       disposed = true;
+      observer.dispose();
       controller.abort();
       finish();
     }

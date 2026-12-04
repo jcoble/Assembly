@@ -116,3 +116,33 @@ fn a_session_in_no_project_says_so_instead_of_naming_its_folder() {
     assert_eq!(project_name(&item(None, false)), "assembly-bare");
     assert_eq!(project_name(&item(Some("p1"), false)), "assembly-bare");
 }
+
+#[test]
+fn header_prefers_custom_project_title_when_non_empty_and_not_bare() {
+    let item = |project_title: Option<&str>, bare: bool| -> SessionItem {
+        serde_json::from_value(json!({
+            "sessionId": "s",
+            "agent": "claude",
+            "repoUrl": "https://github.com/jcoble/Assembly",
+            "projectId": "p1",
+            "projectTitle": project_title,
+            "isBare": bare,
+            "updatedAt": 1
+        }))
+        .expect("a session item")
+    };
+    assert_eq!(
+        project_name(&item(Some("Assembly Core"), false)),
+        "Assembly Core"
+    );
+    assert_eq!(
+        project_name(&item(Some("  Assembly Core  "), false)),
+        "Assembly Core"
+    );
+    assert_eq!(project_name(&item(Some("   "), false)), "Assembly");
+    assert_eq!(project_name(&item(None, false)), "Assembly");
+    assert_eq!(
+        project_name(&item(Some("Assembly Core"), true)),
+        "No project"
+    );
+}

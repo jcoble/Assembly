@@ -11,6 +11,7 @@ export {
   focusNativeWebView,
   hasNativeHostIpc,
   invokeBrowserHostCommand,
+  notifyProjectCreated,
   notifyProviderSignedIn,
   notifyProvidersChanged,
   openExternalUrl,

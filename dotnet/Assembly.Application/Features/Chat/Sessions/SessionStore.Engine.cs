@@ -11,12 +11,51 @@ namespace Assembly.Application.Features.Chat.Sessions;
 public sealed partial class SessionStore : ISessionProjectProjection
 {
     private IEngineSessions? _engine;
+    private IProjectRoots? _projects;
+    private Action<string, string>? _checkoutChanged;
 
     public void BindEngine(IEngineSessions engine)
     {
         ArgumentNullException.ThrowIfNull(engine);
         if (Interlocked.CompareExchange(ref _engine, engine, null) is not null)
             throw new InvalidOperationException("The session store is already bound to an Engine.");
+    }
+
+    public void BindProjects(IProjectRoots projects)
+    {
+        ArgumentNullException.ThrowIfNull(projects);
+        Volatile.Write(ref _projects, projects);
+    }
+
+    public void BindCheckoutChanged(Action<string, string> callback)
+    {
+        ArgumentNullException.ThrowIfNull(callback);
+        Volatile.Write(ref _checkoutChanged, callback);
+    }
+
+    /// <summary>Invalidates the session rail and republishes every session linked to <paramref name="projectId"/> in the same transaction.</summary>
+    public void ProjectChanged(IWriteScope scope, string projectId)
+    {
+        scope.Publish(SessionsFeature.RailTopic, "project:" + projectId,
+            new SessionsFeature.RailChange("project:" + projectId), SessionsJson.Default.RailChange);
+        var linked = scope.Query($"SELECT {Columns} FROM session_info WHERE project_id=$project", ReadSession,
+            new SqlArg("$project", projectId));
+        foreach (var session in linked)
+            Publish(scope, session, Item(scope, session));
+    }
+
+    private string? ProjectTitleOf(SessionInfo session)
+    {
+        if (string.IsNullOrWhiteSpace(session.ProjectId)) return null;
+        return Volatile.Read(ref _projects)?.Find(session.ProjectId) is { Removed: false } project
+            ? project.Title : null;
+    }
+
+    private string? ProjectTitleOf(IReadScope scope, SessionInfo session)
+    {
+        if (string.IsNullOrWhiteSpace(session.ProjectId)) return null;
+        return Volatile.Read(ref _projects)?.Find(scope, session.ProjectId) is { Removed: false } project
+            ? project.Title : null;
     }
 
     public static void EnsureEngineProjectionSchema(IWriteScope scope)
@@ -96,7 +135,7 @@ public sealed partial class SessionStore : ISessionProjectProjection
             RETURNING {Columns}
             """, ReadSession, new SqlArg("$machine", machine), new("$route", route));
         foreach (var session in changed)
-            Publish(scope, session, SessionItem.From(session, _summaries?.Get(session.SessionId) ?? SessionSummary.None, null));
+            Publish(scope, session, SessionItem.From(session, _summaries?.Get(session.SessionId) ?? SessionSummary.None, null, ProjectTitleOf(scope, session)));
     }
 
     public void Assigned(IWriteScope scope, string sessionId, string? projectId)
@@ -118,6 +157,8 @@ public sealed partial class SessionStore : ISessionProjectProjection
             new SqlArg("$id", sessionId), new SqlArg("$root", checkoutRoot), new SqlArg("$branch", branch)) != 1)
             throw new InvalidOperationException("The session checkout projection was refused.");
         Publish(scope, sessionId);
+        if (Volatile.Read(ref _checkoutChanged) is { } onChanged)
+            scope.AfterCommit(() => onChanged(sessionId, checkoutRoot));
     }
 
     public void CheckoutChanged(IWriteScope scope, string sessionId, string folder, string? branch) => SetCheckout(scope, sessionId, folder, branch);
@@ -164,7 +205,7 @@ public sealed partial class SessionStore : ISessionProjectProjection
                 INSERT INTO session_config(session_id,pending_model) VALUES($id,$model)
                 ON CONFLICT(session_id) DO UPDATE SET pending_model=COALESCE(session_config.pending_model,excluded.pending_model);
                 """, new("$id", session.SessionId), new("$model", pendingModel));
-        Publish(scope, session, SessionItem.From(session, _summaries?.Get(session.SessionId) ?? SessionSummary.None, folder));
+        Publish(scope, session, SessionItem.From(session, _summaries?.Get(session.SessionId) ?? SessionSummary.None, folder, ProjectTitleOf(scope, session)));
     }
 
     public static void ValidateCreateClientId(string clientId)

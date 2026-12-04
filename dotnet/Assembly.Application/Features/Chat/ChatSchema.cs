@@ -176,6 +176,7 @@ internal static class Schema
             {(includeProjects
                 ? "CASE WHEN c.source_route IS NULL THEN COALESCE(p.root_path, s.repo_url, c.folder) ELSE COALESCE(p.root_path, CASE WHEN s.project_id IS NOT NULL THEN s.repo_url END, c.folder) END"
                 : "CASE WHEN c.source_route IS NULL THEN COALESCE(s.repo_url, c.folder) ELSE COALESCE(CASE WHEN s.project_id IS NOT NULL THEN s.repo_url END, c.folder) END")} AS repo_url,
+            {(includeProjects ? "NULLIF(trim(p.title), '')" : "NULL")} AS project_title,
             COALESCE(s.title,c.title) AS title, c.source_route AS machine, COALESCE(s.updated_at,c.updated_at) AS updated_at, s.completed_at, s.settled_at, COALESCE(s.read_seq,0) AS read_seq,
             c.source_machine, c.source_generation, c.source_route,
             s.pinned_at, s.orchestrator_at, s.position, s.session_id AS facade_id,
@@ -194,7 +195,7 @@ internal static class Schema
               : "")}
           WHERE c.parent_id IS NULL OR s.helper=1
           UNION ALL
-          SELECT s.session_id, s.agent, {(includeProjects ? "COALESCE(p.root_path, s.repo_url)" : "s.repo_url")}, s.title, s.machine, s.updated_at, s.completed_at, s.settled_at, s.read_seq,
+          SELECT s.session_id, s.agent, {(includeProjects ? "COALESCE(p.root_path, s.repo_url)" : "s.repo_url")}, {(includeProjects ? "NULLIF(trim(p.title), '')" : "NULL")}, s.title, s.machine, s.updated_at, s.completed_at, s.settled_at, s.read_seq,
             source.source_machine, source.source_generation, source.source_route, s.pinned_at, s.orchestrator_at, s.position, s.session_id, s.is_bare AND s.project_id IS NULL, NULL, NULL
           FROM session_info s LEFT JOIN rail_sources source ON source.session_id=s.session_id AND source.source_route IS s.machine
           {(includeProjects
@@ -238,7 +239,7 @@ internal static class Schema
           FROM rail_roster s
           WHERE ($providers IS NULL OR s.agent IN (SELECT value FROM json_each($providers)))
             AND ($locations IS NULL OR iif(s.machine IS NULL, 'local', 'remote') IN (SELECT value FROM json_each($locations)))
-            AND ($filter IS NULL OR instr(lower(COALESCE(s.title, '') || char(10) || CASE WHEN s.is_bare THEN 'No project' ELSE s.repo_url END), lower($filter)) > 0)),
+            AND ($filter IS NULL OR instr(lower(COALESCE(s.title, '') || char(10) || CASE WHEN s.is_bare THEN 'No project' ELSE COALESCE(s.project_title || char(10), '') || s.repo_url END), lower($filter)) > 0)),
         classified AS (
           SELECT s.*, n.status_kind, n.text, n.reason,
             (s.turn IS 'failed' OR s.state IS 'lost') AS failed,
@@ -249,16 +250,23 @@ internal static class Schema
           FROM eligible s LEFT JOIN ranked_needs n ON n.session_id=s.session_id AND n.machine=s.source_machine
             AND n.generation=s.source_generation AND n.priority=1
           WHERE $statuses IS NULL OR s.lifecycle IN (SELECT value FROM json_each($statuses))),
-        sessions AS MATERIALIZED (
+        sessions_base AS (
           SELECT s.*,
             CASE WHEN s.is_bare THEN 'bare:' || COALESCE(s.machine,'local') ELSE s.repo_url END AS group_repo,
             CASE WHEN s.is_bare THEN 'No project'
                  WHEN s.repo_url LIKE 'https://github.com/%' THEN rtrim(substr(s.repo_url, 20), '/')
-                 ELSE substr(rtrim(s.repo_url, '/'), length(rtrim(rtrim(s.repo_url, '/'), replace(rtrim(s.repo_url, '/'), '/', ''))) + 1) END AS label,
+                 ELSE substr(rtrim(s.repo_url, '/'), length(rtrim(rtrim(s.repo_url, '/'), replace(rtrim(s.repo_url, '/'), '/', ''))) + 1) END AS fallback_label,
             CASE s.section WHEN 'needs' THEN -1 WHEN 'done' THEN 1 WHEN 'settled' THEN 2 ELSE 0 END AS section_index,
             CASE WHEN $status_group=1 OR ($project_group=1 AND s.section='done') THEN s.section ELSE '' END AS project_scope,
             ($project_group=1 AND s.section<>'needs') AS has_project
           FROM classified s),
+        sessions AS MATERIALIZED (
+          SELECT s.*,
+            CASE WHEN s.is_bare THEN 'No project'
+                 ELSE COALESCE(
+                   MIN(CASE WHEN NOT s.is_bare THEN s.project_title END) OVER (PARTITION BY s.project_scope, s.section_index, s.group_repo),
+                   MIN(s.fallback_label) OVER (PARTITION BY s.project_scope, s.section_index, s.group_repo)) END AS label
+          FROM sessions_base s),
         totals AS (
           SELECT COUNT(*) AS needs FROM sessions p JOIN engine_needs n ON n.session_id=p.session_id
             AND n.machine=p.source_machine AND n.generation=p.source_generation),

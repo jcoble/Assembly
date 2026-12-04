@@ -3,6 +3,7 @@ using System.Text.Json;
 using Assembly.Application.Common.Acp.JsonRpc;
 using Assembly.Application.Common.Database;
 using Assembly.Application.Common.Calls;
+using Assembly.Application.Features.Chat.AgentCwd;
 using Assembly.Application.Features.Chat.Rows;
 using Assembly.Engine;
 using Assembly.Application.Features.Chat.Sessions;
@@ -19,7 +20,8 @@ using Assembly.Infrastructure.Engine.Helpers;
 namespace Assembly.Infrastructure.Engine;
 
 /// <summary>Translates owning provider facts inside the chat writer; owns no adapter or background work.</summary>
-public sealed partial class EngineFeed(EngineRuntime runtime, TextWriter log, TimeProvider time, EngineHelperCards? helperCards = null) : ISessionFeed
+public sealed partial class EngineFeed(EngineRuntime runtime, TextWriter log, TimeProvider time,
+    EngineHelperCards? helperCards = null, AgentCwdTracker? cwdTracker = null) : ISessionFeed
 {
     private static readonly JsonElement Empty = JsonSerializer.SerializeToElement(null, global::Assembly.Engine.EngineJson.Default.String);
 
@@ -54,6 +56,20 @@ public sealed partial class EngineFeed(EngineRuntime runtime, TextWriter log, Ti
             }
         if (events.Any(e => e is TurnStarted or TurnEnded or TurnFailed or AgentLost))
             helperCards?.Observe(scope, observed.SessionId);
+        if (cwdTracker is not null && events.Any(e => e is ToolCallChanged or TerminalChanged { Cwd.Length: > 0 } or AgentLost))
+        {
+            var sessionInfo = scope.QueryFirst(
+                "SELECT folder, provider_session_id FROM engine_session WHERE id=$id AND machine=$machine",
+                r => (Folder: r.Text(0), ProviderSessionId: Text(r, 1)),
+                new SqlArg("$id", observed.SessionId), new SqlArg("$machine", runtime.Machine));
+            if (!string.IsNullOrWhiteSpace(sessionInfo.Folder)
+                && (sessionInfo.ProviderSessionId is null || string.Equals(sessionInfo.ProviderSessionId, acpSessionId, StringComparison.Ordinal)))
+            {
+                var capturedEvents = events.ToArray();
+                var capturedFolder = sessionInfo.Folder;
+                scope.AfterCommit(() => cwdTracker.ObserveBatch(observed.SessionId, capturedFolder, acpSessionId, capturedEvents));
+            }
+        }
     }
 
     public void Connected(IWriteScope scope, SessionObservation observed, string acpSessionId, bool canSteer)
@@ -63,12 +79,16 @@ public sealed partial class EngineFeed(EngineRuntime runtime, TextWriter log, Ti
         if (!result.Applied) throw new CallFailed("provider_fact_refused", "provider_fact_refused");
         if (CurrentState(scope, observed.SessionId) == "lost") State(scope, observed, "idle", acpSessionId, null);
         helperCards?.Observe(scope, observed.SessionId);
+        if (cwdTracker is not null)
+            scope.AfterCommit(() => cwdTracker.OnSessionConnected(observed.SessionId, acpSessionId));
     }
 
     public void Lost(IWriteScope scope, SessionObservation observed, string reason)
     {
         State(scope, observed, "lost", null, reason);
         helperCards?.Observe(scope, observed.SessionId);
+        if (cwdTracker is not null)
+            scope.AfterCommit(() => cwdTracker.OnSessionRestarted(observed.SessionId));
     }
 
     private void State(IWriteScope scope, SessionObservation observed, string state, string? acpSessionId, string? reason)

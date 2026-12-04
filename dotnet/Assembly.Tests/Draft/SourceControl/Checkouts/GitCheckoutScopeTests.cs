@@ -43,8 +43,6 @@ public sealed partial class GitCheckoutScopeTests
     }
 
     [Theory]
-    [InlineData("branches")]
-    [InlineData("stashes")]
     [InlineData("checkouts")]
     public async Task Shared_noninspection_reads_reject_checkout_selectors(string method)
     {

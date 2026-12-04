@@ -32,9 +32,11 @@ internal sealed class FileOwner(SessionStore sessions, IAppDatabase db, IProject
         {
             if (engine is not null && (engine.Holder != "local" || engine.State == "foreign"))
                 throw new CallFailed("this session's checkout is not owned by this engine");
-            var root = engine?.Folder ?? sessions.Root(scope, session) ?? throw new CallFailed("this session has no folder");
+            var location = sessions.Location(scope, session);
+            var root = engine?.Folder ?? location?.Folder ?? throw new CallFailed("this session has no folder");
             var resolved = Match(new FileOwnership(local, root, sessionId), expected);
-            if (!Directory.Exists(root)) throw new CallFailed("this session's folder is made on its first message");
+            if (!Directory.Exists(root))
+                throw SessionPaths.MissingFolderError(sessions.Top(scope, session), location, root);
             return resolved;
         }
         var owners = scope.Query("""

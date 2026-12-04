@@ -58,9 +58,29 @@ impl NewSessionForm {
                 .update(cx, |composer, cx| composer.focus_input(window, cx))
         });
     }
+    /// Suppresses any in-flight initial default project pick while the user creates a new project.
+    pub fn suppress_auto_project_pick(&mut self, cx: &mut Context<Self>) {
+        self.project_chooser
+            .update(cx, |chooser, _| chooser.suppress_auto_pick());
+    }
+
     /// Current revision of explicit project or machine choices on this draft, used to ignore stale async pre-selections.
     pub fn project_selection_revision(&self) -> u64 {
         self.project_selection_revision
+    }
+    #[cfg(test)]
+    pub fn selected_project_id(&self) -> Option<&str> {
+        self.selected_project
+            .as_ref()
+            .map(|project| project.id.as_str())
+    }
+    #[cfg(test)]
+    pub fn preferred_folder(&self) -> Option<&str> {
+        self.preferred_folder.as_deref()
+    }
+    #[cfg(test)]
+    pub fn cwd(&self) -> Option<&str> {
+        self.cwd.as_deref()
     }
     /// Selects an actual registry record as an unsent draft. It never invokes sessions/create.
     pub fn fill_project(
@@ -69,24 +89,52 @@ impl NewSessionForm {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.fill_project_with_folder(project, None, window, cx);
+    }
+    /// Selects an actual registry record as an unsent draft, optionally targeting a linked worktree
+    /// `folder` belonging to that project instead of its primary root. Never invokes sessions/create.
+    pub fn fill_project_with_folder(
+        &mut self,
+        project: ProjectRecord,
+        folder: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.attempt.is_some() {
             return;
         }
+        let folder = folder
+            .map(|path| path.trim().to_string())
+            .filter(|path| !path.is_empty());
         self.project_chooser
             .update(cx, |chooser, cx| chooser.set_opened(project.clone(), cx));
-        self.select_project(Some(project), window, cx);
+        self.select_project_with_folder(Some(project), folder, window, cx);
     }
     /// Applies a delayed project pre-selection only if the user has not changed the draft's project or machine since `expected_revision`.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn fill_project_if_unchanged(
         &mut self,
         project: ProjectRecord,
         expected_revision: u64,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
+        self.fill_project_with_folder_if_unchanged(project, None, expected_revision, window, cx)
+    }
+    /// Applies a delayed project + optional worktree folder pre-selection only if the user has not
+    /// changed the draft's project or machine since `expected_revision`.
+    pub fn fill_project_with_folder_if_unchanged(
+        &mut self,
+        project: ProjectRecord,
+        folder: Option<String>,
+        expected_revision: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.project_selection_revision != expected_revision {
-            return;
+            return false;
         }
-        self.fill_project(project, window, cx);
+        self.fill_project_with_folder(project, folder, window, cx);
+        true
     }
 }

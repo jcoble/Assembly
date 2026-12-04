@@ -105,7 +105,8 @@ public sealed partial class SessionHost
             && events.OfType<ToolCallChanged>().Any(e => e.ToolCallId == p.Key.Tool)).ToArray();
         try
         {
-            var hasFacts = events.Any(e => e is TurnStarted or TurnEnded or TurnFailed or AgentLost or ToolCallChanged);
+            var hasFacts = events.Any(e => e is TurnStarted or TurnEnded or TurnFailed or AgentLost or ToolCallChanged
+                or TerminalChanged { Cwd.Length: > 0 });
             rows = _hub.Publish(_sessionId, batch, _feed is null || observed is null || !hasFacts && terminals.Count == 0 ? null : scope =>
             {
                 if (early is not null) BlockAuthTerminal(scope, foreground!, early);

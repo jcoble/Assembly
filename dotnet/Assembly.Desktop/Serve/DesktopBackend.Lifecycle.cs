@@ -1,9 +1,11 @@
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Assembly.Application.Common;
 using Assembly.Application.Common.Agents;
 using Assembly.Application.Common.Calls;
 using Assembly.Application.Common.Database;
 using Assembly.Application.Common.Machines;
+using Assembly.Application.Features.Chat.AgentCwd;
 using Assembly.Application.Features.Chat.Rows;
 using Assembly.Application.Features.Chat.Sessions;
 using Assembly.Application.Features.Preferences;
@@ -11,6 +13,8 @@ using Assembly.Application.Features.Terminal;
 using Assembly.Engine.Contracts;
 using Assembly.Engine.Providers;
 using Assembly.Infrastructure.Agents;
+using Assembly.Infrastructure.Chat;
+using Assembly.Infrastructure.Chat.AgentCwd;
 using Assembly.Infrastructure.Engine;
 using Assembly.Infrastructure.Engine.Checkouts;
 using Assembly.Infrastructure.Persistence;
@@ -32,6 +36,8 @@ public sealed partial class DesktopBackend
     private IDisposable? _agentsTranscript;
     private ProviderOpsStore? _providerOpsStore;
     private Topics.Subscription? _terminalActivitySub;
+    private AgentCwdTracker? _agentCwd;
+    private AgentCwdRemoteBridge? _agentCwdBridge;
 
     /// <summary>The first update check, off the startup path. Tests that don't ask stay off the network.</summary>
     public void BeginUpdateChecks() => _updates?.Begin();
@@ -42,6 +48,20 @@ public sealed partial class DesktopBackend
         if (_appInstall is { } install) _work.Start("first start after an update", install.WatchFirstStartAsync);
     }
 
+    // A quit installs an update that's ready, never a crash, which only ends stdin, and never with a turn running.
+    private static void RegisterInstallOnQuit(IHostApplicationLifetime lifetime, IAppInstall? appInstall, StrongBox<bool> windowGone, TextWriter log)
+    {
+        if (appInstall is null) return;
+        lifetime.ApplicationStopping.Register(() =>
+        {
+            if (windowGone.Value) return;
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            try { appInstall.InstallOnQuitAsync(limit.Token).GetAwaiter().GetResult(); }
+            catch (Exception error) when (error is CallFailed or IOException or UnauthorizedAccessException or OperationCanceledException or System.ComponentModel.Win32Exception)
+            { log.WriteLine($"update on quit: {error.Message}"); }
+        });
+    }
+
     internal sealed record LifecycleWiring(
         MachineUpdates Updates,
         ProviderOpsStore ProviderOpsStore,
@@ -50,6 +70,27 @@ public sealed partial class DesktopBackend
         Topics.Subscription TerminalActivitySub);
 
     public Task WaitForShutdownAsync() => _app.WaitForShutdownAsync();
+
+    internal static ValueTask CloseViewTerminalsInFolderAsync(TerminalHost terminals, string folder, CancellationToken ct)
+    {
+        var resolvedFolder = FolderViews.Resolved(folder);
+        return terminals.CloseMatchingOwnersAsync(info =>
+        {
+            if (info.Command is not null || !FolderView.IsView(info.Owner)) return false;
+            var resolvedCwd = FolderViews.Resolved(info.Cwd);
+            if (FolderViews.Overlap(resolvedCwd, resolvedFolder, FolderViews.DefaultPathComparison)) return true;
+            var viewFolder = FolderViews.Resolved(FolderView.Parse(info.Owner!).Folder);
+            return FolderViews.Overlap(viewFolder, resolvedFolder, FolderViews.DefaultPathComparison);
+        }, ct);
+    }
+
+    private static async IAsyncEnumerable<JsonElement> OpenRemoteAgentCwdAsync(
+        RemoteConnections connections, string machineName, [EnumeratorCancellation] CancellationToken ct)
+    {
+        var owner = await connections.CaptureProjectOwnerAsync(machineName, ct);
+        await foreach (var frame in owner.Machine.TopicFramesAsync(AgentCwdFeature.Topic, owner.Binding, ct))
+            yield return frame;
+    }
 
     private static string? ReadPreferenceString(PreferenceStore preferences, string key)
     {
@@ -361,6 +402,7 @@ public sealed partial class DesktopBackend
         await _gitOperations.DisposeAsync();
         _hostStop.Dispose();
         // Before the remote, so no probe is still out on it.
+        if (_agentCwdBridge is not null) await _agentCwdBridge.DisposeAsync();
         await _providerRuntimeSubscriptions.DisposeAsync();
         await _routedTerminals.DisposeAsync();
         await _signInRelay.DisposeAsync();
@@ -370,6 +412,7 @@ public sealed partial class DesktopBackend
         await _terminals.DisposeAsync();
         await _helperCards.DisposeAsync();
         await _sessions.DisposeAsync();
+        if (_agentCwd is not null) await _agentCwd.DisposeAsync();
         if (_branches is not null) await _branches.DisposeAsync();
         // After the sessions, so a stop's cancel fails fast; before the database, which a write still finishing needs.
         await _work.DisposeAsync();

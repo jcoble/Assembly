@@ -40,10 +40,13 @@ pub fn project(repo_url: &str) -> &str {
     super::lightbox::last_part(url)
 }
 
-/// What the header calls the session's project.
+/// What the header calls the session's project: `No project` for bare sessions, else the custom
+/// Assembly project title when non-empty, falling back to the folder or repository basename.
 fn project_name(item: &SessionItem) -> &str {
     if item.is_bare {
         NO_PROJECT
+    } else if let Some(title) = item.project_title() {
+        title
     } else {
         project(&item.repo_url)
     }

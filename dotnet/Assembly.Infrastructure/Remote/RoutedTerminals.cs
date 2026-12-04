@@ -1,9 +1,11 @@
 using Assembly.Application.Common;
 using Assembly.Application.Common.Calls;
 using Assembly.Application.Common.Machines;
+using Assembly.Application.Common.Projects;
 using Assembly.Application.Common.Topics;
 using Assembly.Application.Features.Chat.Sessions;
 using Assembly.Application.Features.Terminal;
+using Assembly.Infrastructure.Chat;
 
 namespace Assembly.Infrastructure.Remote;
 
@@ -17,6 +19,7 @@ internal sealed class RoutedTerminals : ITerminals, IAsyncDisposable
     private readonly ITopics _topics;
     private readonly BackgroundWork _work;
     private readonly Func<string, CancellationToken, Task>? _recordFirstUse;
+    private readonly IProjectRoots? _projects;
     private readonly CancellationTokenSource _stop = new();
     private readonly Lock _gate = new();
     private readonly HashSet<Task> _pending = [];
@@ -24,28 +27,34 @@ internal sealed class RoutedTerminals : ITerminals, IAsyncDisposable
     private bool _disposed;
 
     internal RoutedTerminals(TerminalHost local, SessionStore sessions, MachineSet machines, ITopics topics, BackgroundWork work,
-        Func<string, CancellationToken, Task>? recordFirstUse = null)
-    { _local = local; _sessions = sessions; _machines = machines; _topics = topics; _work = work; _recordFirstUse = recordFirstUse; topics.Unsubscribed += Unsubscribed; }
+        Func<string, CancellationToken, Task>? recordFirstUse = null, IProjectRoots? projects = null)
+    { _local = local; _sessions = sessions; _machines = machines; _topics = topics; _work = work; _recordFirstUse = recordFirstUse; _projects = projects; topics.Unsubscribed += Unsubscribed; }
 
     public async Task<TerminalInfo> StartAsync(StartArgs args, CancellationToken cancellation = default)
     {
         if (args.Owner is not { } owner) return await _local.StartAsync(args, cancellation);
-        await EnsureSessionFacadeAsync(owner, cancellation);
-        if (_sessions.Get(owner)?.Machine is not { } machine) return await _local.StartAsync(args, cancellation);
+        if (!FolderView.IsView(owner)) await EnsureSessionFacadeAsync(owner, cancellation);
+        if (ResolveRemoteMachine(owner) is not { } machine) return await _local.StartAsync(args, cancellation);
         var remote = Remote(machine);
         var info = await remote.CallAsync("start", args, Json.StartArgs, Json.TerminalInfo, cancellation);
         return info with { Id = remote.Qualify(info.Id) };
     }
     public async Task<IReadOnlyList<TerminalInfo>> ListAsync(string? owner, CancellationToken cancellation)
     {
-        if (owner is not null) await EnsureSessionFacadeAsync(owner, cancellation);
-        if (owner is not null && _sessions.Get(owner)?.Machine is not { }) return await _local.ListAsync(owner, cancellation);
-        var all = owner is null ? _local.List().ToList() : new List<TerminalInfo>();
-        var names = owner is not null ? new[] { _sessions.Get(owner)!.Machine! } : _machines.Remotes.Select(machine => machine.Name!).ToArray();
+        if (owner is not null)
+        {
+            if (!FolderView.IsView(owner)) await EnsureSessionFacadeAsync(owner, cancellation);
+            if (ResolveRemoteMachine(owner) is not { } remoteName) return await _local.ListAsync(owner, cancellation);
+            var target = Remote(remoteName);
+            var remoteListed = await target.CallAsync("list", new ListArgs(owner), Json.ListArgs, Json.IReadOnlyListTerminalInfo, cancellation);
+            return remoteListed.Select(info => info with { Id = target.Qualify(info.Id) }).ToArray();
+        }
+        var all = _local.List().ToList();
+        var names = _machines.Remotes.Select(machine => machine.Name!).ToArray();
         foreach (var name in names)
         {
             var remote = Remote(name);
-            var listed = await remote.CallAsync("list", new ListArgs(owner), Json.ListArgs, Json.IReadOnlyListTerminalInfo, cancellation);
+            var listed = await remote.CallAsync("list", new ListArgs(null), Json.ListArgs, Json.IReadOnlyListTerminalInfo, cancellation);
             all.AddRange(listed.Select(info => info with { Id = remote.Qualify(info.Id) }));
         }
         return all;
@@ -86,10 +95,71 @@ internal sealed class RoutedTerminals : ITerminals, IAsyncDisposable
         await remote.Socket.UnfollowAsync(remote.Id, cancellation);
         lock (_gate) _followed.Remove(terminal);
     }
-    public ValueTask CloseOwnerAsync(string owner, CancellationToken cancellation = default)
+    public async ValueTask CloseOwnerAsync(string owner, CancellationToken cancellation = default)
     {
+        if (FolderView.IsView(owner))
+        {
+            if (ResolveRemoteMachine(owner) is not { } remoteName)
+            {
+                await _local.CloseOwnerAsync(owner, cancellation);
+                return;
+            }
+            var socket = Remote(remoteName);
+            var listed = await socket.CallAsync("list", new ListArgs(owner), Json.ListArgs, Json.IReadOnlyListTerminalInfo, cancellation);
+            foreach (var info in listed)
+            {
+                if (info.Command is not null) continue;
+                await socket.CallAsync("close", new TerminalKey(info.Id), Json.TerminalKey, Json.Empty, cancellation);
+                await socket.UnfollowAsync(info.Id, cancellation);
+                var qualified = socket.Qualify(info.Id);
+                lock (_gate) _followed.Remove(qualified);
+            }
+            return;
+        }
         if (_sessions.Get(owner)?.Machine is { } remote) throw new MachineUnreachable(remote, "Close this owner's terminals on its owning backend.");
-        return _local.CloseOwnerAsync(owner, cancellation);
+        await _local.CloseOwnerAsync(owner, cancellation);
+    }
+
+    internal async Task CloseProjectViewTerminalsAsync(string projectId, string machine, CancellationToken cancellation)
+    {
+        if (machine == "local")
+        {
+            await _local.CloseMatchingOwnersAsync(info =>
+                info.Command is null && FolderView.IsView(info.Owner) && FolderView.Parse(info.Owner!).ProjectId == projectId, cancellation);
+            return;
+        }
+        if (_machines.Named(machine) is not RemoteMachine remoteMachine) return;
+        try
+        {
+            var listed = await remoteMachine.Terminals.CallAsync("list", new ListArgs(null), Json.ListArgs, Json.IReadOnlyListTerminalInfo, cancellation);
+            foreach (var info in listed)
+            {
+                if (info.Command is not null || !FolderView.IsView(info.Owner)) continue;
+                if (FolderView.Parse(info.Owner!).ProjectId != projectId) continue;
+                await remoteMachine.Terminals.CallAsync("close", new TerminalKey(info.Id), Json.TerminalKey, Json.Empty, cancellation);
+                await remoteMachine.Terminals.UnfollowAsync(info.Id, cancellation);
+                var qualified = remoteMachine.Terminals.Qualify(info.Id);
+                lock (_gate) _followed.Remove(qualified);
+            }
+        }
+        catch (Exception error) when (error is MachineUnreachable or CallFailed or IOException or ObjectDisposedException)
+        {
+            // Disconnected remote does not block project cleanup.
+        }
+    }
+
+    private string? ResolveRemoteMachine(string owner)
+    {
+        if (FolderView.IsView(owner))
+        {
+            var view = FolderView.Parse(owner);
+            if (_projects is null) return null;
+            var project = _projects.Find(view.ProjectId);
+            if (project is null || project.Removed)
+                throw new CallFailed("That project is gone.", "source_changed");
+            return project.Machine == "local" ? null : project.Machine;
+        }
+        return _sessions.Get(owner)?.Machine;
     }
     private void Unsubscribed(string topic, string? key)
     {
