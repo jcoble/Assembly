@@ -2,7 +2,9 @@ import { homedir } from 'node:os';
 import { resolve, relative, isAbsolute, dirname, join } from 'node:path';
 import { existsSync, realpathSync } from 'node:fs';
 
+export const MACOS_WORKTREE_ROOT = '/Volumes/Files/assembly-worktrees';
 export const worktreeRoot = () => join(homedir(), 'dev/work/worktrees');
+export const allowedWorktreeRoots = () => [worktreeRoot(), MACOS_WORKTREE_ROOT];
 export function canonical(path: string): string {
   const resolved = resolve(path);
   return existsSync(resolved) ? realpathSync(resolved) : resolve(canonical(dirname(resolved)), resolved.slice(dirname(resolved).length + 1));
@@ -10,6 +12,9 @@ export function canonical(path: string): string {
 export function inside(path: string, root = worktreeRoot()) {
   const part = relative(canonical(root), canonical(path));
   return part !== '' && part !== '..' && !part.startsWith('../') && !isAbsolute(part);
+}
+export function insideAllowedWorktreeRoot(path: string) {
+  return allowedWorktreeRoots().some(root => inside(path, root));
 }
 // Split shell command boundaries while keeping quoted text and ${HOME} intact.
 function tokens(command: string) {
@@ -59,7 +64,7 @@ function expand(path: string) {
 export function checkWorktreeCommand(command: string, cwd: string): { deny?: string } {
   const parsed = tokens(command);
   let directory = cwd;
-  const deny = () => ({ deny: 'Create or move worktrees only under ' + worktreeRoot() + '/<repo>/<name>; use agent-worktree create.' });
+  const deny = () => ({ deny: 'Create or move worktrees only under ' + worktreeRoot() + '/<repo>/<name> (or ' + MACOS_WORKTREE_ROOT + '/<name> on macOS); use agent-worktree create.' });
   commands: for (const original of parsed.commands) {
     const words = [...original.words];
     while (['command', 'env', 'sudo', '{', '}', '!', 'if', 'then', 'elif', 'else', 'do', 'while', 'until', 'time', 'nohup', 'exec', 'builtin', 'xargs'].includes(words[0]) || /^[A-Za-z_][A-Za-z_0-9]*=/.test(words[0] || '')) {
@@ -118,7 +123,7 @@ export function checkWorktreeCommand(command: string, cwd: string): { deny?: str
     const target = paths[operation === 'move' ? 1 : 0];
     if (!target) return deny();
     const expanded = expand(target);
-    if (/[\$`*?{}()]/.test(expanded) || !inside(resolve(at, expanded))) return deny();
+    if (/[\$`*?{}()]/.test(expanded) || !insideAllowedWorktreeRoot(resolve(at, expanded))) return deny();
   }
   return {};
 }
