@@ -6,6 +6,7 @@
     "app:dev": "node scripts/app-dev.ts",
     "hybrid:dev": "node scripts/hybrid-dev.ts",
     "seed:dev": "node scripts/seed-dev.ts",
+    "try-pr": "node scripts/try-pr.ts",
     "deploy:remote": "node scripts/update-machines.ts",
     "web:dev": "pnpm --dir web dev",
     "web:build": "pnpm --dir web build",
