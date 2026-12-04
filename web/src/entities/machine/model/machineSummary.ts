@@ -1,4 +1,5 @@
 import type { MachineDto } from '@/shared/api';
+import { getLocalMachineLabel } from '../../../shared/lib/localMachineLabel.ts';
 
 export type MachineSummary = MachineDto;
 
@@ -12,6 +13,9 @@ export function isMachineConnected(machine: MachineSummary): boolean {
   );
 }
 
-export function machineChipLabel(machine: string): string {
-  return machine === 'local' ? 'This Mac' : machine;
+export function machineChipLabel(
+  machine: string,
+  localLabel = getLocalMachineLabel()
+): string {
+  return machine === 'local' ? localLabel : machine;
 }

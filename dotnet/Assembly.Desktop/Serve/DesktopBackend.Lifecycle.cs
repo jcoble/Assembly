@@ -1,11 +1,54 @@
 using System.Text.Json;
+using Assembly.Application.Common;
+using Assembly.Application.Common.Agents;
+using Assembly.Application.Common.Calls;
+using Assembly.Application.Common.Database;
+using Assembly.Application.Common.Machines;
+using Assembly.Application.Features.Chat.Rows;
+using Assembly.Application.Features.Chat.Sessions;
 using Assembly.Application.Features.Preferences;
+using Assembly.Application.Features.Terminal;
+using Assembly.Engine.Contracts;
+using Assembly.Engine.Providers;
+using Assembly.Infrastructure.Agents;
+using Assembly.Infrastructure.Engine;
+using Assembly.Infrastructure.Engine.Checkouts;
+using Assembly.Infrastructure.Persistence;
+using Assembly.Infrastructure.Remote;
+using Assembly.Infrastructure.Remote.Install;
+using Assembly.Infrastructure.Topics;
+using Assembly.Infrastructure.Updates;
+using Assembly.Infrastructure.Updates.Providers;
 using Microsoft.Extensions.Hosting;
 
 namespace Assembly.Desktop.Serve;
 
 public sealed partial class DesktopBackend
 {
+    private MachineUpdates? _updates;
+    private SessionBranches? _branches;
+    private IAppInstall? _appInstall;
+    private IDisposable? _handoffGit;
+    private IDisposable? _agentsTranscript;
+    private ProviderOpsStore? _providerOpsStore;
+    private Topics.Subscription? _terminalActivitySub;
+
+    /// <summary>The first update check, off the startup path. Tests that don't ask stay off the network.</summary>
+    public void BeginUpdateChecks() => _updates?.Begin();
+
+    /// <summary>The launch after an install on quit: the old app can still come back if this window doesn't come up.</summary>
+    public void WatchFirstStart()
+    {
+        if (_appInstall is { } install) _work.Start("first start after an update", install.WatchFirstStartAsync);
+    }
+
+    internal sealed record LifecycleWiring(
+        MachineUpdates Updates,
+        ProviderOpsStore ProviderOpsStore,
+        ProviderOpsFeature ProviderOpsFeature,
+        ProviderProvisioningService Provisioning,
+        Topics.Subscription TerminalActivitySub);
+
     public Task WaitForShutdownAsync() => _app.WaitForShutdownAsync();
 
     private static string? ReadPreferenceString(PreferenceStore preferences, string key)
@@ -13,6 +56,271 @@ public sealed partial class DesktopBackend
         if (preferences.Read(key) is not { } raw) return null;
         try { using var doc = JsonDocument.Parse(raw); return doc.RootElement.ValueKind == JsonValueKind.String ? doc.RootElement.GetString() : null; }
         catch (JsonException) { return null; }
+    }
+
+    internal static LifecycleWiring CreateLifecycleServices(
+        AppDatabase db,
+        SessionStore sessionStore,
+        SessionSummaries summaries,
+        SessionRegistry registry,
+        MachineSet machines,
+        MachineStore profiles,
+        MachineStatus status,
+        TerminalHost terminals,
+        RemoteConnections connections,
+        MachineForward machineForward,
+        EngineRuntime engine,
+        Topics topics,
+        LoginEnvironmentSnapshot loginEnv,
+        AgentsFile? agentsFile,
+        IAgentLauncher launcher,
+        ProviderPolicyStore policyStore,
+        ApplyBarrier applyBarrier,
+        UpdateProgress updateProgress,
+        RemoteReleaseFeed releaseFeed,
+        RemoteReleaseInstall remoteReleaseInstall,
+        RemoteReleaseJobs remoteReleases,
+        LocalReleaseTools? localTools,
+        IAppInstall? appInstall,
+        IUpdateSource updateSource,
+        BackgroundWork work,
+        HttpClient cliHttp,
+        TextWriter log,
+        string home,
+        string owningHome,
+        Func<(int Runs, int Terminals)> localActivityCounts)
+    {
+        var opsStore = new ProviderOpsStore(topics, TimeProvider.System);
+        var safety = new ProviderSafetyService(
+            db,
+            sessionStore,
+            summaries,
+            registry,
+            terminals,
+            async (machineName, ct) =>
+            {
+                if (connections.ByName(machineName) is not { } remoteMachine) return [];
+                var raw = await remoteMachine.CallFeatureAsync("terminal", "list",
+                    JsonSerializer.SerializeToElement(new ListArgs(), TerminalJson.Default.ListArgs), ct);
+                return raw.Deserialize(TerminalJson.Default.IReadOnlyListTerminalInfo) ?? [];
+            },
+            async (machineName, ct) =>
+            {
+                if (connections.ByName(machineName) is not { } remoteMachine) return;
+                var listRaw = await remoteMachine.CallFeatureAsync("terminal", "list",
+                    JsonSerializer.SerializeToElement(new ListArgs(), TerminalJson.Default.ListArgs), ct);
+                var items = listRaw.Deserialize(TerminalJson.Default.IReadOnlyListTerminalInfo) ?? [];
+                foreach (var term in items.Where(t => t.ExitCode is null))
+                {
+                    await remoteMachine.CallFeatureAsync("terminal", "close",
+                        JsonSerializer.SerializeToElement(new TerminalKey(term.Id), TerminalJson.Default.TerminalKey), ct);
+                }
+            },
+            opsStore.ActiveOpsFor);
+
+        async Task TriggerCheckProviderAsync(string? machineName, string providerId, CancellationToken ct)
+        {
+            var targetId = $"{providerId}/";
+            var nowMs = TimeProvider.System.GetUtcNow().ToUnixTimeMilliseconds();
+            if (machineName is null)
+            {
+                var ver = db.QueryFirst("SELECT version FROM engine_provider WHERE id=$id",
+                    row => row.Long(0), ct, new SqlArg("$id", targetId));
+                var res = db.Writer.Write("provider.check", scope => engine.Commands.Apply(scope,
+                    new CommandContext(Guid.NewGuid(), engine.Machine, new(ActorKind.Window, "owner"), targetId, ver, 0, nowMs),
+                    new CheckProvider()));
+                if (!res.Applied && res.Error == "version_conflict")
+                {
+                    db.Writer.Write("provider.check.retry", scope => engine.Commands.Apply(scope,
+                        new CommandContext(Guid.NewGuid(), engine.Machine, new(ActorKind.Window, "owner"), targetId, res.Version, 0, nowMs),
+                        new CheckProvider()));
+                }
+                return;
+            }
+
+            var engineMachine = db.QueryFirst("SELECT machine FROM engine_mirror WHERE name=$name AND state<>'retired'",
+                row => row.Text(0), ct, new SqlArg("$name", machineName));
+            if (engineMachine is null) return;
+            var remoteVer = db.QueryFirst(
+                "SELECT json_extract(row_json, '$.version') FROM engine_mirror_row WHERE machine=$m AND entity_kind='provider' AND entity_id=$id",
+                row => row.IsNull(0) ? 0 : row.Long(0), ct, new SqlArg("$m", engineMachine), new SqlArg("$id", targetId));
+            var remoteRes = await machineForward.CommandAsync(engineMachine,
+                new WindowCommand(Guid.NewGuid(), targetId, remoteVer, 0, new CheckProvider(), engineMachine), ct);
+            if (!remoteRes.Applied && remoteRes.Error == "version_conflict")
+            {
+                await machineForward.CommandAsync(engineMachine,
+                    new WindowCommand(Guid.NewGuid(), targetId, remoteRes.Version, 0, new CheckProvider(), engineMachine), ct);
+            }
+        }
+
+        async Task StopSessionsAsync(string? machineName, IReadOnlyList<string> sessionIds, CancellationToken ct)
+        {
+            if (machineName is null)
+            {
+                await registry.CloseSessionsForDeleteAsync(sessionIds, ct);
+                return;
+            }
+            if (machines.Named(machineName) is { } remoteMachine)
+            {
+                foreach (var sid in sessionIds)
+                {
+                    if (sessionStore.Get(sid) is not { } info) continue;
+                    if (remoteMachine.ActiveRun(info) is { } runId)
+                        await remoteMachine.StopAsync(info, runId, ct);
+                }
+            }
+        }
+
+        var remoteHostUninstall = new RemoteHostUninstallService(
+            db, profiles, connections, remoteReleaseInstall, safety, policyStore, TimeProvider.System,
+            (machineName, sids, ct) => StopSessionsAsync(machineName, sids, ct));
+
+        var provisioning = new ProviderProvisioningService(
+            policyStore,
+            opsStore,
+            safety,
+            loginEnv,
+            agentsFile,
+            launcher,
+            profiles,
+            connections,
+            updateSource,
+            releaseFeed,
+            work,
+            TimeProvider.System,
+            cliHttp,
+            log,
+            home,
+            owningHome,
+            registry.PinnedAdapterPaths,
+            TriggerCheckProviderAsync,
+            StopSessionsAsync,
+            remoteHostUninstall.InspectAsync);
+
+        var updates = new MachineUpdates(
+            updateSource,
+            status,
+            new InstalledCalls(launcher, TimeProvider.System),
+            async (machine, ct) => connections.ByName(machine) is { } reached ? await reached.InstalledToolsAsync(ct) : null,
+            agentsFile is null ? null : () => agentsFile.Reload(),
+            work,
+            log,
+            updateProgress);
+
+        var twoTrack = new TwoTrackUpdateCoordinator(
+            status,
+            safety,
+            applyBarrier,
+            updateProgress,
+            work,
+            log,
+            policyStore.AutoUpdateTools,
+            policyStore.AutoDownloadUpdates,
+            policyStore.IsProvisionedAndEnabled,
+            (machine, provider, _) => Task.FromResult(policyStore.IsDisabled(provider) || policyStore.HasHold(machine ?? "local", provider)),
+            async (machineName, tools, progress, ct) =>
+            {
+                if (machineName is null)
+                {
+                    if (localTools is not null)
+                        await localTools.UpdateAsync(tools with { Clis = [] }, progress, ct);
+                    agentsFile?.Reload();
+                    return;
+                }
+                if (connections.ByName(machineName) is { } remoteMachine)
+                {
+                    var firstExternal = BuiltinProviderCatalog.Ordered
+                        .FirstOrDefault(r => r.HasExternalAdapter && policyStore.IsProvisionedAndEnabled(r.Id) && !policyStore.HasHold(machineName, r.Id));
+                    if (firstExternal is not null)
+                    {
+                        var adapters = await releaseFeed.AdaptersForAsync("linux-x64", ct);
+                        var args = new RemoteLocalInstallArgs(
+                            firstExternal.Id,
+                            "adapter",
+                            UpdateOutdated: true,
+                            AdapterTag: adapters.Tag,
+                            AdapterManifestSha256: adapters.ManifestSha256,
+                            WantProvidersCsv: string.Join(',', policyStore.ReadProvisioned()));
+                        try
+                        {
+                            var raw = await remoteMachine.CallFeatureAsync("providers", "runProvisionOp",
+                                JsonSerializer.SerializeToElement(args, ProviderOpsJson.Default.RemoteLocalInstallArgs), ct);
+                            var res = raw.Deserialize(ProviderOpsJson.Default.RemoteLocalOpReply);
+                            if (res is { Succeeded: true })
+                            {
+                                connections.RefreshCliLocator(machineName);
+                                return;
+                            }
+                        }
+                        catch (CallFailed err) when (err.Reason == "not_found")
+                        {
+                        }
+                    }
+                }
+                await remoteReleases.UpdateToolsAsync(machineName, tools with { Clis = [] }, progress, ct);
+            },
+            async (machineName, providerId, targetVersion, ct) =>
+            {
+                if (!BuiltinProviderCatalog.TryGet(providerId, out var recipe)) return "unsupported_provider";
+                var key = machineName ?? "local";
+                var sem = opsStore.MachinePackageLock(key);
+                await sem.WaitAsync(ct);
+                try
+                {
+                    if (machineName is null)
+                    {
+                        if (agentsFile is null) return "local_update_unavailable";
+                        var exec = new ProviderInstallerExecutor(loginEnv, agentsFile, launcher, home, owningHome, cliHttp, TimeProvider.System,
+                            registry.PinnedAdapterPaths, () => string.Join(',', policyStore.ReadProvisioned()), releaseFeed);
+                        var res = await exec.InstallAsync(recipe, "local", "cli", false, true, false, null, null, targetVersion,
+                            string.Join(',', policyStore.ReadProvisioned()), _ => { }, ct);
+                        return res.Succeeded ? null : (res.ErrorCode ?? res.ErrorDetail ?? "update_failed");
+                    }
+                    if (connections.ByName(machineName) is { } remoteMachine)
+                    {
+                        var args = new RemoteLocalInstallArgs(recipe.Id, "cli", UpdateOutdated: true, TargetVersion: targetVersion,
+                            WantProvidersCsv: string.Join(',', policyStore.ReadProvisioned()));
+                        var raw = await remoteMachine.CallFeatureAsync("providers", "runProvisionOp",
+                            JsonSerializer.SerializeToElement(args, ProviderOpsJson.Default.RemoteLocalInstallArgs), ct);
+                        var reply = raw.Deserialize(ProviderOpsJson.Default.RemoteLocalOpReply);
+                        if (reply is { Succeeded: true })
+                        {
+                            connections.RefreshCliLocator(machineName);
+                            return null;
+                        }
+                        return reply?.ErrorCode ?? reply?.ErrorDetail ?? "update_failed";
+                    }
+                    return "disconnected";
+                }
+                finally
+                {
+                    sem.Release();
+                }
+            },
+            (machine, progress, ct) => remoteReleases.StageAsync(machine, progress, ct),
+            (machine, staged, progress, ct) => remoteReleases.ApplyStagedAsync(machine, staged, progress, ct, keepAdapters: false, wantProviders: string.Join(',', policyStore.ReadProvisioned())),
+            (version, progress, ct) => appInstall is not null
+                ? appInstall.StageAsync(version, progress, ct)
+                : throw new CallFailed("No desktop installer is available in this build.", "app_update_unavailable"),
+            updateSource.RestartAppAsync,
+            () => updateSource.AppReady,
+            machine => updates.Check(machine),
+            canStageDesktop: appInstall is not null);
+
+        updates.EnableTwoTrack(twoTrack);
+
+        var (runs, termCount) = localActivityCounts();
+        status.SetLocalActivity(runs, termCount);
+
+        var terminalSub = topics.Subscribe("terminals", null, _ => { }, (_, _) =>
+        {
+            var counts = localActivityCounts();
+            status.SetLocalActivity(counts.Runs, counts.Terminals);
+            updates.NotifyActivityChanged();
+        });
+
+        var feature = new ProviderOpsFeature(opsStore, provisioning, remoteHostUninstall);
+        return new LifecycleWiring(updates, opsStore, feature, provisioning, terminalSub);
     }
 
     /// <summary>
@@ -34,6 +342,7 @@ public sealed partial class DesktopBackend
     {
         var stopping = _beginStop();
         await _phone.DisposeAsync();
+        if (_terminalActivitySub is not null) _topics.Unsubscribe(_terminalActivitySub);
         await _app.StopAsync();
         await _app.DisposeAsync();
         await _notion.DisposeAsync();
@@ -55,6 +364,7 @@ public sealed partial class DesktopBackend
         await _providerRuntimeSubscriptions.DisposeAsync();
         await _routedTerminals.DisposeAsync();
         await _signInRelay.DisposeAsync();
+        await DisposeUsProxyAsync();
         await _connections.DisposeAsync();
         await _machinesFeature.DisposeAsync();
         await _terminals.DisposeAsync();
@@ -63,6 +373,7 @@ public sealed partial class DesktopBackend
         if (_branches is not null) await _branches.DisposeAsync();
         // After the sessions, so a stop's cancel fails fast; before the database, which a write still finishing needs.
         await _work.DisposeAsync();
+        _providerOpsStore?.Dispose();
         _cliHttp.Dispose();
         _agentsTranscript?.Dispose();
         _hub.Dispose();

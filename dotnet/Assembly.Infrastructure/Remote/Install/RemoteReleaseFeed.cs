@@ -22,8 +22,13 @@ internal sealed record PublishedVersions(string? App, IReadOnlyDictionary<string
 /// Finds the latest published release and adapters and verifies their signed files here, on the desktop, which holds the
 /// pinned key. Only these small files come to the desktop: the remote downloads the archives itself.
 /// </summary>
-internal sealed partial class RemoteReleaseFeed(HttpClient http, string publicKey = RemoteReleaseTrust.SigningPublicKey)
+internal sealed partial class RemoteReleaseFeed(HttpClient http, string publicKey = RemoteReleaseTrust.SigningPublicKey, TimeProvider? time = null)
 {
+    private readonly TimeProvider _time = time ?? TimeProvider.System;
+    private readonly SemaphoreSlim _listingGate = new(1, 1);
+    private readonly Lock _publishedFlightGate = new();
+    private Task<PublishedVersions>? _inFlightPublished;
+    private DateTimeOffset? _rateLimitedUntil;
     internal const string Target = "x86_64-unknown-linux-gnu";
     internal const long MaxArchive = 512L * 1024 * 1024;
     private const long MaxApp = 1024L * 1024 * 1024;
@@ -136,18 +141,44 @@ internal sealed partial class RemoteReleaseFeed(HttpClient http, string publicKe
     }
 
     /// <summary>The app's wanted version from the newest release's latest.json, and the newest signed adapters' versions and packaging.</summary>
-    internal async Task<PublishedVersions> PublishedAsync(CancellationToken ct)
+    internal Task<PublishedVersions> PublishedAsync(CancellationToken ct)
     {
+        Task<PublishedVersions> shared;
+        lock (_publishedFlightGate)
+        {
+            if (_inFlightPublished is { } active && !active.IsCompleted)
+                shared = active;
+            else
+                _inFlightPublished = shared = FetchPublishedCoalescedAsync();
+        }
+        return shared.WaitAsync(ct);
+    }
+
+    private async Task<PublishedVersions> FetchPublishedCoalescedAsync()
+    {
+        await _listingGate.WaitAsync(CancellationToken.None);
         try
         {
-            var read = await GetAsync(Endpoint, MaxListing, "Could not check public backend releases", ct);
+            if (_rateLimitedUntil is { } until && _time.GetUtcNow() < until)
+                return _lastPublished ?? new(null, null, null);
+            var read = await GetAsync(Endpoint, MaxListing, "Could not check public backend releases", CancellationToken.None);
             using var listing = JsonDocument.Parse(read);
             _checked = read;
-            var app = await Unknown(() => AppVersionAsync(listing.RootElement, ct));
-            var adapters = await Unknown(async () => AdapterFacts((await AdaptersAsync(listing.RootElement, RemoteAdapters, ct)).Manifest));
-            return new(app, adapters?.Versions, adapters?.Packaging);
+            var app = await Unknown(() => AppVersionAsync(listing.RootElement, CancellationToken.None));
+            var adapters = await Unknown(async () => AdapterFacts((await AdaptersAsync(listing.RootElement, RemoteAdapters, CancellationToken.None)).Manifest));
+            var published = new PublishedVersions(app, adapters?.Versions, adapters?.Packaging);
+            if (published.App is not null || published.Adapters is not null) _lastPublished = published;
+            return published;
         }
-        catch (Exception error) when (error is CallFailed or JsonException or InvalidOperationException or KeyNotFoundException) { return new(null, null, null); }
+        catch (Exception error) when (error is CallFailed or JsonException or InvalidOperationException or KeyNotFoundException)
+        {
+            return _lastPublished ?? new(null, null, null);
+        }
+        finally
+        {
+            lock (_publishedFlightGate) _inFlightPublished = null;
+            _listingGate.Release();
+        }
 
         static async Task<T?> Unknown<T>(Func<Task<T?>> read) where T : class
         {
@@ -155,6 +186,8 @@ internal sealed partial class RemoteReleaseFeed(HttpClient http, string publicKe
             catch (Exception error) when (error is CallFailed or JsonException or InvalidOperationException or KeyNotFoundException) { return null; }
         }
     }
+
+    private PublishedVersions? _lastPublished;
 
     private async Task<string?> AppVersionAsync(JsonElement releases, CancellationToken ct)
     {
@@ -242,6 +275,8 @@ internal sealed partial class RemoteReleaseFeed(HttpClient http, string publicKe
 
     private async Task<byte[]> GetAsync(string url, int limit, string label, CancellationToken ct)
     {
+        if (url == Endpoint && _rateLimitedUntil is { } until && _time.GetUtcNow() < until)
+            throw Failure($"{label}: rate limit backoff active.", "rate_limited");
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromSeconds(30));
         try
@@ -249,6 +284,11 @@ internal sealed partial class RemoteReleaseFeed(HttpClient http, string publicKe
             using var request = new HttpRequestMessage(HttpMethod.Get, url);
             request.Headers.UserAgent.ParseAdd("Assembly-backend-installer");
             using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
+            if ((int)response.StatusCode is 403 or 429)
+            {
+                RecordRateLimit(response);
+                throw Failure($"{label}: HTTP {(int)response.StatusCode}.", "rate_limited");
+            }
             if (!response.IsSuccessStatusCode) throw Failure($"{label}: HTTP {(int)response.StatusCode}.", "release_unavailable");
             await using var body = await response.Content.ReadAsStreamAsync(deadline.Token);
             using var output = new MemoryStream();
@@ -263,6 +303,23 @@ internal sealed partial class RemoteReleaseFeed(HttpClient http, string publicKe
         }
         catch (HttpRequestException error) { throw Failure($"{label}: {error.Message}", "release_unavailable"); }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw Failure($"{label}: timed out.", "release_unavailable"); }
+    }
+
+    private void RecordRateLimit(HttpResponseMessage response)
+    {
+        var now = _time.GetUtcNow();
+        DateTimeOffset until = now.AddMinutes(10);
+        if (response.Headers.TryGetValues("X-RateLimit-Reset", out var values) &&
+            long.TryParse(values.FirstOrDefault(), out var epoch) && epoch > 0)
+        {
+            var reset = DateTimeOffset.FromUnixTimeSeconds(epoch);
+            if (reset > now && reset < now.AddHours(2)) until = reset;
+        }
+        else if (response.Headers.RetryAfter?.Delta is { } delta && delta > TimeSpan.Zero && delta < TimeSpan.FromHours(2))
+        {
+            until = now.Add(delta);
+        }
+        _rateLimitedUntil = until;
     }
 
     private static CallFailed Failure(string message, string reason) => new(message, reason);

@@ -3,13 +3,13 @@
   import { untrack, type Snippet } from 'svelte';
   import { machineDirectoryStore } from '@/entities/machine';
   import { projectDirectoryStore } from '@/entities/project';
-  import { providerDirectoryStore } from '@/entities/provider';
+  import { providerDirectoryStore, providerOpsStore } from '@/entities/provider';
   import {
     sessionDirectoryStore,
     sessionInspectedTargetStore,
     sessionSelectionStore
   } from '@/entities/session';
-  import { providerSignInModalStore } from '@/features/provider-auth';
+  import { providerSignInModalStore, usProxyPromptModalStore } from '@/features/provider-auth';
   import { githubRepositorySlug } from '@/pages/pull-requests';
   import { socketConnectionStore } from '@/shared/api';
   import { appSettingsStore, preferencesStore } from '@/shared/config';
@@ -52,6 +52,30 @@
     }
     if (event.type === 'openNeed') {
       workbenchNavigationStore.openFullFrame('build-board');
+      return;
+    }
+    if (event.type === 'openSettings') {
+      workbenchNavigationStore.openFullFrame('settings', event.section);
+      return;
+    }
+    if (event.type === 'chatFocused') {
+      workbenchSignalsStore.bumpChatFocused();
+      return;
+    }
+    if (event.type === 'openProviderProxyPrompt') {
+      const matchedAgent = Object.values(providerDirectoryStore.agentsByMachine)
+        .flat()
+        .find((agent) => agent.id === event.provider);
+      const machineId = event.machine ?? socketConnectionStore.localEngineMachine ?? 'local';
+      usProxyPromptModalStore.open({
+        sessionId: event.sessionId,
+        machine: machineId,
+        machineLabel: event.machineLabel,
+        isRemote: event.isRemote,
+        provider: event.provider,
+        providerName: matchedAgent?.name ?? event.provider,
+        icon: matchedAgent?.icon ?? null
+      });
       return;
     }
     sessionSelectionStore.syncFromNative(event);
@@ -194,12 +218,14 @@
         sessionSelectionStore.autoSelectFirstLocal(list);
       });
       const stopMachines = machineDirectoryStore.acquire();
+      const stopProviderOps = providerOpsStore.acquire();
       const stopProjects = projectDirectoryStore.acquire();
       const stopHostSync = subscribeHybridHostEvents(handleHybridHostEvent);
 
       return () => {
         stopHostSync();
         stopProjects();
+        stopProviderOps();
         stopMachines();
         stopAutoPick();
         stopSessions();

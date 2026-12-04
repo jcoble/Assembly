@@ -28,12 +28,12 @@ public sealed record EngineEntityArgs(string EntityKind, string EntityId, string
 public sealed record EngineEntitiesArgs(IReadOnlyList<EngineEntityRef> Refs, string? After = null, string? Machine = null);
 
 /// <summary>The authenticated window's checked owner commands; identity and time are host-owned.</summary>
-public sealed class EngineCalls(EngineRuntime runtime, TimeProvider time, NeedAnswers needs, IEngineDoor? door = null, WorkflowCommandRecovery? workflowRecovery = null) : IFeature
+public sealed class EngineCalls(EngineRuntime runtime, TimeProvider time, NeedAnswers needs, IEngineDoor? door = null, WorkflowCommandRecovery? workflowRecovery = null, ApplyBarrier? applyBarrier = null) : IFeature
 {
     private readonly MachineForward? _forward;
     private readonly MachineStarts? _starts;
-    internal EngineCalls(EngineRuntime runtime, TimeProvider time, NeedAnswers needs, MachineForward forward, IEngineDoor? door = null, WorkflowCommandRecovery? workflowRecovery = null) : this(runtime, time, needs, door, workflowRecovery) => _forward = forward;
-    internal EngineCalls(EngineRuntime runtime, TimeProvider time, NeedAnswers needs, MachineForward forward, MachineStarts starts, IEngineDoor? door = null, WorkflowCommandRecovery? workflowRecovery = null) : this(runtime, time, needs, forward, door, workflowRecovery) => _starts = starts;
+    internal EngineCalls(EngineRuntime runtime, TimeProvider time, NeedAnswers needs, MachineForward forward, IEngineDoor? door = null, WorkflowCommandRecovery? workflowRecovery = null, ApplyBarrier? applyBarrier = null) : this(runtime, time, needs, door, workflowRecovery, applyBarrier) => _forward = forward;
+    internal EngineCalls(EngineRuntime runtime, TimeProvider time, NeedAnswers needs, MachineForward forward, MachineStarts starts, IEngineDoor? door = null, WorkflowCommandRecovery? workflowRecovery = null, ApplyBarrier? applyBarrier = null) : this(runtime, time, needs, forward, door, workflowRecovery, applyBarrier) => _starts = starts;
     private static CallFailed SourceUnavailable() => new("Source-bound pending reads are unavailable.", "source_changed");
     private MachineForward Forward => _forward ?? throw new KeyNotFoundException("Unknown remote engine machine");
     private bool IsRemote(string? machine) => machine is not null && machine != runtime.Machine;
@@ -71,6 +71,10 @@ public sealed class EngineCalls(EngineRuntime runtime, TimeProvider time, NeedAn
                     return _ => new(false, false, "forbidden", args.ExpectedVersion, 0, args.Epoch);
                 if (args.CommandId == Guid.Empty || string.IsNullOrWhiteSpace(args.EntityId) || args.ExpectedVersion < 0 || args.Epoch < 0)
                     return _ => new(false, false, "bad_args", args.ExpectedVersion, 0, args.Epoch);
+                if (applyBarrier is not null &&
+                    args.Command is StartSession or StartRun or SendMessage &&
+                    applyBarrier.RejectionReason(IsRemote(args.Machine) ? args.Machine : null) is { } blockedReason)
+                    return _ => new(false, false, blockedReason, args.ExpectedVersion, 0, args.Epoch);
                 if (IsRemote(args.Machine))
                 {
                     if (_starts is not null && args.Command is StartSession { ParentId: { } parent } remoteStart && _starts.OwnsParent(parent, call.Cancellation))

@@ -7,6 +7,30 @@ export interface UpdateItemDto {
   current?: string | null;
   wanted?: string | null;
   state: 'behind' | 'unknown' | 'current' | 'newer' | string;
+  stageState?:
+    | 'none'
+    | 'downloading'
+    | 'staged'
+    | 'waiting_idle'
+    | 'applying'
+    | 'failed'
+    | 'external_managed'
+    | string
+    | null;
+  stagedVersion?: string | null;
+  deferReason?: string | null;
+  activeCount?: number | null;
+  managedBy?: 'assembly' | 'npm' | 'self' | 'homebrew' | 'standalone' | 'native' | 'custom' | 'unknown' | string | null;
+  bytesDownloaded?: number | null;
+  bytesTotal?: number | null;
+}
+
+export interface AutoToolsStatusDto {
+  running: boolean;
+  deferredCount: number;
+  currentLabel?: string | null;
+  summary?: string | null;
+  error?: string | null;
 }
 
 export interface RemoteBackendDto {
@@ -43,6 +67,13 @@ export interface MachineDto {
   cantUpdate?: string | null;
   updatePercent?: number | null;
   updateCancellable?: boolean;
+  autoToolsStatus?: AutoToolsStatusDto | null;
+  applyWaitingIdle?: boolean | null;
+  applyWaitingCount?: number | null;
+  localActiveRuns?: number | null;
+  localOpenTerminals?: number | null;
+  bytesDownloaded?: number | null;
+  bytesTotal?: number | null;
 }
 
 export interface OpenAiCompatibleConfigDto {
@@ -91,6 +122,29 @@ export async function saveMachine(
 
 export async function removeMachine(name: string, options: { signal?: AbortSignal } = {}): Promise<{ ok?: boolean }> {
   return await socketClient.call<{ ok?: boolean }>('machines', 'remove', { name }, options);
+}
+
+export interface UninstallRemoteArgsDto {
+  name: string;
+  deleteRemoteData: boolean;
+  purgeLocalCache: boolean;
+  stopActiveSessions?: boolean;
+}
+
+export interface UninstallRemoteReplyDto {
+  uninstalled: boolean;
+  retiredMachineId?: string | null;
+  preservedHistoryCount?: number;
+  sshUnreachable?: boolean;
+  errorCode?: string | null;
+  errorDetail?: string | null;
+}
+
+export async function uninstallRemoteMachine(
+  args: UninstallRemoteArgsDto,
+  options: { signal?: AbortSignal } = {}
+): Promise<UninstallRemoteReplyDto> {
+  return await socketClient.call<UninstallRemoteReplyDto>('machines', 'uninstallRemote', { ...args }, options);
 }
 
 /** Lists available ACP agents on a machine via .NET `machines/agents`. */

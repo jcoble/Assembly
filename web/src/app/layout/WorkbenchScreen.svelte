@@ -3,7 +3,7 @@
   import { sessionInspectedTargetStore, sessionSelectionStore } from '@/entities/session';
   import { workflowRunStore } from '@/entities/workflow-run';
   import { createSessionOverrideInvalidator } from '@/features/other-project-picker';
-  import { ProviderSignInModal } from '@/features/provider-auth';
+  import { ProviderSignInModal, UsProxyPromptModal } from '@/features/provider-auth';
   import { AddMachineModal, RemoteConnections } from '@/features/remote-connections';
   import { SessionRail } from '@/features/session-rail';
   import { CodeEditorPage } from '@/pages/code-editor';
@@ -384,6 +384,7 @@
   {/if}
 
   <ProviderSignInModal />
+  <UsProxyPromptModal />
   <AddMachineModal />
 </div>
 

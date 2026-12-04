@@ -4,6 +4,7 @@
  */
 
 import { createPendingRequestBridge } from '../api/socket/socketChannel.ts';
+import { getLocalMachineLabel } from '../lib/localMachineLabel.ts';
 
 export function hasNativeHostIpc(): boolean {
   return typeof window !== 'undefined' && Boolean(window.ipc?.postMessage);
@@ -102,6 +103,13 @@ export function notifyProviderSignedIn(): void {
 
 export function notifyProvidersChanged(): void {
   postHybridIpc({ t: 'providers_changed' });
+}
+
+export function retryRegionBlockedPrompt(sessionId?: string | null): void {
+  postHybridIpc({
+    t: 'retry_region_blocked_prompt',
+    session_id: sessionId ?? null
+  });
 }
 
 /**
@@ -215,6 +223,21 @@ export type HybridHostEvent =
       type: 'openNeed';
       machine: string;
       id: string;
+    }
+  | {
+      type: 'openSettings';
+      section: string;
+    }
+  | {
+      type: 'chatFocused';
+    }
+  | {
+      type: 'openProviderProxyPrompt';
+      sessionId: string;
+      machine: string | null;
+      machineLabel: string;
+      isRemote: boolean;
+      provider: string;
     };
 
 export type NativeBrowserHostEvent =
@@ -412,7 +435,10 @@ export function parseHybridHostEvent(raw: unknown): HybridHostEvent | null {
     return {
       type: 'openProviderSignIn',
       machine: candidate.machine,
-      machineLabel: typeof candidate.machineLabel === 'string' ? candidate.machineLabel : 'This Mac',
+      machineLabel:
+        typeof candidate.machineLabel === 'string' && candidate.machineLabel.trim()
+          ? candidate.machineLabel
+          : getLocalMachineLabel(),
       provider: candidate.provider,
       providerName: typeof candidate.providerName === 'string' ? candidate.providerName : candidate.provider,
       providerTargetId: candidate.providerTargetId,
@@ -430,6 +456,36 @@ export function parseHybridHostEvent(raw: unknown): HybridHostEvent | null {
       type: 'openNeed',
       machine: candidate.machine,
       id: candidate.id
+    };
+  }
+  if (
+    candidate.type === 'openSettings' &&
+    typeof candidate.section === 'string' &&
+    candidate.section.trim().length > 0
+  ) {
+    return {
+      type: 'openSettings',
+      section: candidate.section.trim()
+    };
+  }
+  if (candidate.type === 'chatFocused') {
+    return { type: 'chatFocused' };
+  }
+  if (
+    candidate.type === 'openProviderProxyPrompt' &&
+    typeof candidate.sessionId === 'string' &&
+    typeof candidate.provider === 'string'
+  ) {
+    return {
+      type: 'openProviderProxyPrompt',
+      sessionId: candidate.sessionId,
+      machine: typeof candidate.machine === 'string' && candidate.machine.length > 0 ? candidate.machine : null,
+      machineLabel:
+        typeof candidate.machineLabel === 'string' && candidate.machineLabel.length > 0
+          ? candidate.machineLabel
+          : getLocalMachineLabel(),
+      isRemote: Boolean(candidate.isRemote),
+      provider: candidate.provider
     };
   }
   return null;

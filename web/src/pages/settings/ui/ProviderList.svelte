@@ -8,7 +8,8 @@
   import { untrack } from 'svelte';
   import Plus from '@lucide/svelte/icons/plus';
   import { isMachineConnected, machineDirectoryStore } from '@/entities/machine';
-  import { providerDirectoryStore } from '@/entities/provider';
+  import { providerDirectoryStore, providerOpsStore } from '@/entities/provider';
+  import { providerSignInModalStore } from '@/features/provider-auth';
   import {
     fetchInstalledTools,
     isSocketAbort,
@@ -31,9 +32,12 @@
     type EditProviderRequest,
     type TargetMachineOption
   } from './AddProviderModal.svelte';
+  import DetectedProvidersBanner from './DetectedProvidersBanner.svelte';
+  import ProviderUninstallModal, { type ProviderUninstallRequest } from './ProviderUninstallModal.svelte';
   import UnifiedProviderCard from './UnifiedProviderCard.svelte';
 
   const loadScope = createAbortScope();
+  const toolsScope = createAbortScope();
   const removeScope = createAbortScope();
   let localInstalledAdapters = $state<Record<string, string>>({});
   let modalOpen = $state(false);
@@ -42,6 +46,7 @@
     entry: UnifiedProviderEntry;
     host: UnifiedProviderHost;
   } | null>(null);
+  let pendingUninstall = $state<ProviderUninstallRequest | null>(null);
   let removing = $state(false);
   let removeError = $state('');
 
@@ -56,7 +61,7 @@
     if (socketConnectionStore.localEngineMachine) {
       out.push({
         catalogKey: 'local',
-        label: 'This Mac',
+        label: providerOpsStore.localMachineLabel,
         engineMachine: socketConnectionStore.localEngineMachine
       });
     }
@@ -92,7 +97,13 @@
       records: providerDirectoryStore.list,
       agentsByMachine: providerDirectoryStore.agentsByMachine,
       localInstalledAdapters,
-      disabledIds: providerDirectoryStore.disabledIds
+      disabledIds: providerDirectoryStore.disabledIds,
+      localMachineLabel: providerOpsStore.localMachineLabel,
+      catalogRecipes: providerOpsStore.recipes,
+      policiesByProvider: providerOpsStore.policiesByProvider,
+      detectionsByKey: providerOpsStore.detectionsByKey,
+      opsByKey: providerOpsStore.opsByKey,
+      catalogLoaded: providerOpsStore.catalogLoaded
     })
   );
 
@@ -115,6 +126,7 @@
           subscribeProviderRuntime(localEngine, (event) => {
             if (event.type === 'change') {
               void providerDirectoryStore.refreshAgents('');
+              void refreshLocalInstalledAdapters();
             }
           })
         );
@@ -141,7 +153,7 @@
     for (const entry of providers) {
       if (!entry.enabled) continue;
       for (const host of entry.hosts) {
-        if (!host.engineMachine || !host.entityId) continue;
+        if (!host.engineMachine || !host.entityId || !host.isInstalled) continue;
         if (host.record && (host.record.checkedMs !== null || host.record.authState === 'checking')) {
           continue;
         }
@@ -155,17 +167,84 @@
     }
   });
 
+  // Auto-open seamless 1-click Sign-In when a newly provisioned provider completes and needs login.
+  $effect(() => {
+    const pendingId = providerOpsStore.pendingAutoSignInProvider;
+    if (!pendingId) return;
+    const entry = providers.find((p) => p.id === pendingId);
+    if (!entry || entry.installing || !entry.provisioned) return;
+    if (entry.brokenAction || entry.aggregateOp?.error) {
+      untrack(() => providerOpsStore.clearPendingAutoSignIn(pendingId));
+      return;
+    }
+    if (entry.hosts.some((h) => h.state === 'checking')) return;
+    const signInHost = entry.needsSignInHost;
+    if (signInHost?.engineMachine && signInHost.entityId) {
+      untrack(() => {
+        providerOpsStore.clearPendingAutoSignIn(pendingId);
+        providerSignInModalStore.open({
+          machine: signInHost.engineMachine!,
+          machineLabel: signInHost.label,
+          provider: entry.id,
+          providerName: entry.name,
+          providerTargetId: signInHost.entityId!,
+          accountContext: signInHost.accountContext,
+          icon: entry.icon
+        });
+      });
+      return;
+    }
+    if (entry.hosts.some((h) => h.state === 'signed_in')) {
+      untrack(() => providerOpsStore.clearPendingAutoSignIn(pendingId));
+    }
+  });
+
+  const localAgentsKey = $derived(
+    (providerDirectoryStore.agentsByMachine.local ?? [])
+      .map((a) => `${a.id}:${a.providerTargetId ?? ''}`)
+      .join('|')
+  );
+  let lastLocalAgentsKey = '';
+
+  $effect(() => {
+    const key = localAgentsKey;
+    if (key === lastLocalAgentsKey) return;
+    lastLocalAgentsKey = key;
+    untrack(() => {
+      void refreshLocalInstalledAdapters();
+    });
+  });
+
   $effect(() =>
     untrack(() => () => {
       loadScope.dispose();
+      toolsScope.dispose();
       removeScope.dispose();
     })
   );
 
+  async function refreshLocalInstalledAdapters(): Promise<void> {
+    const signal = toolsScope.next();
+    try {
+      const tools = await fetchInstalledTools({ signal });
+      if (!signal.aborted) {
+        localInstalledAdapters = tools.adapters ?? {};
+      }
+    } catch (error) {
+      if (!signal.aborted && !isSocketAbort(error)) {
+        // Best-effort adapter inventory refresh; keep last known map on transient failures.
+      }
+    }
+  }
+
   async function refreshAll(connectedRemoteNames: string[]): Promise<void> {
     const signal = loadScope.next();
     try {
-      await providerDirectoryStore.refreshAgents('');
+      await Promise.all([
+        providerDirectoryStore.refreshAgents(''),
+        providerOpsStore.loadCatalog({ signal }),
+        providerOpsStore.detectNow('', undefined, { signal })
+      ]);
       if (signal.aborted) return;
       const tools = await fetchInstalledTools({ signal });
       if (!signal.aborted) {
@@ -173,7 +252,10 @@
       }
       for (const name of connectedRemoteNames) {
         if (signal.aborted) return;
-        await providerDirectoryStore.refreshAgents(name);
+        await Promise.all([
+          providerDirectoryStore.refreshAgents(name),
+          providerOpsStore.detectNow(name, undefined, { signal })
+        ]);
       }
     } catch (error) {
       if (!signal.aborted && !isSocketAbort(error)) {
@@ -274,7 +356,7 @@
     <p class="text-[12.5px] leading-[1.45] text-[var(--color-text-2)]">
       Use the AI subscriptions you already pay for—or connect OpenAI-compatible API keys
       (OpenRouter, OpenScale, Ollama, custom URL) and generic ACP CLIs. Turn a provider on once and
-      Assembly keeps it ready across This Mac and your connected machines.
+      Assembly keeps it ready across {providerOpsStore.localMachineLabel} and your connected machines.
     </p>
     <Button
       variant="secondary"
@@ -289,9 +371,16 @@
     </Button>
   </div>
 
-  {#if providers.length === 0}
+  <DetectedProvidersBanner {providers} />
+
+  {#if !providerOpsStore.catalogLoaded && providers.length === 0}
+    <div class="flex items-center gap-2 px-1 py-4 text-[13px] text-[var(--color-text-3)]">
+      <WorkingSpinner size={12} />
+      <span>Scanning {providerOpsStore.localMachineLabel}…</span>
+    </div>
+  {:else if providers.length === 0}
     <p class="px-1 py-4 text-[13px] text-[var(--color-text-3)]">
-      No AI providers found on this machine yet. Click Add provider or check Updates in General.
+      No AI providers configured yet. Click Add provider to connect one.
     </p>
   {:else}
     <div class="flex flex-col gap-2.5">
@@ -300,6 +389,7 @@
           {entry}
           onEditCustom={openEditModal}
           onRemoveCustom={openRemoveConfirm}
+          onUninstall={(req) => (pendingUninstall = req)}
         />
       {/each}
     </div>
@@ -316,6 +406,11 @@
   }}
   onSaved={(catalogKey, engineMachine, providerId) =>
     void handleSavedProvider(catalogKey, engineMachine, providerId)}
+/>
+
+<ProviderUninstallModal
+  request={pendingUninstall}
+  onClose={() => (pendingUninstall = null)}
 />
 
 <AlertDialog.Root

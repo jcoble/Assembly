@@ -58,8 +58,11 @@ export async function startMachineUpdates(
   return await socketClient.call('updates', 'start', payload, { signal: options.signal });
 }
 
-export async function cancelMachineUpdates(options: { signal?: AbortSignal } = {}): Promise<{ started: boolean }> {
-  return await socketClient.call('updates', 'cancel', {}, options);
+export async function cancelMachineUpdates(
+  options: { machine?: string; signal?: AbortSignal } = {}
+): Promise<{ started: boolean }> {
+  const payload = options.machine ? { machine: options.machine } : {};
+  return await socketClient.call('updates', 'cancel', payload, { signal: options.signal });
 }
 
 export async function installMachineUpdate(
@@ -69,8 +72,86 @@ export async function installMachineUpdate(
   return await socketClient.call('updates', 'install', { machine }, options);
 }
 
-export async function restartUpdatedProviders(options: { signal?: AbortSignal } = {}): Promise<{ started: boolean }> {
-  return await socketClient.call('updates', 'restart', {}, options);
+export async function restartUpdatedProviders(
+  options: { machine?: string; signal?: AbortSignal } = {}
+): Promise<{ started: boolean }> {
+  if (options.machine) {
+    const reply = await applyUpdatesAll(
+      { machine: options.machine, mode: 'now_if_idle' },
+      { signal: options.signal }
+    );
+    return { started: reply.started };
+  }
+  return await socketClient.call('updates', 'restart', {}, { signal: options.signal });
+}
+
+export interface ApplyPreviewSessionDto {
+  machine: string;
+  sessionId: string;
+  title: string;
+  provider?: string | null;
+  reason?: string | null;
+}
+
+export interface ApplyPreviewTerminalDto {
+  machine: string;
+  terminalId: string;
+  title?: string | null;
+  cwd?: string | null;
+}
+
+export interface ApplyPreviewMachineDto {
+  machine: string;
+  stagedVersion?: string | null;
+  idle: boolean;
+  activeSessionCount: number;
+  openTerminalCount: number;
+}
+
+export interface ApplyPreviewReplyDto {
+  targetVersion?: string | null;
+  canApplyImmediately: boolean;
+  activeAgentSessions: ApplyPreviewSessionDto[];
+  openTerminals: ApplyPreviewTerminalDto[];
+  idleStagedMachines: string[];
+  busyStagedMachines: string[];
+  machines?: ApplyPreviewMachineDto[];
+}
+
+export interface ApplyAllArgsDto {
+  machine?: string;
+  mode: 'now_if_idle' | 'wait_idle' | 'idle_only';
+  allowCloseTerminals?: boolean;
+}
+
+export interface ApplyAllReplyDto {
+  started: boolean;
+  waitingIdle?: boolean;
+  activeCount?: number;
+  appliedMachines?: string[];
+  deferredMachines?: string[];
+  reason?: string | null;
+}
+
+export async function previewUpdatesApply(
+  args: { machine?: string } = {},
+  options: { signal?: AbortSignal } = {}
+): Promise<ApplyPreviewReplyDto> {
+  return await socketClient.call<ApplyPreviewReplyDto>('updates', 'applyPreview', args, options);
+}
+
+export async function applyUpdatesAll(
+  args: ApplyAllArgsDto,
+  options: { signal?: AbortSignal } = {}
+): Promise<ApplyAllReplyDto> {
+  return await socketClient.call<ApplyAllReplyDto>('updates', 'applyAll', { ...args }, options);
+}
+
+export async function cancelUpdatesApplyWait(
+  args: { machine?: string } = {},
+  options: { signal?: AbortSignal } = {}
+): Promise<{ cancelled: boolean }> {
+  return await socketClient.call<{ cancelled: boolean }>('updates', 'cancelApplyWait', args, options);
 }
 
 export async function notifyAppStarted(options: { signal?: AbortSignal } = {}): Promise<{ checked: boolean }> {

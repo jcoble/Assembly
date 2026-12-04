@@ -18,50 +18,87 @@ internal sealed class CliCommand(TimeProvider time)
 {
     private const int StdoutLimit = 64 * 1024, StderrLimit = 16 * 1024;
     private const int UpdateStdoutLimit = 512 * 1024, UpdateStderrLimit = 256 * 1024;
+    internal static readonly TimeSpan ProbeTimeout = TimeSpan.FromSeconds(20);
+    internal static readonly TimeSpan InstallTimeout = TimeSpan.FromMinutes(10);
     private static readonly UTF8Encoding Utf8 = new(false, true);
-    private static readonly IReadOnlyDictionary<string, KnownCli> Known = new Dictionary<string, KnownCli>(StringComparer.Ordinal)
-    {
-        ["antigravity"] = new("agy", "", "", "", UpdatesItself: true),
-        ["codex"] = new("codex", "@openai/codex", "codex-cli ", "", UpdatesItself: false),
-        ["claude"] = new("claude", "@anthropic-ai/claude-code", "", " (Claude Code)", UpdatesItself: true)
-    };
+    internal static bool Supports(string? family) => BuiltinProviderCatalog.TryGet(family, out _);
+    internal static string PackageOf(string family) =>
+        BuiltinProviderCatalog.TryGet(family, out var recipe) && recipe.NpmPackage is { } pkg ? pkg : "";
 
-    internal static bool Supports(string? family) => family is not null && Known.ContainsKey(family);
-    internal static string PackageOf(string family) => Known[family].Package;
-    /// <summary>True for a CLI with its own <c>update</c> command; the others go through npm, which installed them.</summary>
-    internal static bool UpdatesItself(string family) => Known[family].UpdatesItself;
+    /// <summary>True when npm is not the primary updater for this family's default flow.</summary>
+    internal static bool UpdatesItself(string family) =>
+        BuiltinProviderCatalog.TryGet(family, out var recipe) &&
+        (string.IsNullOrEmpty(recipe.NpmPackage) || recipe.NativeManagerName == "native");
+
+    internal static string VersionShellPrefix(string family) =>
+        BuiltinProviderCatalog.TryGet(family, out var recipe) ? recipe.VersionShellPrefix ?? "" : "";
+
+    internal static string SelfUpdateShellCommand(string family) =>
+        BuiltinProviderCatalog.TryGet(family, out var recipe) ? recipe.SelfUpdateShellCommand ?? "\"$cli\" update >&2" : "\"$cli\" update >&2";
 
     /// <summary>The version in what <c>--version</c> printed, or null when it isn't this CLI's stable answer.</summary>
     internal static string? ReadVersion(string family, string output)
     {
-        var cli = Known[family];
-        if (!output.StartsWith(cli.Prefix, StringComparison.Ordinal) || !output.EndsWith(cli.Suffix, StringComparison.Ordinal) ||
-            output.Length <= cli.Prefix.Length + cli.Suffix.Length) return null;
-        var version = output[cli.Prefix.Length..(output.Length - cli.Suffix.Length)];
-        return CliVersion.IsStable(version) ? version : null;
+        if (!BuiltinProviderCatalog.TryGet(family, out var recipe)) return null;
+        return ReadVersion(recipe, output);
+    }
+
+    internal static string? ReadVersion(BuiltinProviderRecipe recipe, string output)
+    {
+        if (!output.StartsWith(recipe.VersionPrefix, StringComparison.Ordinal) ||
+            !output.EndsWith(recipe.VersionSuffix, StringComparison.Ordinal) ||
+            output.Length <= recipe.VersionPrefix.Length + recipe.VersionSuffix.Length)
+            return null;
+        var middle = output[recipe.VersionPrefix.Length..(output.Length - recipe.VersionSuffix.Length)].Trim();
+        if (recipe.TrailingParentheticalVersion && middle.IndexOf(" (", StringComparison.Ordinal) is > 0 and var paren)
+        {
+            if (!middle.EndsWith(')') || middle.IndexOfAny(['\r', '\n']) >= 0) return null;
+            middle = middle[..paren].Trim();
+        }
+        return CliVersion.IsStable(middle) ? middle : null;
     }
 
     public async Task<CliInstalled> ProbeAsync(IAgentLauncher launcher, AgentDescriptor descriptor, IReadOnlyDictionary<string, string> environment, CancellationToken ct)
     {
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20), time);
+        using var deadline = new CancellationTokenSource(ProbeTimeout, time);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct, deadline.Token);
         try
         {
-            if (descriptor.VendorFamily is null || !Known.TryGetValue(descriptor.VendorFamily, out var cli)) throw Failure("unsupported_provider");
-            var executable = Resolve(descriptor.Cli ?? cli.Name, cli.Name, environment) ?? throw Failure("cli_missing");
+            if (descriptor.VendorFamily is null || !BuiltinProviderCatalog.TryGet(descriptor.VendorFamily, out var recipe))
+                throw Failure("unsupported_provider");
+            var executable = Resolve(descriptor.Cli ?? recipe.CliBinaryName, recipe.CliBinaryName, environment) ?? throw Failure("cli_missing");
             var executableFile = await CaptureFile(executable, stop.Token);
             RequireSelectedConfiguration(launcher, descriptor, environment);
-            var output = (await ReadAsync(executable, ["--version"], environment, stop.Token)).TrimEnd('\r', '\n');
-            var version = ReadVersion(descriptor.VendorFamily, output) ?? throw Failure("unrecognized_version");
+            var probeEnv = WithProbeVars(recipe, environment);
+            var output = (await ReadAsync(executable, ["--version"], probeEnv, stop.Token)).TrimEnd('\r', '\n');
+            var version = ReadVersion(recipe, output) ?? throw Failure("unrecognized_version");
             var files = new List<CliFile> { executableFile };
-            if (string.IsNullOrEmpty(cli.Package)) return new(version, "unknown", "unknown", files);
+
+            // 1. Homebrew detection (Mac/Linuxbrew Cellar/Caskroom/prefix) takes precedence over npm guessing.
+            if (recipe.SupportsHomebrew && IsHomebrewBinary(executableFile))
+            {
+                var installedBrew = new CliInstalled(version, "homebrew", "homebrew", files);
+                await RequireUnchangedAsync(installedBrew, stop.Token);
+                return installedBrew;
+            }
+
+            // 2. Native/Standalone installer detection via immutable install path markers.
+            if (IsStandaloneBinary(recipe, executableFile))
+            {
+                var installedNative = new CliInstalled(version, recipe.NativeManagerName, recipe.NativeManagerName, files);
+                await RequireUnchangedAsync(installedNative, stop.Token);
+                return installedNative;
+            }
+
+            // 3. npm global installation verification.
+            if (string.IsNullOrEmpty(recipe.NpmPackage)) return new(version, "unknown", "unknown", files);
             var npm = Resolve("npm", "npm", environment);
             if (npm is null) return new(version, "unknown", "unknown", files);
             var npmFile = await CaptureFile(npm, stop.Token);
             RequireSelectedConfiguration(launcher, descriptor, environment);
             var root = (await ReadAsync(npm, ["root", "-g"], environment, stop.Token)).TrimEnd('\r', '\n');
             if (!Path.IsPathFullyQualified(root) || root.Contains('\n') || root.Contains('\r')) return new(version, "unknown", "unknown", files);
-            var package = Path.Combine(root, cli.Package);
+            var package = Path.Combine(root, recipe.NpmPackage);
             var metadata = Path.Combine(package, "package.json");
             if (!File.Exists(metadata) || new FileInfo(metadata).Length > StdoutLimit) return new(version, "unknown", "unknown", files);
             var metadataFile = await CaptureFile(metadata, stop.Token);
@@ -73,11 +110,11 @@ internal sealed class CliCommand(TimeProvider time)
             using var json = JsonDocument.Parse(bytes);
             var fields = json.RootElement;
             if (fields.ValueKind != JsonValueKind.Object || fields.EnumerateObject().GroupBy(p => p.Name).Any(g => g.Count() > 1) ||
-                !fields.TryGetProperty("name", out var name) || name.ValueKind != JsonValueKind.String || name.GetString() != cli.Package ||
+                !fields.TryGetProperty("name", out var name) || name.ValueKind != JsonValueKind.String || name.GetString() != recipe.NpmPackage ||
                 !fields.TryGetProperty("version", out var actual) || actual.ValueKind != JsonValueKind.String || actual.GetString() != version ||
                 !fields.TryGetProperty("bin", out var bin) || bin.ValueKind != JsonValueKind.Object ||
                 bin.EnumerateObject().GroupBy(p => p.Name).Any(g => g.Count() > 1) ||
-                !bin.TryGetProperty(cli.Name, out var entry) || entry.ValueKind != JsonValueKind.String || entry.GetString() is not { } relative ||
+                !bin.TryGetProperty(recipe.CliBinaryName, out var entry) || entry.ValueKind != JsonValueKind.String || entry.GetString() is not { } relative ||
                 Path.IsPathRooted(relative) || relative.Split('/', '\\').Any(p => p is "" or "." or ".."))
                 return new(version, "unknown", "unknown", files);
             var linked = await CaptureFile(Path.Combine(package, relative), stop.Token);
@@ -96,37 +133,62 @@ internal sealed class CliCommand(TimeProvider time)
     public async Task<CliUpdateOutcome> UpdateAsync(IAgentLauncher launcher, AgentDescriptor descriptor,
         IReadOnlyDictionary<string, string> environment, string? targetVersion, CancellationToken ct)
     {
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(28), time);
+        using var deadline = new CancellationTokenSource(InstallTimeout, time);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct, deadline.Token);
         try
         {
-            if (descriptor.VendorFamily is null || !Known.TryGetValue(descriptor.VendorFamily, out var cli))
+            if (descriptor.VendorFamily is null || !BuiltinProviderCatalog.TryGet(descriptor.VendorFamily, out var recipe))
                 throw UpdateFailure("unsupported_provider");
             var before = await ProbeAsync(launcher, descriptor, environment, stop.Token);
             RequireSelectedConfiguration(launcher, descriptor, environment);
             await RequireUnchangedAsync(before, stop.Token);
-            if (cli.UpdatesItself)
+            var updatesBySelf = before.Manager is "standalone" or "native" || UpdatesItself(recipe.Id);
+            if (before.Manager == "homebrew")
             {
-                var executable = Resolve(descriptor.Cli ?? cli.Name, cli.Name, environment)
-                    ?? throw UpdateFailure("cli_missing", "CLI executable is missing.");
-                await ReadAsync(executable, ["update"], environment, stop.Token, UpdateStdoutLimit, UpdateStderrLimit, "CLI update failed.");
+                if (!recipe.SupportsHomebrew || string.IsNullOrEmpty(recipe.HomebrewCask))
+                    throw UpdateFailure("external_managed", "Managed via Homebrew; run brew upgrade manually.");
+                var brew = Resolve("brew", "brew", environment)
+                    ?? throw UpdateFailure("external_managed", $"Managed via Homebrew; run 'brew upgrade --cask {recipe.HomebrewCask}' to update.");
+                await ReadAsync(brew, ["upgrade", "--cask", recipe.HomebrewCask], environment, stop.Token, UpdateStdoutLimit, UpdateStderrLimit, "Homebrew CLI update failed.");
             }
-            else
+            else if (before.Manager == "npm" && recipe.NpmPackage is not null)
             {
-                if (before.Manager != "npm" || before.Source != "npm")
-                    throw UpdateFailure("unsupported_installation", "This CLI was not installed with npm; update it the way it was installed.");
                 if (targetVersion is null || !CliVersion.IsStable(targetVersion))
                     throw UpdateFailure("release_unverified", "Verified release version is unavailable.");
                 if (CliVersion.Compare(before.Version, targetVersion) != "update_available")
                     return new(before.Version, before.Version, false, $"Already up to date ({before.Version}).");
                 var npm = Resolve("npm", "npm", environment)
                     ?? throw UpdateFailure("npm_missing", "npm is required to update this CLI.");
-                await ReadAsync(npm, ["install", "--global", "--no-audit", "--no-fund", $"{cli.Package}@{targetVersion}"],
+                await ReadAsync(npm, ["install", "--global", "--no-audit", "--no-fund", $"{recipe.NpmPackage}@{targetVersion}"],
                     environment, stop.Token, UpdateStdoutLimit, UpdateStderrLimit, "CLI update failed.");
             }
+            else if (updatesBySelf)
+            {
+                if (targetVersion is not null && CliVersion.IsStable(targetVersion) &&
+                    CliVersion.Compare(before.Version, targetVersion) != "update_available")
+                    return new(before.Version, before.Version, false, $"Already up to date ({before.Version}).");
+                var executable = Resolve(descriptor.Cli ?? recipe.CliBinaryName, recipe.CliBinaryName, environment)
+                    ?? throw UpdateFailure("cli_missing", "CLI executable is missing.");
+                var updateArgs = recipe.UpdateArgs ?? ["update"];
+                var updateEnv = MergeEnvironment(environment, recipe.UpdateEnv);
+                try
+                {
+                    await ReadAsync(executable, updateArgs, updateEnv, stop.Token, UpdateStdoutLimit, UpdateStderrLimit, "CLI update failed.");
+                }
+                catch (CallFailed error) when (error.Reason == "nonzero_exit" && recipe.FallbackUpdateEnv is not null)
+                {
+                    await ReadAsync(executable, recipe.FallbackUpdateArgs ?? [], MergeEnvironment(environment, recipe.FallbackUpdateEnv),
+                        stop.Token, UpdateStdoutLimit, UpdateStderrLimit, "CLI update failed.");
+                }
+            }
+            else
+            {
+                throw UpdateFailure("unsupported_installation", "This CLI was not installed with npm; update it the way it was installed.");
+            }
+
             RequireSelectedConfiguration(launcher, descriptor, environment);
             var after = await ProbeAsync(launcher, descriptor, environment, stop.Token);
-            if (!cli.UpdatesItself && targetVersion is not null && CliVersion.Compare(after.Version, targetVersion) == "update_available")
+            if (before.Manager == "npm" && targetVersion is not null && CliVersion.Compare(after.Version, targetVersion) == "update_available")
                 throw UpdateFailure("version_readback_mismatch", $"CLI still reports {after.Version} after updating to {targetVersion}.");
             var updated = !string.Equals(before.Version, after.Version, StringComparison.Ordinal);
             var message = updated ? $"Updated from {before.Version} to {after.Version}." : $"Already up to date ({after.Version}).";
@@ -136,6 +198,72 @@ internal sealed class CliCommand(TimeProvider time)
         catch (CallFailed) { throw; }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or DecoderFallbackException or Win32Exception or ArgumentException)
         { throw UpdateFailure("update_failed"); }
+    }
+
+    internal static string? Resolve(string configured, string bare, IReadOnlyDictionary<string, string> environment)
+    {
+        if (Path.IsPathFullyQualified(configured)) return Executable(configured) ? configured : null;
+        if (configured != bare) return null;
+        foreach (var folder in environment.GetValueOrDefault("PATH", "").Split(Path.PathSeparator))
+            if (Path.IsPathFullyQualified(folder) && Executable(Path.Combine(folder, bare))) return Path.Combine(folder, bare);
+        return null;
+    }
+
+    internal static string? DetectManager(BuiltinProviderRecipe recipe, string executablePath, IReadOnlyDictionary<string, string> environment)
+    {
+        try
+        {
+            var resolved = RealPath(executablePath);
+            var file = new CliFile(executablePath, resolved, "");
+            if (recipe.SupportsHomebrew && IsHomebrewBinary(file)) return "homebrew";
+            if (IsStandaloneBinary(recipe, file)) return recipe.NativeManagerName;
+            if (!string.IsNullOrEmpty(recipe.NpmPackage) && Resolve("npm", "npm", environment) is { } npm)
+            {
+                var normResolved = resolved.Replace('\\', '/');
+                if (normResolved.Contains("/" + recipe.NpmPackage + "/", StringComparison.Ordinal) ||
+                    normResolved.Contains("/node_modules/", StringComparison.Ordinal))
+                    return "npm";
+            }
+            return "unknown";
+        }
+        catch (CallFailed) { return "unknown"; }
+        catch (IOException) { return "unknown"; }
+        catch (UnauthorizedAccessException) { return "unknown"; }
+    }
+
+    private static IReadOnlyDictionary<string, string> WithProbeVars(BuiltinProviderRecipe recipe, IReadOnlyDictionary<string, string> environment)
+    {
+        var hasDisableVar = !string.IsNullOrEmpty(recipe.ProbeDisableEnvVar) && !environment.ContainsKey(recipe.ProbeDisableEnvVar);
+        var hasProbeEnv = recipe.ProbeEnv is { Count: > 0 };
+        if (!hasDisableVar && !hasProbeEnv)
+            return environment;
+        var copy = new Dictionary<string, string>(environment, ConfigTargetIdentity.EnvironmentComparer);
+        if (hasDisableVar)
+            copy[recipe.ProbeDisableEnvVar!] = "true";
+        if (hasProbeEnv)
+        {
+            foreach (var (key, value) in recipe.ProbeEnv!)
+                copy[key] = value;
+        }
+        return copy;
+    }
+
+    private static bool IsHomebrewBinary(CliFile file)
+    {
+        var path = file.Path.Replace('\\', '/');
+        var resolved = file.Resolved.Replace('\\', '/');
+        return resolved.Contains("/Cellar/", StringComparison.Ordinal)
+            || resolved.Contains("/Caskroom/", StringComparison.Ordinal)
+            || resolved.StartsWith("/opt/homebrew/", StringComparison.Ordinal)
+            || resolved.StartsWith("/home/linuxbrew/", StringComparison.Ordinal)
+            || path.StartsWith("/opt/homebrew/", StringComparison.Ordinal)
+            || path.StartsWith("/home/linuxbrew/", StringComparison.Ordinal);
+    }
+
+    private static bool IsStandaloneBinary(BuiltinProviderRecipe recipe, CliFile file)
+    {
+        var resolved = file.Resolved.Replace('\\', '/');
+        return recipe.StandalonePathMarkers.Any(marker => resolved.Contains(marker, StringComparison.Ordinal));
     }
 
     // This local check retains the original explicit map; auth callers may intentionally carry a flattened map.
@@ -156,19 +284,10 @@ internal sealed class CliCommand(TimeProvider time)
             if (await CaptureFile(file.Path, ct) != file) throw Failure("installation_changed");
     }
 
-    private static string? Resolve(string configured, string bare, IReadOnlyDictionary<string, string> environment)
-    {
-        if (Path.IsPathFullyQualified(configured)) return Executable(configured) ? configured : null;
-        if (configured != bare) return null;
-        foreach (var folder in environment.GetValueOrDefault("PATH", "").Split(Path.PathSeparator))
-            if (Path.IsPathFullyQualified(folder) && Executable(Path.Combine(folder, bare))) return Path.Combine(folder, bare);
-        return null;
-    }
-
     private static bool Executable(string path) => File.Exists(path) && (OperatingSystem.IsWindows() ||
         (File.GetUnixFileMode(path) & (UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute)) != 0);
 
-    private static string RealPath(string path)
+    internal static string RealPath(string path)
     {
         path = Path.GetFullPath(path);
         var current = Path.GetPathRoot(path)!;
@@ -190,7 +309,7 @@ internal sealed class CliCommand(TimeProvider time)
         return new(path, resolved, hash);
     }
 
-    private static async Task<string> ReadAsync(string executable, IReadOnlyList<string> args,
+    internal static async Task<string> ReadAsync(string executable, IReadOnlyList<string> args,
         IReadOnlyDictionary<string, string> environment, CancellationToken ct,
         int stdoutLimit = StdoutLimit, int stderrLimit = StderrLimit, string failureMessage = "CLI check unavailable.")
     {
@@ -224,7 +343,13 @@ internal sealed class CliCommand(TimeProvider time)
         }
         if (overflow.IsCancellationRequested) throw new CallFailed(failureMessage, "output_too_large");
         ct.ThrowIfCancellationRequested();
-        if (process.ExitCode != 0) throw new CallFailed(failureMessage, "nonzero_exit");
+        if (process.ExitCode != 0)
+        {
+            var errText = Utf8.GetString(await stderr);
+            if (errText.Contains("EACCES", StringComparison.OrdinalIgnoreCase) || errText.Contains("permission denied", StringComparison.OrdinalIgnoreCase))
+                throw new CallFailed(failureMessage, "permission_denied");
+            throw new CallFailed(failureMessage, "nonzero_exit");
+        }
         return Utf8.GetString(await stdout);
     }
 
@@ -239,7 +364,16 @@ internal sealed class CliCommand(TimeProvider time)
         return output.ToArray();
     }
 
+    private static IReadOnlyDictionary<string, string> MergeEnvironment(
+        IReadOnlyDictionary<string, string> environment,
+        IReadOnlyDictionary<string, string>? overrides)
+    {
+        if (overrides is null || overrides.Count == 0) return environment;
+        var merged = new Dictionary<string, string>(environment, ConfigTargetIdentity.EnvironmentComparer);
+        foreach (var (key, value) in overrides) merged[key] = value;
+        return merged;
+    }
+
     private static CallFailed Failure(string reason) => new("CLI check unavailable.", reason);
     private static CallFailed UpdateFailure(string reason, string message = "CLI update unavailable.") => new(message, reason);
-    private sealed record KnownCli(string Name, string Package, string Prefix, string Suffix, bool UpdatesItself);
 }

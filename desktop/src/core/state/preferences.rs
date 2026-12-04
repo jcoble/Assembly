@@ -3,7 +3,7 @@
 //! slider as it moves, then sends `preferences/set`. It's there from launch, with the defaults, so a view can observe
 //! it before the backend is; `start` subscribes once the socket client has started.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use gpui_kit::*;
 use serde_json::{Value, json};
@@ -89,6 +89,24 @@ impl Preferences {
             .get(key)
             .or_else(|| preferences.confirmed.get(key))
             .cloned()
+    }
+
+    /// Provider IDs hidden from Chat and New Session pickers via `providers.disabled`.
+    pub fn disabled_providers(cx: &App) -> HashSet<String> {
+        let Some(value) = Self::value("providers.disabled", cx) else {
+            return HashSet::new();
+        };
+        value
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.as_str().map(str::trim))
+                    .filter(|id| !id.is_empty())
+                    .map(String::from)
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// Why the last edit wasn't saved, while it's the last one.

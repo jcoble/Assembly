@@ -8,6 +8,7 @@ using Assembly.Engine.Mcp.Tools;
 using Assembly.Infrastructure.Engine.Checkouts;
 using Assembly.Infrastructure.Engine.Helpers;
 using Assembly.Infrastructure.Engine.Needs;
+using Assembly.Application.Common.Calls;
 using CallFailed = Assembly.Application.Common.Calls.CallFailed;
 using Assembly.Application.Features.Agents;
 using Assembly.Infrastructure.Engine.Auth;
@@ -54,11 +55,13 @@ using Assembly.Infrastructure.Chat.Worktrees;
 using Assembly.Application.Common.GitHub;
 using Assembly.Application.Features.Chat.SourceControl.PullRequests;
 using Assembly.Infrastructure.Updates;
+using Assembly.Infrastructure.Updates.Providers;
 using Assembly.Infrastructure.Phone;
 using Assembly.Infrastructure.Assistance;
 using Assembly.Infrastructure.Resources;
 using Assembly.Infrastructure.SourceIntelligence;
 using Assembly.Infrastructure.Usage;
+using Assembly.Infrastructure.Remote.Forwarding;
 using Assembly.Remote.Cli;
 
 namespace Assembly.Remote.Serve;
@@ -105,7 +108,8 @@ public static class ServeRun
         using var hub = new LiveHub(store, topics: topics, summaries: summaries, summaryChanged: sessionStore.PublishSummary);
         var closed = RunRecovery.CloseUnfinished(store, hub, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), runsHere: _ => true);
         AdapterLauncher.MoveOldCheckouts(options.Home, options.Checkouts, Console.Out);
-        launcher ??= new AdapterLauncher(agents!, options.Checkouts, new UnclaimedPermissions());
+        var proxyRegistry = new RuntimeProxyRegistry();
+        launcher ??= new AdapterLauncher(agents!, options.Checkouts, new UnclaimedPermissions(), proxyRegistry);
         using var providerSecrets = new OsSecretStore(
             Path.Combine(options.Home, "secrets", "provider-keys.json"),
             TimeProvider.System,
@@ -121,6 +125,10 @@ public static class ServeRun
         var utility = new AcpUtilityModel(agents is not null ? agents : launcher.Agents, () => preferences.Read("utilityModel"), TimeProvider.System, Console.Out, startUtility);
         await using var work = new BackgroundWork(TimeProvider.System, Console.Out);
         var accountShell = await (loginShell is null ? AccountLoginShell.ReadAsync(cancellationToken) : loginShell(cancellationToken));
+        var loginEnv = new LoginEnvironmentSnapshot(accountShell.Path, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), options.Home);
+        await loginEnv.RefreshAsync(cancellationToken);
+        ConfigTargetIdentity.BindAmbientEnvironment(loginEnv.EnvironmentOverlay);
+        if (agents is not null) agents.Reloaded += _ => loginEnv.Invalidate();
         await using var terminals = new TerminalHost(new UnixPtyStarter(), topics, TimeProvider.System, accountShell,
             SessionTerminalFolders.ExistingFolder(options.Checkouts, sessionStore));
         programTerminals?.Invoke(terminals);
@@ -262,20 +270,20 @@ public static class ServeRun
                 sessionId => sessionStore.Get(sessionId)?.ProjectId,
                 sessionId => sessionStore.Get(sessionId)?.Agent,
                 cutover, db);
-            RemoteCliLocator? cliLocator = null;
-            if (File.Exists(options.AgentsFile))
+            RemoteCliCapturePublisher? capturePublisher = null;
+            try
             {
-                try
-                {
-                    var installationId = await RemoteCliOwnerIdentity.ReadOrCreateAsync(options.Home, cancellationToken);
-                    var captureFile = Path.Combine(options.Home, "cli-capture.json");
-                    var capture = await RemoteCliCaptureFactory.PublishAsync(options, launcher, engine.Machine, installationId, captureFile, cancellationToken);
-                    cliLocator = RemoteCliCapture.Locator(capture, captureFile);
-                }
-                catch (CallFailed error)
-                {
-                    Console.Error.WriteLine($"CLI locator publication unavailable: {error.Reason ?? error.Message}");
-                }
+                var installationId = await RemoteCliOwnerIdentity.ReadOrCreateAsync(options.Home, cancellationToken);
+                var captureFile = Path.Combine(options.Home, "cli-capture.json");
+                var helperCommand = RemoteCliCaptureFactory.Invocation(Environment.ProcessPath, Environment.GetCommandLineArgs()[0], options.Home);
+                capturePublisher = new RemoteCliCapturePublisher(launcher, agents, engine.Machine, installationId,
+                    options.Home, options.AgentsFile, captureFile, helperCommand, work, loginEnv, Console.Error);
+                if (File.Exists(options.AgentsFile))
+                    await capturePublisher.PublishAsync(cancellationToken);
+            }
+            catch (CallFailed error)
+            {
+                Console.Error.WriteLine($"CLI locator publication unavailable: {error.Reason ?? error.Message}");
             }
             var workflowRecovery = new WorkflowCommandRecovery(db, Path.Combine(options.Home, "workflow-proof"));
             sourceIntelligence = new SourceIntelligenceFeature(db, topics: topics, sessions: sessionStore, log: Console.Out);
@@ -286,10 +294,16 @@ public static class ServeRun
             phone = await PhoneHost.StartAsync(PhoneConfig.Load(), db, engine, door, answers, hub, store, sessionStore, summaries,
                 attachments, localMachine, terminals, git, checkoutWrites, prReader, topics, TimeProvider.System, Console.Out,
                 branches, workflowRecovery, ct: cancellationToken);
+            using var capturePublisherHandle = capturePublisher;
+            using var providerOpsStore = new ProviderOpsStore(topics, TimeProvider.System);
+            var providerSafety = new ProviderSafetyService(db, sessionStore, summaries, registry, terminals, null, null, providerOpsStore.ActiveOpsFor);
+            var providerRemoteOps = agents is null ? null : new ProviderRemoteOpsFeature(
+                loginEnv, agents, launcher, providerOpsStore, providerSafety, options.Home, owningHome, usageHttp, TimeProvider.System,
+                registry.PinnedAdapterPaths, capturePublisher is null ? null : () => capturePublisher.ReloadAndPublishAsync(CancellationToken.None));
             using var agentsTranscript = new Assembly.Infrastructure.Transcript.AgentsTranscriptFeature(db, engine, sessionStore, launcher, connections: null, topics: topics, hub: hub);
             app = ApiServer.Build(new ApiServices(hub, sessionStore, machines, attachments, token, mcp, db.Writer, topics,
                 [new Assembly.Infrastructure.Engine.Messages.MessagesCalls(engine, db), new EngineCalls(engine, TimeProvider.System, answers, door, workflowRecovery), new Assembly.Infrastructure.Engine.Workflows.WorkflowCalls(engine, resolveProject: project => Assembly.Infrastructure.Engine.Workflows.WorkflowCalls.DefinitionRoot(new ProjectRoots(projectStore), project), projects: projectStore, db: db, time: TimeProvider.System, proofRoot: Path.Combine(options.Home, "workflow-proof")), new SessionTitleCalls(engine, sessionStore), new Assembly.Infrastructure.Engine.Sessions.SessionOpenCalls(db, engine, sessionStore, machines), agentsTranscript, new Assembly.Infrastructure.Transcript.ProviderImportFeature(db, engine, sessionStore, launcher, TimeProvider.System), new Assembly.Infrastructure.SessionContext.SessionContextFeature(db, engine, store, sessionStore, attachments, new DiskPathProbe(), owningHome, options.Attachments), ownerMachineCalls,
-                    sourceIntelligence, phone.AdminCalls, resourcesFeature, usageFeature, assistanceFeature, new ProvidersFeature(challenges, localEngineMachine: engine.Machine), new ProviderRuntimeCalls(engine.Machine, agents, secrets: providerSecrets, adapters: registry, openAiSessions: openAiSessions, openAiHttp: providerHttp, probeFolder: probeFolder, time: TimeProvider.System), new InstalledCalls(launcher, TimeProvider.System), new RemoteCliLocatorCalls(() => cliLocator!), new TerminalFeature(terminals), new ProcessesFeature(db, engine, sessionStore, projectStore, terminals, TimeProvider.System, trustedRemoteHost: true), workflowCalls,
+                    sourceIntelligence, phone.AdminCalls, resourcesFeature, usageFeature, assistanceFeature, new ProvidersFeature(challenges, localEngineMachine: engine.Machine), new ProviderRuntimeCalls(engine.Machine, agents, secrets: providerSecrets, adapters: registry, openAiSessions: openAiSessions, openAiHttp: providerHttp, probeFolder: probeFolder, time: TimeProvider.System), new ProviderProxyCalls(registry: proxyRegistry), new InstalledCalls(launcher, TimeProvider.System), new RemoteCliLocatorCalls(() => capturePublisher?.Current!), .. (capturePublisher is null ? Array.Empty<IFeature>() : [capturePublisher]), .. (providerRemoteOps is null ? Array.Empty<IFeature>() : [providerRemoteOps]), new TerminalFeature(terminals), new ProcessesFeature(db, engine, sessionStore, projectStore, terminals, TimeProvider.System, trustedRemoteHost: true), workflowCalls,
                     new RowsFeature(hub, store, sessionStore, machines, new DiskPathProbe(), owningHome, sessionSources), new SessionsFeature(sessionStore, machines, sessionSources, projectRoots, engine.Machine, owningHome, remoteFolders: localFolders, mutations: railMutations),
                     new SendFeature(sessionStore, machines, hub, door), new Assembly.Application.Features.Chat.Sessions.Drafts.DraftsFeature(door), new ConfigFeature(sessionStore, machines, door), machinesFeature,
                     new AttachmentsFeature(sessionStore, machines, Path.Combine(options.Home, "staging", "attachments"), sessionSources),

@@ -210,6 +210,19 @@ export interface ProviderFormDraft {
   requiresKey: boolean;
   models: readonly string[];
   defaultModel: string;
+  reservedProviderIds?: ReadonlySet<string>;
+}
+
+export function validateReservedProviderId(
+  slugId: string,
+  reservedProviderIds?: ReadonlySet<string>
+): string | null {
+  const normalized = slugId.trim().toLowerCase();
+  if (!normalized || !reservedProviderIds) return null;
+  if (reservedProviderIds.has(normalized)) {
+    return `“${normalized}” is a reserved built-in provider ID. Use the built-in card or pick another slug.`;
+  }
+  return null;
 }
 
 export type BuiltProviderPayload =
@@ -270,6 +283,10 @@ export function buildProviderSubmitPayload(draft: ProviderFormDraft): BuiltProvi
   const id = draft.slugId.trim();
   if (!name) return { ok: false, error: 'Display name is required.' };
   if (!id) return { ok: false, error: 'Provider ID is required.' };
+  if (draft.mode === 'add') {
+    const reservedError = validateReservedProviderId(id, draft.reservedProviderIds);
+    if (reservedError) return { ok: false, error: reservedError };
+  }
 
   if (draft.origin === 'openai') {
     const baseUrl = draft.baseUrl.trim();

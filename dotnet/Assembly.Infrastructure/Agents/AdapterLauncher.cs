@@ -3,12 +3,14 @@ using Assembly.Application.Common.Agents;
 using Assembly.Application.Common.Calls;
 using Assembly.Application.Common.Security;
 using Assembly.Infrastructure.Agents.OpenAi;
+using Assembly.Infrastructure.Remote.Forwarding;
 using Assembly.Infrastructure.Transcript;
 
 namespace Assembly.Infrastructure.Agents;
 
 /// <summary>Starts configured ACP adapters; session checkout preparation belongs to the Engine.</summary>
-public sealed partial class AdapterLauncher(IReadOnlyList<AgentDescriptor> agents, string checkouts, IPermissionPolicy permissions) : IAgentLauncher
+public sealed partial class AdapterLauncher(IReadOnlyList<AgentDescriptor> agents, string checkouts, IPermissionPolicy permissions,
+    RuntimeProxyRegistry? proxyRegistry = null) : IAgentLauncher
 {
     private sealed record OpenAiRuntimeBinding(
         ISecretStore Secrets,
@@ -23,6 +25,17 @@ public sealed partial class AdapterLauncher(IReadOnlyList<AgentDescriptor> agent
     /// <summary>Binds secret storage and session persistence for in-process OpenAI-compatible ACP links.</summary>
     internal void BindOpenAiRuntime(ISecretStore secrets, string home, HttpClient? http = null, TimeProvider? time = null) =>
         _openAi = new OpenAiRuntimeBinding(secrets, new OpenAiSessionStore(home), http, time ?? TimeProvider.System);
+
+    public string RuntimeTag(string agentId) => proxyRegistry?.RuntimeTag(agentId) ?? "";
+
+    public void ApplyRuntimeEnvironment(string agentId, IDictionary<string, string?> environment)
+    {
+        if (proxyRegistry?.GetActiveLease(agentId) is not { } lease) return;
+        environment["HTTPS_PROXY"] = lease.ProxyUrl;
+        environment["https_proxy"] = lease.ProxyUrl;
+        environment["ALL_PROXY"] = lease.ProxyUrl;
+        environment["all_proxy"] = lease.ProxyUrl;
+    }
 
     /// <summary>Creates either an in-process OpenAI ACP link or an external ACP adapter process link.</summary>
     internal IAgentLink CreateLink(
@@ -45,8 +58,22 @@ public sealed partial class AdapterLauncher(IReadOnlyList<AgentDescriptor> agent
                 TranscriptLog.Discard(),
                 runtime.Time);
         }
+        var effectiveEnv = environment ?? descriptor.Env;
+        if (proxyRegistry?.GetActiveLease(descriptor.Id) is { } lease)
+        {
+            var copy = new Dictionary<string, string>(
+                effectiveEnv ?? new Dictionary<string, string>(),
+                ConfigTargetIdentity.EnvironmentComparer)
+            {
+                ["HTTPS_PROXY"] = lease.ProxyUrl,
+                ["https_proxy"] = lease.ProxyUrl,
+                ["ALL_PROXY"] = lease.ProxyUrl,
+                ["all_proxy"] = lease.ProxyUrl,
+            };
+            effectiveEnv = copy;
+        }
         return AgentConnection.Start(
-            new(descriptor.Command, descriptor.Args.ToArray(), workingDirectory, environment ?? descriptor.Env, replaceEnvironment),
+            new(descriptor.Command, descriptor.Args.ToArray(), workingDirectory, effectiveEnv, replaceEnvironment),
             policy,
             TranscriptLog.Discard());
     }

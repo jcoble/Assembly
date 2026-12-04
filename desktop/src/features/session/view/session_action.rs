@@ -63,6 +63,8 @@ pub enum SessionAction {
     ShowImage {
         name: String,
     },
+    /// Opens the opt-in US proxy prompt for this session's provider and machine.
+    ConfigureProviderProxy,
 }
 
 /// What a row calls with an action; the pane gives each row a clone.

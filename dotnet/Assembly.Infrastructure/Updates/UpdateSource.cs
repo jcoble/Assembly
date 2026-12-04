@@ -103,6 +103,10 @@ internal static class UpdateSources
 
     internal static readonly string[] AdapterNames = ["claude-agent-acp", "codex-acp"];
     internal static string AdapterPackage(string name) => "@agentclientprotocol/" + name;
+    internal static string? ExternalAdapterPackage(string family) =>
+        AdapterNames.FirstOrDefault(n => n.StartsWith(family + "-", StringComparison.Ordinal)) is { } match
+            ? AdapterPackage(match)
+            : null;
     internal static Task<IReadOnlyDictionary<string, string?>> CliVersionsAsync(CliReleaseSource npm, CancellationToken ct) =>
         LatestAsync(CliReleaseSource.Families, CliReleaseSource.PackageOf, npm, ct);
 }
@@ -189,7 +193,9 @@ internal sealed class ReleaseUpdateSource(CliReleaseSource npm, IReleaseInstall?
 {
     // A check runs at start and at each remote's hello, and GitHub allows an address 60 unsigned reads an hour.
     private static readonly TimeSpan PublishedLasts = TimeSpan.FromMinutes(10);
+    private readonly Lock _flightGate = new();
     private (PublishedVersions Read, DateTimeOffset At)? _published;
+    private Task<PublishedVersions>? _inFlight;
 
     public bool StartsRemoteUpdates(string machine) => true;
     public bool StartsAppUpdate(string version) => app is not null && app.FailedVersion != version;
@@ -214,10 +220,40 @@ internal sealed class ReleaseUpdateSource(CliReleaseSource npm, IReleaseInstall?
     private async Task<PublishedVersions> PublishedAsync(CancellationToken ct, bool fresh)
     {
         if (release is null) return new(null, null, null);
-        if (!fresh && _published is { } kept && time.GetUtcNow() - kept.At < PublishedLasts) return kept.Read;
-        var read = await release.PublishedAsync(ct);
-        if (read.App is not null || read.Adapters is not null) _published = (read, time.GetUtcNow());
-        return read;
+        Task<PublishedVersions> shared;
+        lock (_flightGate)
+        {
+            if (!fresh && _published is { } kept && time.GetUtcNow() - kept.At < PublishedLasts)
+                return kept.Read;
+            if (!fresh && _inFlight is { } existing && !existing.IsCompleted)
+            {
+                shared = existing;
+            }
+            else
+            {
+                shared = FetchPublishedCoreAsync();
+                _inFlight = shared;
+            }
+        }
+        return await shared.WaitAsync(ct);
+    }
+
+    private async Task<PublishedVersions> FetchPublishedCoreAsync()
+    {
+        try
+        {
+            var read = await release!.PublishedAsync(CancellationToken.None);
+            lock (_flightGate)
+            {
+                if (read.App is not null || read.Adapters is not null)
+                    _published = (read, time.GetUtcNow());
+            }
+            return read;
+        }
+        finally
+        {
+            lock (_flightGate) _inFlight = null;
+        }
     }
 
     public async Task UpdateAsync(IReadOnlyList<MachineBehind> machines, bool automatic, Action<string> progress, CancellationToken ct)

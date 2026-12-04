@@ -1,6 +1,8 @@
 //! Unit tests for `PassthroughSurface` hit-test geometry and `HybridIpcMessage` parsing/validation.
 
-use super::{HoleGeometry, HybridIpcMessage, LogicalRect, is_allowed_external_url};
+use super::{
+    HoleGeometry, HybridHostEvent, HybridIpcMessage, LogicalRect, is_allowed_external_url,
+};
 
 #[test]
 fn passes_through_only_inside_unoccluded_chat_hole() {
@@ -221,4 +223,25 @@ fn open_external_url_scheme_allowlist_accepts_only_http_and_https() {
     ] {
         assert!(!is_allowed_external_url(bad), "{bad}");
     }
+}
+
+#[test]
+fn serializes_open_settings_and_chat_focused_outbound_events() {
+    let open_settings =
+        serde_json::to_value(HybridHostEvent::OpenSettings { section: "plugins" }).unwrap();
+    assert_eq!(
+        open_settings,
+        serde_json::json!({
+            "type": "openSettings",
+            "section": "plugins",
+        })
+    );
+
+    let chat_focused = serde_json::to_value(HybridHostEvent::ChatFocused).unwrap();
+    assert_eq!(
+        chat_focused,
+        serde_json::json!({
+            "type": "chatFocused",
+        })
+    );
 }

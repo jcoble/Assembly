@@ -14,6 +14,15 @@ public enum ContextLimitSource
     TomlAutoCompactLimit,
 }
 
+/// <summary>How a provider CLI resumes a native session from a terminal command.</summary>
+public enum CliResumeStyle
+{
+    None,
+    FlagResume,
+    SubcommandResume,
+    FlagConversation,
+}
+
 public static class AccountContext
 {
     private const string Prefix = "acct-v1:";
@@ -67,6 +76,21 @@ public static class AccountContext
         "claude" => ContextLimitSource.JsonAutoCompactWindow,
         "codex" => ContextLimitSource.TomlAutoCompactLimit,
         _ => ContextLimitSource.None,
+    };
+
+    public static CliResumeStyle ResumeCommandStyle(string? vendorFamily) => vendorFamily switch
+    {
+        "claude" => CliResumeStyle.FlagResume,
+        "codex" => CliResumeStyle.SubcommandResume,
+        "muse" => CliResumeStyle.SubcommandResume,
+        "antigravity" => CliResumeStyle.FlagConversation,
+        _ => CliResumeStyle.None,
+    };
+
+    public static string? DefaultCliExecutable(string? vendorFamily) => vendorFamily switch
+    {
+        "antigravity" => "agy",
+        _ => null,
     };
 
     public static string? ConfigHome(string? vendorFamily, IReadOnlyDictionary<string, string> environment)

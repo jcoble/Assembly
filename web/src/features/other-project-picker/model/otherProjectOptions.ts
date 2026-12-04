@@ -7,7 +7,8 @@ import { isMachineConnected, type MachineSummary } from '@/entities/machine';
 import type { ProjectRecord } from '@/entities/project';
 import type { SessionSummary } from '@/entities/session';
 import type { WorktreeDto } from '@/shared/api';
-import { encodeRemoteWorkspacePath } from '@/shared/lib';
+import { encodeRemoteWorkspacePath } from '../../../shared/lib/remoteWorkspacePaths.ts';
+import { getLocalMachineLabel } from '../../../shared/lib/localMachineLabel.ts';
 
 /** A folder the right panel can inspect instead of the session's own checkout. */
 export interface OtherProjectOption {
@@ -47,9 +48,10 @@ export function otherProjectMiddleTruncatePath(path: string, max: number): strin
 
 export function otherProjectMachineLabel(
   machine: string,
-  machines: readonly MachineSummary[]
+  machines: readonly MachineSummary[],
+  localLabel = getLocalMachineLabel()
 ): string {
-  if (!machine || machine === 'local') return 'This Mac';
+  if (!machine || machine === 'local') return localLabel;
   const match = machines.find((candidate) => candidate.name === machine);
   return match?.name ?? machine;
 }

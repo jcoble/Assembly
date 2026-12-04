@@ -1,10 +1,12 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Assembly.Application.Common.Agents;
 using Assembly.Application.Common.Calls;
 
 namespace Assembly.Infrastructure.Updates;
 
-internal sealed record InstalledCli(string Family, string? Version);
+internal sealed record InstalledCli(string Family, string? Version,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] string? Manager = null);
 
 /// <summary>What one machine has: each adapter's version and the sources its bundle was packaged from, and each CLI's version.</summary>
 internal sealed record InstalledTools(IReadOnlyDictionary<string, string> Adapters, string? Packaging, IReadOnlyList<InstalledCli> Clis);
@@ -37,7 +39,11 @@ internal sealed class InstalledCalls(IAgentLauncher launcher, TimeProvider time)
 
     private async Task<InstalledCli> ProbeAsync(AgentDescriptor agent, CancellationToken ct)
     {
-        try { return new(agent.VendorFamily!, (await new CliCommand(time).ProbeAsync(launcher, agent, ConfigTargetIdentity.EnvironmentOf(agent), ct)).Version); }
+        try
+        {
+            var res = await new CliCommand(time).ProbeAsync(launcher, agent, ConfigTargetIdentity.EnvironmentOf(agent), ct);
+            return new(agent.VendorFamily!, res.Version, res.Manager);
+        }
         catch (CallFailed) { return new(agent.VendorFamily!, null); }
     }
 

@@ -22,7 +22,7 @@ use crate::core::theme::metrics::{CORNER_TILE, SPACE, TEXT_COLUMN_WIDTH};
 use super::grow::chevron;
 use super::message_meta::MessageMeta;
 use super::sent_message::{SentMessage, ThumbnailState};
-use super::session_action::OnAction;
+use super::session_action::{OnAction, SessionAction};
 use super::subagent_card::SubagentCard;
 use super::task_card::TaskCard;
 use crate::components::scroll_box::CappedScrollBox;
@@ -31,7 +31,7 @@ use crate::features::session::composer::attachment::Attachment;
 use crate::features::session::model::item::{Item, ItemKind};
 use crate::features::session::model::kept::Kept;
 use crate::features::session::model::markdown_text::markdown_of;
-use crate::features::session::model::notices::Notice;
+use crate::features::session::model::notices::{Notice, NoticeAction};
 use crate::features::session::model::turn_line::turn_line;
 
 /// The chat column's sides.
@@ -211,7 +211,39 @@ impl RenderOnce for ItemRow {
                                             .text_color(muted)
                                             .child(hint),
                                     )
-                                }),
+                                })
+                                .when(
+                                    notice.action == Some(NoticeAction::ConfigureProviderProxy),
+                                    |column| {
+                                        let on_action = self.on_action.clone();
+                                        let action_id =
+                                            SharedString::from(format!("{key}:configure-proxy"));
+                                        column.child(
+                                            h_flex().pt(SPACE[2]).child(
+                                                div()
+                                                    .id(action_id)
+                                                    .px(SPACE[3])
+                                                    .py(SPACE[1])
+                                                    .rounded(CORNER_TILE)
+                                                    .border_1()
+                                                    .border_color(look.hairline_strong)
+                                                    .bg(look.tile)
+                                                    .text_role(TextRole::Meta, cx)
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(look.text_1)
+                                                    .cursor_pointer()
+                                                    .child("Route via US Proxy…")
+                                                    .on_click(move |_, window, cx| {
+                                                        on_action(
+                                                            SessionAction::ConfigureProviderProxy,
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    }),
+                                            ),
+                                        )
+                                    },
+                                ),
                         )
                         .into_any_element(),
                     None => div().into_any_element(),

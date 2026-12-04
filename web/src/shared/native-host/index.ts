@@ -18,6 +18,7 @@ export {
   postHybridIpc,
   refreshNativeFiles,
   requestBackendPush,
+  retryRegionBlockedPrompt,
   selectNativeSession,
   sendNativeFilesCommand,
   setNativeFilesTarget,

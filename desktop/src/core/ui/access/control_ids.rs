@@ -37,6 +37,14 @@ ids! {
     chat {
         SESSIONS_TOGGLE = "chat.sessions-toggle",
         PARENT_SESSION = "chat.parent-session",
+        SETUP_PROVIDERS = "chat.setup-providers",
+        SKIP_WELCOME = "chat.skip-welcome",
+        START_SESSION = "chat.start-session",
+    }
+    new_session {
+        AGENT = "new-session.agent",
+        PLACE = "new-session.place",
+        SETUP_PROVIDERS = "new-session.setup-providers",
     }
     sessions {
         SEARCH = "sessions.search",

@@ -262,6 +262,11 @@ pre,
   pointer-events: auto;
 }
 
+/* Keep bits-ui floating wrappers above full-frame overlays like Settings (z-index: 200) synchronously on mount */
+[data-bits-floating-content-wrapper] {
+  z-index: 350 !important;
+}
+
 .glass-panel {
   background: var(--color-surface);
   backdrop-filter: var(--glass-blur);

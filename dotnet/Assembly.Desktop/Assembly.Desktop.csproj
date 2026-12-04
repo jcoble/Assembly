@@ -18,4 +18,8 @@
     <ProjectReference Include="..\Assembly.Infrastructure\Assembly.Infrastructure.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Content Include="..\scripts\agents-file.sh" Link="agents-file.sh" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+  </ItemGroup>
+
 </Project>

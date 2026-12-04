@@ -340,22 +340,20 @@ internal sealed class SessionRailMutations(
         var id = nativeSessionId.Trim();
         var descriptor = agents.FirstOrDefault(item => string.Equals(item.Id, agent, StringComparison.Ordinal));
         var vendorFamily = descriptor?.VendorFamily ?? agent;
-        var limitKind = AccountContext.ContextLimitKind(vendorFamily);
-        var glyph = ProviderGlyph.Of(vendorFamily);
+        var resumeStyle = AccountContext.ResumeCommandStyle(vendorFamily);
         var executable = !string.IsNullOrWhiteSpace(descriptor?.Cli)
             ? descriptor.Cli.Trim()
-            : glyph == "icons/rocket.svg" ? "agy" : agent;
+            : AccountContext.DefaultCliExecutable(vendorFamily) ?? agent;
         if (string.IsNullOrWhiteSpace(executable)) return null;
 
         var quotedExec = ShellQuote(executable);
         var quotedId = ShellQuote(id);
-        var command = limitKind switch
+        var command = resumeStyle switch
         {
-            ContextLimitSource.JsonAutoCompactWindow => $"{quotedExec} --resume {quotedId}",
-            ContextLimitSource.TomlAutoCompactLimit => $"{quotedExec} resume {quotedId}",
-            _ => glyph == "icons/rocket.svg"
-                ? $"{quotedExec} --conversation {quotedId}"
-                : !string.IsNullOrWhiteSpace(descriptor?.Cli) ? $"{quotedExec} --resume {quotedId}" : null
+            CliResumeStyle.FlagResume => $"{quotedExec} --resume {quotedId}",
+            CliResumeStyle.SubcommandResume => $"{quotedExec} resume {quotedId}",
+            CliResumeStyle.FlagConversation => $"{quotedExec} --conversation {quotedId}",
+            _ => !string.IsNullOrWhiteSpace(descriptor?.Cli) ? $"{quotedExec} --resume {quotedId}" : null
         };
         if (command is null) return null;
         if (string.IsNullOrWhiteSpace(folder)) return command;

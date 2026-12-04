@@ -1,7 +1,7 @@
-//! Platform-independent geometry and SvelteKit -> GPUI IPC types shared with `PassthroughSurface`.
+//! Platform-independent geometry and hybrid WebView <-> GPUI IPC types shared with `PassthroughSurface`.
 
 use gpui_kit::*;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::browser::BrowserCommand;
 
@@ -136,11 +136,26 @@ pub enum HybridIpcMessage {
     ProviderSignedIn,
     /// Sent by SvelteKit when providers are added, edited, removed, or re-keyed so an open GPUI draft reloads its agent list.
     ProvidersChanged,
+    /// Retries the latest owner prompt on the active session after the opt-in US proxy is enabled.
+    RetryRegionBlockedPrompt {
+        #[serde(default)]
+        session_id: Option<String>,
+    },
     /// Drives the native embedded browser host (`BrowserHost`) and receives a matching `browserResponse` reply.
     BrowserCommand {
         request_id: u64,
         command: BrowserCommand,
     },
+}
+
+/// Outbound GPUI -> SvelteKit events sent via `SharedWebView::push_hybrid_event`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum HybridHostEvent<'a> {
+    /// Jumps SvelteKit directly to a Settings section (for example `"plugins"` for Providers).
+    OpenSettings { section: &'a str },
+    /// Tells SvelteKit the user clicked inside the native GPUI Chat pane so non-occluding popovers can dismiss.
+    ChatFocused,
 }
 
 /// True only for plain `http://` and `https://` web addresses without control characters or whitespace.

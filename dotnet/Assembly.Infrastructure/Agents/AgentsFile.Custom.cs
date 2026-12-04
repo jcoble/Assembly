@@ -94,45 +94,52 @@ public sealed partial class AgentsFile
         var normalizedOrigin = ValidateOrigin(origin);
         ValidateEnvironment(env);
 
-        using var held = TakeLock();
-        var (document, current) = ReadCurrent();
-        if (current.Agents.Any(existing => string.Equals(existing.Id, normalizedId, StringComparison.OrdinalIgnoreCase)))
-            throw new CallFailed($"A provider with ID '{normalizedId}' already exists.", "provider_exists");
-
-        var entry = new JsonObject
+        ProviderRuntimeReply reply;
+        string revision;
+        bool changed;
+        using (TakeLock())
         {
-            ["id"] = normalizedId,
-            ["name"] = normalizedName,
-            ["origin"] = normalizedOrigin
-        };
+            var (document, current) = ReadCurrent();
+            if (current.Agents.Any(existing => string.Equals(existing.Id, normalizedId, StringComparison.OrdinalIgnoreCase)))
+                throw new CallFailed($"A provider with ID '{normalizedId}' already exists.", "provider_exists");
 
-        if (normalizedOrigin == "openai")
-        {
-            var cleanApi = ValidateAndNormalizeApi(api);
-            entry["command"] = OpenAiCommandSentinel;
-            entry["args"] = new JsonArray();
-            entry["api"] = BuildApiNode(cleanApi);
-            entry["protocolVersion"] = 2;
-            if (!string.IsNullOrEmpty(keyRevision)) entry["keyRevision"] = keyRevision;
+            var entry = new JsonObject
+            {
+                ["id"] = normalizedId,
+                ["name"] = normalizedName,
+                ["origin"] = normalizedOrigin
+            };
+
+            if (normalizedOrigin == "openai")
+            {
+                var cleanApi = ValidateAndNormalizeApi(api);
+                entry["command"] = OpenAiCommandSentinel;
+                entry["args"] = new JsonArray();
+                entry["api"] = BuildApiNode(cleanApi);
+                entry["protocolVersion"] = 2;
+                if (!string.IsNullOrEmpty(keyRevision)) entry["keyRevision"] = keyRevision;
+            }
+            else
+            {
+                var cleanArgs = ValidateCustomCommand(command, args);
+                entry["command"] = command!.Trim();
+                entry["args"] = BuildStringArray(cleanArgs);
+                if (!string.IsNullOrWhiteSpace(cli)) entry["cli"] = cli.Trim();
+                if (protocolVersion is 1 or 2) entry["protocolVersion"] = protocolVersion.Value;
+            }
+
+            if (env is { Count: > 0 }) entry["env"] = BuildEnvNode(env);
+
+            document.Add((JsonNode)entry);
+            var bytes = Encoding.UTF8.GetBytes(document.ToJsonString());
+            var replacement = Parse(bytes);
+            reply = Reply(Selected(replacement, normalizedId), replacement.Revision);
+            ct.ThrowIfCancellationRequested();
+            Publish(bytes, ct);
+            changed = SetSnapshot(replacement);
+            revision = replacement.Revision;
         }
-        else
-        {
-            var cleanArgs = ValidateCustomCommand(command, args);
-            entry["command"] = command!.Trim();
-            entry["args"] = BuildStringArray(cleanArgs);
-            if (!string.IsNullOrWhiteSpace(cli)) entry["cli"] = cli.Trim();
-            if (protocolVersion is 1 or 2) entry["protocolVersion"] = protocolVersion.Value;
-        }
-
-        if (env is { Count: > 0 }) entry["env"] = BuildEnvNode(env);
-
-        document.Add((JsonNode)entry);
-        var bytes = Encoding.UTF8.GetBytes(document.ToJsonString());
-        var replacement = Parse(bytes);
-        var reply = Reply(Selected(replacement, normalizedId), replacement.Revision);
-        ct.ThrowIfCancellationRequested();
-        Publish(bytes, ct);
-        SetSnapshot(replacement);
+        if (changed) NotifyReloaded(revision);
         return reply;
     }
 
@@ -156,53 +163,60 @@ public sealed partial class AgentsFile
             throw Refusal("bad_args");
         if (env is not null) ValidateEnvironment(env);
 
-        using var held = TakeLock();
-        var (document, current) = ReadCurrent();
-        if (expectedRevision != current.Revision) throw Refusal("runtime_settings_conflict");
-        var agent = Selected(current, provider);
-        if (!agent.IsCustom || AccountContext.IsBuiltInProviderId(agent.Id))
-            throw new CallFailed("Built-in providers cannot be modified with custom provider update.", "provider_builtin_protected");
-
-        var entry = document.OfType<JsonObject>().Single(node => node["id"]?.GetValue<string>() == provider);
-        if (name is not null) entry["name"] = ValidateName(name);
-
-        if (agent.IsOpenAi)
+        ProviderRuntimeReply reply;
+        string revision;
+        bool changed;
+        using (TakeLock())
         {
-            if (api is not null)
-                entry["api"] = BuildApiNode(ValidateAndNormalizeApi(api));
-            entry["command"] = OpenAiCommandSentinel;
-            if (entry["args"] is not JsonArray) entry["args"] = new JsonArray();
-            entry["protocolVersion"] = 2;
-            if (clearKeyRevision) entry.Remove("keyRevision");
-            else if (!string.IsNullOrEmpty(newKeyRevision)) entry["keyRevision"] = newKeyRevision;
-        }
-        else
-        {
-            var nextCommand = command ?? agent.Command;
-            var nextArgs = args ?? agent.Args;
-            var cleanArgs = ValidateCustomCommand(nextCommand, nextArgs);
-            if (command is not null) entry["command"] = nextCommand.Trim();
-            if (args is not null) entry["args"] = BuildStringArray(cleanArgs);
-            if (cli is not null)
+            var (document, current) = ReadCurrent();
+            if (expectedRevision != current.Revision) throw Refusal("runtime_settings_conflict");
+            var agent = Selected(current, provider);
+            if (!agent.IsCustom || AccountContext.IsBuiltInProviderId(agent.Id))
+                throw new CallFailed("Built-in providers cannot be modified with custom provider update.", "provider_builtin_protected");
+
+            var entry = document.OfType<JsonObject>().Single(node => node["id"]?.GetValue<string>() == provider);
+            if (name is not null) entry["name"] = ValidateName(name);
+
+            if (agent.IsOpenAi)
             {
-                if (string.IsNullOrWhiteSpace(cli)) entry.Remove("cli");
-                else entry["cli"] = cli.Trim();
+                if (api is not null)
+                    entry["api"] = BuildApiNode(ValidateAndNormalizeApi(api));
+                entry["command"] = OpenAiCommandSentinel;
+                if (entry["args"] is not JsonArray) entry["args"] = new JsonArray();
+                entry["protocolVersion"] = 2;
+                if (clearKeyRevision) entry.Remove("keyRevision");
+                else if (!string.IsNullOrEmpty(newKeyRevision)) entry["keyRevision"] = newKeyRevision;
             }
-            if (protocolVersion is 1 or 2) entry["protocolVersion"] = protocolVersion.Value;
-        }
+            else
+            {
+                var nextCommand = command ?? agent.Command;
+                var nextArgs = args ?? agent.Args;
+                var cleanArgs = ValidateCustomCommand(nextCommand, nextArgs);
+                if (command is not null) entry["command"] = nextCommand.Trim();
+                if (args is not null) entry["args"] = BuildStringArray(cleanArgs);
+                if (cli is not null)
+                {
+                    if (string.IsNullOrWhiteSpace(cli)) entry.Remove("cli");
+                    else entry["cli"] = cli.Trim();
+                }
+                if (protocolVersion is 1 or 2) entry["protocolVersion"] = protocolVersion.Value;
+            }
 
-        if (env is not null)
-        {
-            if (env.Count == 0) entry.Remove("env");
-            else entry["env"] = BuildEnvNode(env);
-        }
+            if (env is not null)
+            {
+                if (env.Count == 0) entry.Remove("env");
+                else entry["env"] = BuildEnvNode(env);
+            }
 
-        var bytes = Encoding.UTF8.GetBytes(document.ToJsonString());
-        var replacement = Parse(bytes);
-        var reply = Reply(Selected(replacement, provider), replacement.Revision);
-        ct.ThrowIfCancellationRequested();
-        Publish(bytes, ct);
-        SetSnapshot(replacement);
+            var bytes = Encoding.UTF8.GetBytes(document.ToJsonString());
+            var replacement = Parse(bytes);
+            reply = Reply(Selected(replacement, provider), replacement.Revision);
+            ct.ThrowIfCancellationRequested();
+            Publish(bytes, ct);
+            changed = SetSnapshot(replacement);
+            revision = replacement.Revision;
+        }
+        if (changed) NotifyReloaded(revision);
         return reply;
     }
 
@@ -213,52 +227,66 @@ public sealed partial class AgentsFile
         if (string.IsNullOrWhiteSpace(provider) || string.IsNullOrWhiteSpace(expectedRevision))
             throw Refusal("bad_args");
 
-        using var held = TakeLock();
-        var (document, current) = ReadCurrent();
-        if (expectedRevision != current.Revision) throw Refusal("runtime_settings_conflict");
-        var agent = Selected(current, provider);
-        if (!agent.IsCustom || AccountContext.IsBuiltInProviderId(agent.Id))
-            throw new CallFailed("Built-in providers cannot be removed.", "provider_builtin_protected");
-
-        var index = -1;
-        for (var i = 0; i < document.Count; i++)
+        string revision;
+        bool wasOpenAi;
+        bool changed;
+        using (TakeLock())
         {
-            if (document[i] is JsonObject obj && obj["id"]?.GetValue<string>() == provider)
-            {
-                index = i;
-                break;
-            }
-        }
-        if (index < 0) throw Refusal("not_found");
-        document.RemoveAt(index);
+            var (document, current) = ReadCurrent();
+            if (expectedRevision != current.Revision) throw Refusal("runtime_settings_conflict");
+            var agent = Selected(current, provider);
+            if (!agent.IsCustom || AccountContext.IsBuiltInProviderId(agent.Id))
+                throw new CallFailed("Built-in providers cannot be removed.", "provider_builtin_protected");
 
-        var bytes = Encoding.UTF8.GetBytes(document.ToJsonString());
-        var replacement = Parse(bytes);
-        ct.ThrowIfCancellationRequested();
-        Publish(bytes, ct);
-        SetSnapshot(replacement);
-        return new RemovedCustomProvider(replacement.Revision, agent.IsOpenAi);
+            var index = -1;
+            for (var i = 0; i < document.Count; i++)
+            {
+                if (document[i] is JsonObject obj && obj["id"]?.GetValue<string>() == provider)
+                {
+                    index = i;
+                    break;
+                }
+            }
+            if (index < 0) throw Refusal("not_found");
+            document.RemoveAt(index);
+
+            var bytes = Encoding.UTF8.GetBytes(document.ToJsonString());
+            var replacement = Parse(bytes);
+            ct.ThrowIfCancellationRequested();
+            Publish(bytes, ct);
+            changed = SetSnapshot(replacement);
+            revision = replacement.Revision;
+            wasOpenAi = agent.IsOpenAi;
+        }
+        if (changed) NotifyReloaded(revision);
+        return new RemovedCustomProvider(revision, wasOpenAi);
     }
 
     internal string SetKeyRevision(string provider, string? keyRevision, CancellationToken ct = default)
     {
         RequireOwner();
         ct.ThrowIfCancellationRequested();
-        using var held = TakeLock();
-        var (document, current) = ReadCurrent();
-        var agent = Selected(current, provider);
-        if (!agent.IsOpenAi)
-            throw new CallFailed("API keys are only supported for OpenAI-compatible providers.", "provider_not_api_key");
-        var entry = document.OfType<JsonObject>().Single(node => node["id"]?.GetValue<string>() == provider);
-        if (string.IsNullOrEmpty(keyRevision)) entry.Remove("keyRevision");
-        else entry["keyRevision"] = keyRevision;
+        string revision;
+        bool changed;
+        using (TakeLock())
+        {
+            var (document, current) = ReadCurrent();
+            var agent = Selected(current, provider);
+            if (!agent.IsOpenAi)
+                throw new CallFailed("API keys are only supported for OpenAI-compatible providers.", "provider_not_api_key");
+            var entry = document.OfType<JsonObject>().Single(node => node["id"]?.GetValue<string>() == provider);
+            if (string.IsNullOrEmpty(keyRevision)) entry.Remove("keyRevision");
+            else entry["keyRevision"] = keyRevision;
 
-        var bytes = Encoding.UTF8.GetBytes(document.ToJsonString());
-        var replacement = Parse(bytes);
-        ct.ThrowIfCancellationRequested();
-        Publish(bytes, ct);
-        SetSnapshot(replacement);
-        return replacement.Revision;
+            var bytes = Encoding.UTF8.GetBytes(document.ToJsonString());
+            var replacement = Parse(bytes);
+            ct.ThrowIfCancellationRequested();
+            Publish(bytes, ct);
+            changed = SetSnapshot(replacement);
+            revision = replacement.Revision;
+        }
+        if (changed) NotifyReloaded(revision);
+        return revision;
     }
 
     internal AgentDescriptor RequireDescriptor(string provider)

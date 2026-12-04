@@ -40,7 +40,9 @@ export {
 } from './model/providerRows';
 export {
   buildUnifiedProviders,
+  type ProviderHeaderCta,
   type ProviderHostState,
+  type UnifiedProviderAggregateOp,
   type UnifiedProviderEntry,
   type UnifiedProviderHost,
   type UnifiedProvidersInput,

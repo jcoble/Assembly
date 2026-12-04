@@ -6,7 +6,7 @@ using Assembly.Application.Features.Chat.Sessions;
 namespace Assembly.Application.Common.Agents;
 
 /// <summary>An adapter process and what every session on it needs: its initialize answer, and its updates by session.</summary>
-internal sealed record RunningAdapter(IAgentLink Link, InitializeResponse Init, UpdateRouter Updates, string TargetId);
+internal sealed record RunningAdapter(IAgentLink Link, InitializeResponse Init, UpdateRouter Updates, string TargetId, string RuntimeTag = "");
 
 /// <summary>
 /// The one adapter process an agent's sessions share on this machine (and so one Codex app-server for every Codex
@@ -80,7 +80,8 @@ public sealed partial class SharedAdapter(IAgentLauncher launcher, string agentI
                 _idle = null;
                 foreach (var key in _closing.Where(x => x.Value.IsCompleted).Select(x => x.Key).ToList()) _closing.Remove(key);
                 foreach (var key in _detached.Where(x => x.Value.Link.Exited.IsCompleted).Select(x => x.Key).ToList()) _detached.Remove(key);
-                if (_running is { } old && (old.Link.Exited.IsCompleted || old.TargetId != captured.TargetId))
+                var runtimeTag = launcher.RuntimeTag(agentId);
+                if (_running is { } old && (old.Link.Exited.IsCompleted || old.TargetId != captured.TargetId || old.RuntimeTag != runtimeTag))
                     _ = RetireLocked(old); // Stop is retained in _stopping.
                 if (nativeId is not null && _closing.TryGetValue(nativeId, out var closing)) wait = closing;
                 else if (nativeId is not null && _detached.TryGetValue(nativeId, out var detached) && detached != _running) wait = detached.Link.Exited;
@@ -115,7 +116,7 @@ public sealed partial class SharedAdapter(IAgentLauncher launcher, string agentI
                             }
                             ConfigTargetIdentity.Validate(launcher, captured.Descriptor, captured.Environment);
                             stages.Mark("initialize");
-                            running = _running = new RunningAdapter(link, init, new UpdateRouter(link.Client), captured.TargetId);
+                            running = _running = new RunningAdapter(link, init, new UpdateRouter(link.Client), captured.TargetId, runtimeTag);
                         }
                         catch { if (link is not null) await link.DisposeAsync(); throw; }
                     }
@@ -186,6 +187,69 @@ public sealed partial class SharedAdapter(IAgentLauncher launcher, string agentI
         finally { _gate.Release(); }
         if (idle is not null) await idle.WaitAsync(ct);
         if (stopping is not null) await stopping.WaitAsync(ct);
+    }
+
+    /// <summary>
+    /// Retires the current warm adapter only if zero sessions are open on it, leaving active sessions undisturbed.
+    /// Returns true if idle (or already stopped); false if active sessions or retired adapters remain alive.
+    /// </summary>
+    internal async Task<bool> RetireIfIdleAsync(CancellationToken ct)
+    {
+        Task? stopping = null;
+        Task? idle = null;
+        var busy = false;
+        await _gate.WaitAsync(ct);
+        try
+        {
+            if (_disposed) return true;
+            var retiredLive = _retired.Keys.Any(r => !r.Link.Exited.IsCompleted);
+            if (_sessions > 0 || retiredLive)
+            {
+                busy = true;
+            }
+            else if (_running is { } running)
+            {
+                idle = _idleTask;
+                stopping = RetireLocked(running);
+            }
+        }
+        finally { _gate.Release(); }
+        if (idle is not null) await idle.WaitAsync(ct);
+        if (stopping is not null) await stopping.WaitAsync(ct);
+        return !busy;
+    }
+
+    internal bool HasLiveWork()
+    {
+        if (!_gate.Wait(0)) return true;
+        try
+        {
+            return _sessions > 0 || _retired.Keys.Any(r => !r.Link.Exited.IsCompleted);
+        }
+        finally { _gate.Release(); }
+    }
+
+    internal IReadOnlyList<string> ActiveBundlePaths()
+    {
+        if (!_gate.Wait(0)) return [];
+        try
+        {
+            var paths = new List<string>();
+            void Capture(RunningAdapter? running)
+            {
+                if (running is null || running.Link.Exited.IsCompleted) return;
+                if (launcher.Agents.FirstOrDefault(a => a.Id == agentId) is { } desc)
+                {
+                    if (Path.IsPathFullyQualified(desc.Command)) paths.Add(desc.Command);
+                    foreach (var arg in desc.Args)
+                        if (Path.IsPathFullyQualified(arg)) paths.Add(arg);
+                }
+            }
+            Capture(_running);
+            foreach (var retired in _retired.Keys) Capture(retired);
+            return paths;
+        }
+        finally { _gate.Release(); }
     }
 
     internal async Task ReleaseWarmAsync(RunningAdapter expected, string? nativeId)
