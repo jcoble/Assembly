@@ -2,7 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, isAbsolute, join, resolve } from 'node:path';
 import { expandHome, parseShellPipelines, type ShellStage } from './agy-shell-parse.ts';
 
 export interface VerifyReceipt {
@@ -53,6 +53,7 @@ export interface PrReadyDeps {
 
 const GH_GLOBAL_VALUE_FLAGS = new Set(['-R', '--repo', '--hostname']);
 const SHA40_RE = /^[0-9a-f]{40}$/i;
+const DYNAMIC_DIR_RE = /[$`*?{}()]/;
 
 export function isUiPath(filePath: string): boolean {
   const normalized = filePath.replace(/\\/g, '/').replace(/^\.\//, '');
@@ -264,41 +265,94 @@ export function checkPrReadyCommand(
   cwd: string,
   deps: PrReadyDeps = {}
 ): { deny?: string } {
+  return checkPrReadyInContext(command, cwd || process.cwd(), false, deps);
+}
+
+function checkPrReadyInContext(
+  command: string,
+  baseCwd: string,
+  initialUnknown: boolean,
+  deps: PrReadyDeps
+): { deny?: string } {
   const resolvePrInfo = deps.resolvePrInfo ?? defaultResolvePrInfo;
   const isPidAlive = deps.isPidAlive ?? defaultIsPidAlive;
   const home = deps.homeDir ?? homedir();
   const receiptsDir = deps.receiptsDir ?? defaultReceiptsDir(home);
+  const dirStack: Array<{ dir: string; unknown: boolean }> = [{ dir: baseCwd, unknown: initialUnknown }];
 
   for (const pipeline of parseShellPipelines(command)) {
+    while (dirStack.length > pipeline.subshellDepth + 1) dirStack.pop();
+    while (dirStack.length < pipeline.subshellDepth + 1) {
+      dirStack.push({ ...dirStack[dirStack.length - 1] });
+    }
+    const state = dirStack[pipeline.subshellDepth];
+
     for (const stage of pipeline.stages) {
+      let stageDir = state.dir;
+      let stageUnknown = state.unknown;
+      if (stage.chdir) {
+        if (DYNAMIC_DIR_RE.test(stage.chdir)) {
+          stageUnknown = true;
+        } else {
+          const expandedChdir = expandHome(stage.chdir);
+          stageDir = isAbsolute(expandedChdir) ? resolve(expandedChdir) : resolve(stageDir, expandedChdir);
+          if (isAbsolute(expandedChdir)) stageUnknown = false;
+        }
+      }
+
       for (const nested of stage.nestedCommands) {
-        const nestedRes = checkPrReadyCommand(nested, cwd, deps);
+        const nestedRes = checkPrReadyInContext(nested, stageDir, stageUnknown, deps);
         if (nestedRes.deny) return nestedRes;
       }
+
       const cmdBase = basename(stage.cmd);
+      if (stage.cmd === 'cd') {
+        const target = stage.args.find((a) => !['-L', '-P', '-e', '-@', '--'].includes(a));
+        if (!target) {
+          state.dir = home;
+          state.unknown = false;
+        } else if (target === '-' || DYNAMIC_DIR_RE.test(target)) {
+          state.unknown = true;
+        } else {
+          const expanded = expandHome(target);
+          state.dir = isAbsolute(expanded) ? resolve(expanded) : resolve(state.dir, expanded);
+          if (isAbsolute(expanded)) state.unknown = false;
+        }
+        continue;
+      }
       if (cmdBase === 'eval' && stage.args.length > 0) {
-        const res = checkPrReadyCommand(stage.args.join(' '), cwd, deps);
+        const res = checkPrReadyInContext(stage.args.join(' '), stageDir, stageUnknown, deps);
         if (res.deny) return res;
         continue;
       }
       if (/^(?:ba?sh|z?sh|dash)$/.test(cmdBase)) {
         const cIdx = stage.args.findIndex((a) => /^-[^-]*c/.test(a));
         if (cIdx >= 0 && stage.args[cIdx + 1]) {
-          const res = checkPrReadyCommand(stage.args[cIdx + 1], cwd, deps);
+          const res = checkPrReadyInContext(stage.args[cIdx + 1], stageDir, stageUnknown, deps);
           if (res.deny) return res;
-          continue;
         }
+        if (stage.stdin.trim()) {
+          const res = checkPrReadyInContext(stage.stdin, stageDir, stageUnknown, deps);
+          if (res.deny) return res;
+        }
+        continue;
       }
 
       const call = parsePrReadyStage(stage);
       if (!call) continue;
       if (call.undo) continue;
 
+      if (stageUnknown && (!call.prArg || !call.repoFlag)) {
+        return {
+          deny: 'Blocked: cannot determine effective working directory for `gh pr ready` after dynamic `cd`/`env -C`. Pass `-R <owner/repo>` and a PR number or run from a concrete worktree path.'
+        };
+      }
+
       const prInfo = resolvePrInfo({
         prArg: call.prArg,
         repoFlag: call.repoFlag,
         hostnameFlag: call.hostnameFlag,
-        cwd,
+        cwd: stageDir,
         env: call.env
       });
       if (!prInfo || !SHA40_RE.test(prInfo.headRefOid)) {

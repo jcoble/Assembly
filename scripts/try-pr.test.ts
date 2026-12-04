@@ -226,7 +226,11 @@ test('multi-PR merge conflict aborts cleanly, leaves _preview detached at origin
 
     // 3. Recovery from a manually interrupted merge cleans MERGE_HEAD without git reset --hard.
     mergePrCommits(previewDir, [{ pr: 10, sha: pr10Sha }], 'origin/main');
-    const interrupted = spawnSync('git', ['-C', previewDir, 'merge', '--no-edit', '--no-ff', pr30Sha], { encoding: 'utf8' });
+    const interrupted = spawnSync(
+      'git',
+      ['-C', previewDir, '-c', 'user.name=Test Author', '-c', 'user.email=test@assembly.local', 'merge', '--no-edit', '--no-ff', pr30Sha],
+      { encoding: 'utf8' },
+    );
     assert.notEqual(interrupted.status, 0);
     assert.equal(spawnSync('git', ['-C', previewDir, 'rev-parse', '--verify', '-q', 'MERGE_HEAD']).status, 0);
     recoverPreviewWorktree(previewDir, 'origin/main');

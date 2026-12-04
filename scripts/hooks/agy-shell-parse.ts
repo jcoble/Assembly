@@ -176,7 +176,7 @@ function extractBacktickSubstitution(command: string, startAfterTick: number): {
 }
 
 export function parseShellPipelines(command: string): ShellPipeline[] {
-  const pipelines: ShellPipeline[] = [];
+  const rawPipelines: Array<{ stages: RawStage[]; subshellDepth: number }> = [];
   let subshellDepth = 0;
   const blankStage = (): RawStage => ({
     words: [],
@@ -225,13 +225,13 @@ export function parseShellPipelines(command: string): ShellPipeline[] {
   const endStage = (pipeContinues: boolean) => {
     pushWord();
     pendingRedirectOp = null;
-    if (stage.words.length || stage.redirects.length) {
+    if (stage.words.length || stage.redirects.length || stage.stdin) {
       currentPipeline.push(stage);
       stage = blankStage();
     }
     if (!pipeContinues && currentPipeline.length) {
-      pipelines.push({
-        stages: currentPipeline.map(finalizeStage),
+      rawPipelines.push({
+        stages: currentPipeline,
         subshellDepth: currentPipeline[0].subshellDepth
       });
       currentPipeline = [];
@@ -395,5 +395,8 @@ export function parseShellPipelines(command: string): ShellPipeline[] {
   }
 
   endStage(false);
-  return pipelines;
+  return rawPipelines.map((pipeline) => ({
+    stages: pipeline.stages.map(finalizeStage),
+    subshellDepth: pipeline.subshellDepth
+  }));
 }

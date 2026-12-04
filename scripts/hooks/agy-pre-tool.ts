@@ -294,7 +294,14 @@ function checkStageHygiene(stage: ShellStage): string | undefined {
   }
   if (/^(?:ba?sh|z?sh|dash)$/.test(base)) {
     const cIdx = stage.args.findIndex((a) => /^-[^-]*c/.test(a));
-    if (cIdx >= 0 && stage.args[cIdx + 1]) return checkShellHygiene(stage.args[cIdx + 1]);
+    if (cIdx >= 0 && stage.args[cIdx + 1]) {
+      const reason = checkShellHygiene(stage.args[cIdx + 1]);
+      if (reason) return reason;
+    }
+    if (stage.stdin.trim()) {
+      const reason = checkShellHygiene(stage.stdin);
+      if (reason) return reason;
+    }
   }
 
   if (base === 'pkill') {

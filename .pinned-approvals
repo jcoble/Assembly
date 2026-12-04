@@ -17,6 +17,8 @@ deleted app/scripts/guards-allowed.txt by:jesse
 6dc5650a5d3c9fbde92358de4520d909d1407215 AGENTS.md by:jesse
 c48a2a39d94ce10059e8abc4a9ad81f6c04397ed scripts/AGENTS.md by:jesse
 fa143f05b5ab637f5c62d451e416e35503814721 scripts/hooks/agy-pre-tool.ts by:jesse
+6bb0b0a268f14e16ab387aaea646996686a46d62 scripts/hooks/agy-pre-tool.ts by:jesse
 6c0f66ef06e2c76c42e156e4f821fbf0462b300b scripts/hooks/merge-guard.ts by:jesse
+a9b7cbc0360442f051ec4d2ef35a1afa679fd718 scripts/hooks/merge-guard.ts by:jesse
 e37d686c7e3f6c7c4773fe1815879d419165c83a .agents/hooks.json by:jesse
 64b68e542ba3e84c643cae5025e9c728ea3f2b85 scripts/locked-paths.txt by:jesse

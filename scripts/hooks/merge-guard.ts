@@ -173,12 +173,20 @@ export function blockedInContext(
         continue;
       }
       if (/^(?:ba?sh|z?sh|dash)$/.test(cmdBase)) {
+        const fallbackDir = state.unknown ? baseCwd : state.dir;
+        const shellDir = stage.chdir && !DYNAMIC_RE.test(stage.chdir)
+          ? (isAbsolute(expandHome(stage.chdir)) ? resolve(expandHome(stage.chdir)) : resolve(fallbackDir, expandHome(stage.chdir)))
+          : fallbackDir;
         const cIdx = stage.args.findIndex((a) => /^-[^-]*c/.test(a));
         if (cIdx >= 0 && stage.args[cIdx + 1]) {
-          const reason = blockedInContext(stage.args[cIdx + 1], state.dir, resolveBranch);
+          const reason = blockedInContext(stage.args[cIdx + 1], shellDir, resolveBranch);
           if (reason) return reason;
-          continue;
         }
+        if (stage.stdin.trim()) {
+          const reason = blockedInContext(stage.stdin, shellDir, resolveBranch);
+          if (reason) return reason;
+        }
+        continue;
       }
 
       if (stage.cmd === 'cd') {

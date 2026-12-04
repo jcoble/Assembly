@@ -89,6 +89,13 @@ test('blockedInContext resolves -C and cd target branches, fails closed on missi
     // CLI invocation also honors -C to a real lane branch while failing closed on main.
     assert.equal(runHook(mainDir, asked(`git -C '${laneDir}' merge origin/main`)).status, 0);
     assert.equal(runHook(laneDir, asked(`git -C '${laneDir}' status && git -C '${mainDir}' merge foo`)).status, 2);
+
+    // Shell heredocs and here-strings are preserved and recursively inspected (PR #242 Codex P1).
+    assert.ok(blockedInContext("bash <<'SHELL'\ngh pr merge 123 --merge\nSHELL", laneDir));
+    assert.ok(blockedInContext("bash <<'EOF'\ngit merge origin/feature\nEOF", mainDir));
+    assert.ok(blockedInContext("sh <<< 'git merge origin/feature'", mainDir));
+    assert.equal(blockedInContext(`env -C '${laneDir}' bash <<'EOF'\ngit merge origin/main\nEOF`, mainDir), undefined);
+    assert.equal(blockedInContext("bash <<'EOF'\ngit status\nEOF", mainDir), undefined);
   } finally {
     rmSync(mainDir, { recursive: true, force: true });
     rmSync(laneDir, { recursive: true, force: true });
