@@ -129,13 +129,15 @@ public sealed class SessionCutover(IAppDatabase db, SessionStore sessions, IAgen
         {
             if (preparation is not null)
                 ValidatePreparation(scope, context.EntityId, checkout.Project, command.ParentId, checkout.Folder, preparation);
-            else
+            if (preparation is not { IsRemote: true })
             {
                 var project = projectRoots?.Find(scope, checkout.Project);
                 if (project is not null)
                 {
                     if (project.Removed || project.Machine != "local")
                         throw new CallFailed("The selected project is unavailable on this owner.", "wrong_machine");
+                    if (preparation is not null && project.RootPath != preparation.CanonicalRoot)
+                        throw new CallFailed("The project root changed.", "source_changed");
                     if (projectUse is null) throw new CallFailed("Project usage is unavailable.", "configuration_unavailable");
                     projectUse.Touched(scope, checkout.Project);
                 }
@@ -196,17 +198,19 @@ public sealed class SessionCutover(IAppDatabase db, SessionStore sessions, IAgen
                 if (parentLocation is null || !parentLocation.Ready)
                     throw new CallFailed("The parent's checkout is not ready.", "checkout_not_ready");
             }
-            var folder = parentLocation?.Folder ?? preparation?.CanonicalRoot ?? BareSessionFolder.ForHome(owningHome);
+            var folder = parentLocation?.Folder ?? preparation?.CheckoutFolder ?? BareSessionFolder.ForHome(owningHome);
             if (preparation is not null)
                 ValidatePreparation(scope, session.SessionId, projectId, session.ParentSessionId, session.WorkingFolder, preparation);
-            if (projectId is not null && preparation is null)
+            if (projectId is not null && preparation is not { IsRemote: true })
             {
                 var project = projectRoots?.Find(scope, projectId);
                 if (project is not null)
                 {
                     if (project.Removed || project.Machine != "local")
                         throw new CallFailed("The selected project is unavailable on this owner.", "wrong_machine");
-                    if (parentLocation is null) folder = project.RootPath;
+                    if (preparation is not null && project.RootPath != preparation.CanonicalRoot)
+                        throw new CallFailed("The project root changed.", "source_changed");
+                    if (parentLocation is null) folder = preparation?.CheckoutFolder ?? project.RootPath;
                 }
                 else if (!InheritsOwnedProject(scope, _machine, session.ParentSessionId, projectId))
                     throw new CallFailed("The selected project is unavailable on this owner.", "wrong_machine");
@@ -277,12 +281,14 @@ public sealed class SessionCutover(IAppDatabase db, SessionStore sessions, IAgen
         string folder, SessionCreationPreparation preparation)
     {
         var client = scope.QueryFirst("SELECT client_id FROM session_info WHERE session_id=$id", row => row.Text(0), new SqlArg("$id", sessionId));
-        if (preparation.TargetMachine != _machine || string.IsNullOrWhiteSpace(preparation.FromMachine) ||
-            preparation.FromMachine == preparation.TargetMachine || preparation.ClientId != client ||
-            preparation.ProjectId != projectId || string.IsNullOrWhiteSpace(projectId) ||
-            !Path.IsPathFullyQualified(preparation.CanonicalRoot))
+        if (preparation.TargetMachine != _machine
+            || (preparation.IsRemote && (string.IsNullOrWhiteSpace(preparation.FromMachine) || preparation.FromMachine == preparation.TargetMachine))
+            || preparation.ClientId != client
+            || preparation.ProjectId != projectId || string.IsNullOrWhiteSpace(projectId)
+            || !Path.IsPathFullyQualified(preparation.CanonicalRoot)
+            || !Path.IsPathFullyQualified(preparation.CheckoutFolder))
             throw new CallFailed("The prepared project owner changed.", "source_changed");
-        var expected = parentId is null ? preparation.CanonicalRoot : Location(scope, parentId)?.Folder;
+        var expected = parentId is null ? preparation.CheckoutFolder : Location(scope, parentId)?.Folder;
         if (expected != folder) throw new CallFailed("The prepared project folder changed.", "source_changed");
     }
 

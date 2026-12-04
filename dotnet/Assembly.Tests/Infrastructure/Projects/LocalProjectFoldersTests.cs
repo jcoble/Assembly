@@ -138,6 +138,53 @@ public sealed class LocalProjectFoldersTests : IDisposable
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => _folders.InspectAsync(_root, cancelled.Token));
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => _folders.ListAsync(_root, cancelled.Token));
     }
+
+    [Fact]
+    public async Task Filtered_listing_finds_beyond_500_sorts_prefix_first_hides_dotfiles_and_ignores_inaccessible()
+    {
+        var many = Folder("many");
+        for (var i = 0; i < 620; i++)
+            Directory.CreateDirectory(Path.Combine(many, $"dir-{i:000}"));
+        var gitMatch = Directory.CreateDirectory(Path.Combine(many, "z-target-repo")).FullName;
+        GitFolder.Run(gitMatch, "init", "-b", "main");
+        Directory.CreateDirectory(Path.Combine(many, "target-prefix"));
+        Directory.CreateDirectory(Path.Combine(many, ".hidden-target"));
+
+        var filtered = await _folders.ListAsync(many, "target", includeHidden: false, limit: 50, default);
+        Assert.False(filtered.Truncated);
+        Assert.Equal(2, filtered.TotalMatched);
+        Assert.NotNull(filtered.Entries);
+        Assert.Equal(["target-prefix", "z-target-repo"], filtered.Entries!.Select(e => e.Name));
+        Assert.False(filtered.Entries![0].IsGit);
+        Assert.True(filtered.Entries![1].IsGit);
+
+        var dotFiltered = await _folders.ListAsync(many, ".hidden", includeHidden: false, limit: 50, default);
+        Assert.Equal([".hidden-target"], dotFiltered.Entries!.Select(e => e.Name));
+
+        var deep = await _folders.ListAsync(many, "dir-619", includeHidden: false, limit: 50, default);
+        Assert.Equal(["dir-619"], deep.Entries!.Select(e => e.Name));
+
+        var limited = await _folders.ListAsync(many, "dir-", includeHidden: false, limit: 10, default);
+        Assert.True(limited.Truncated);
+        Assert.Equal(10, limited.Entries!.Count);
+        Assert.Equal(620, limited.TotalMatched);
+
+        // Verify unreadable sibling directory does not crash enumeration when running as non-root.
+        var locked = Directory.CreateDirectory(Path.Combine(many, "unreadable-target")).FullName;
+        if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+        {
+            File.SetUnixFileMode(locked, UnixFileMode.None);
+            try
+            {
+                var safe = await _folders.ListAsync(many, "target", includeHidden: false, limit: 50, default);
+                Assert.Contains(safe.Entries!, e => e.Name == "target-prefix");
+            }
+            finally
+            {
+                File.SetUnixFileMode(locked, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            }
+        }
+    }
     private static async Task<string> GitText(string root, params string[] args)
     {
         var records = new List<string>();

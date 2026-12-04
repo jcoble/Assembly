@@ -1,40 +1,104 @@
+//! `ProjectChooser` is the Composer's floating project picker popover content (`NewSessionForm`
+//! mounts it inside a GPUI Kit `Popover`). It queries `Projects::search` (SQL-owned filtering and
+//! ordering), tracks keyboard navigation, and emits `Picked`, `NewProject`, or `Cancelled`.
+//! Visual rendering lives in `project_chooser_view.rs`.
+
 use super::projects::{ProjectRecord, Projects};
 use crate::core::state::machines::Machines;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{Disableable as _, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 
+#[path = "project_chooser_view.rs"]
+mod view;
+
+/// Platform label for projects hosted on this machine inside the Composer picker chip.
+pub(super) const LOCAL_MACHINE_LABEL: &str = if cfg!(target_os = "macos") {
+    "This Mac"
+} else {
+    "This machine"
+};
+
+/// Normalizes a GitHub URL or folder path into the clean label used to derive initials, matching
+/// SvelteKit's `projectLabel` helper without depending on the `sessions` feature module.
+fn strip_project_label(label_or_url: &str) -> &str {
+    if let Some(repo) = label_or_url.strip_prefix("https://github.com/") {
+        return repo.trim_end_matches('/');
+    }
+    let trimmed = label_or_url.trim_end_matches('/');
+    match trimmed.rsplit('/').next() {
+        Some(name) if !name.is_empty() => name,
+        _ => label_or_url,
+    }
+}
+
+/// Two-letter uppercase monospace initials matching SvelteKit's `projectInitials` convention
+/// (`"Assembly Core"` -> `"AC"`, `"mac-command-bar"` -> `"MC"`, `"MyApp"` -> `"MA"`).
+pub fn project_initials(label: &str) -> String {
+    let clean = strip_project_label(label).trim();
+    if clean.is_empty() || clean.eq_ignore_ascii_case("no project") {
+        return String::new();
+    }
+    let words: Vec<&str> = clean
+        .split(|c: char| matches!(c, '-' | '_' | '/' | '\\') || c.is_whitespace())
+        .filter(|word| !word.is_empty())
+        .collect();
+    if words.len() >= 2 {
+        return words[0]
+            .chars()
+            .next()
+            .into_iter()
+            .chain(words[1].chars().next())
+            .collect::<String>()
+            .to_uppercase();
+    }
+    let caps: Vec<char> = clean.chars().filter(|c| c.is_ascii_uppercase()).collect();
+    if caps.len() >= 2 {
+        return format!("{}{}", caps[0], caps[caps.len() - 1]);
+    }
+    clean.chars().take(2).collect::<String>().to_uppercase()
+}
+
+/// Which project (or `No project`) the chooser currently holds.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ProjectChoice {
     Project(String),
     NoProject,
 }
+
+/// Events emitted by `ProjectChooser` to `NewSessionForm`.
 #[derive(Clone, Debug)]
 pub enum ProjectChooserEvent {
     Picked {
-        // Subscribers read the project so far; this says No project was picked on purpose.
+        // Subscribers read the project so far; this records an explicit `No project` choice.
         #[allow(dead_code)]
         choice: ProjectChoice,
         project: Option<ProjectRecord>,
     },
+    /// User chose `+ New project…`; `NewSessionForm` closes the popover and opens SvelteKit's modal.
+    NewProject,
     Cancelled,
 }
+
 pub struct ProjectChooser {
     projects: Option<Entity<Projects>>,
     opened_id: Option<String>,
     selected_session_project: Option<String>,
-    choice: ProjectChoice,
+    pub(super) choice: ProjectChoice,
     selected: Option<ProjectRecord>,
+    /// True once a project was explicitly opened or picked by the user.
     explicit: bool,
-    locked: bool,
-    filter: Entity<InputState>,
-    query: String,
-    rows: Vec<ProjectRecord>,
-    loading: bool,
-    failure: Option<String>,
-    highlighted: usize,
+    /// True after the initial unfiltered search applies its default pick once, so later background
+    /// `projects` topic refreshes never re-emit `Picked` or clobber pending modal handoffs.
+    auto_applied: bool,
+    pub(super) locked: bool,
+    pub(super) filter: Entity<InputState>,
+    pub(super) query: String,
+    pub(super) rows: Vec<ProjectRecord>,
+    pub(super) loading: bool,
+    pub(super) failure: Option<String>,
+    /// Keyboard cursor: `0..rows.len()` are project rows, `rows.len()` is `No project`,
+    /// `rows.len() + 1` is `+ New project…`.
+    pub(super) highlighted: usize,
     generation: u64,
     registry_revision: Option<i64>,
     read: Option<Task<()>>,
@@ -42,10 +106,12 @@ pub struct ProjectChooser {
     _registry: Option<Subscription>,
     _machines: Option<Subscription>,
 }
+
 impl EventEmitter<ProjectChooserEvent> for ProjectChooser {}
+
 impl ProjectChooser {
     pub fn new(opened: Option<ProjectRecord>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Search projects…"));
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter projects…"));
         let changed = cx.subscribe(&filter, |chooser: &mut Self, _, event, cx| {
             if matches!(event, InputEvent::Change) {
                 chooser.search(chooser.filter.read(cx).value().to_string(), cx);
@@ -86,6 +152,7 @@ impl ProjectChooser {
                 ProjectChoice::Project(p.id.clone())
             }),
             explicit: opened.is_some(),
+            auto_applied: opened.is_some(),
             locked: false,
             selected: opened,
             filter,
@@ -104,6 +171,8 @@ impl ProjectChooser {
         chooser.search(String::new(), cx);
         chooser
     }
+
+    /// Selects a project pushed in externally (from Projects ▶ or `ProjectCreated`) without emitting `Picked`.
     pub fn set_opened(&mut self, project: ProjectRecord, cx: &mut Context<Self>) {
         if self.locked {
             return;
@@ -112,23 +181,37 @@ impl ProjectChooser {
         self.choice = ProjectChoice::Project(project.id.clone());
         self.selected = Some(project);
         self.explicit = true;
+        self.auto_applied = true;
         cx.notify();
     }
+
+    /// Locks or unlocks selection once a first-send attempt has started on this draft.
     pub fn set_locked(&mut self, locked: bool, cx: &mut Context<Self>) {
         self.locked = locked;
         if locked {
             self.explicit = true;
+            self.auto_applied = true;
         }
         cx.notify();
     }
+
     #[cfg(test)]
     pub fn choice(&self) -> &ProjectChoice {
         &self.choice
     }
+
+    /// Exposes the filter input's focus handle so the enclosing `Popover` focuses it on open.
+    pub fn filter_focus(&self, cx: &App) -> FocusHandle {
+        self.filter.read(cx).focus_handle(cx)
+    }
+
+    /// Moves focus directly into the filter input when the popover opens.
     pub fn focus_search(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.filter.update(cx, |input, cx| input.focus(window, cx));
     }
-    fn search(&mut self, filter: String, cx: &mut Context<Self>) {
+
+    /// Queries the backend for projects matching `filter`; stale replies are discarded by `generation`.
+    pub(super) fn search(&mut self, filter: String, cx: &mut Context<Self>) {
         self.read = None;
         self.generation += 1;
         let generation = self.generation;
@@ -157,7 +240,13 @@ impl ProjectChooser {
                             .into_iter()
                             .filter(|project| project.removed_at.is_none())
                             .collect();
-                        if !chooser.locked && !chooser.explicit && chooser.query.trim().is_empty() {
+                        // Apply the initial default project once when an empty draft loads.
+                        if !chooser.locked
+                            && !chooser.explicit
+                            && !chooser.auto_applied
+                            && chooser.query.trim().is_empty()
+                        {
+                            chooser.auto_applied = true;
                             let visible: Vec<_> = chooser
                                 .rows
                                 .iter()
@@ -189,7 +278,8 @@ impl ProjectChooser {
         }));
         cx.notify();
     }
-    fn pick(&mut self, project: Option<ProjectRecord>, cx: &mut Context<Self>) {
+
+    pub(super) fn pick(&mut self, project: Option<ProjectRecord>, cx: &mut Context<Self>) {
         if self.locked
             || self.loading
             || project
@@ -202,6 +292,7 @@ impl ProjectChooser {
             ProjectChoice::Project(p.id.clone())
         });
         self.explicit = true;
+        self.auto_applied = true;
         self.selected = project.clone();
         cx.emit(ProjectChooserEvent::Picked {
             choice: self.choice.clone(),
@@ -209,7 +300,28 @@ impl ProjectChooser {
         });
         cx.notify();
     }
-    fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+
+    /// Suppresses any pending initial auto-pick once the user explicitly starts creating a project.
+    pub fn suppress_auto_pick(&mut self) {
+        self.explicit = true;
+        self.auto_applied = true;
+    }
+
+    /// Emits `NewProject` so `NewSessionForm` closes the popover and opens SvelteKit's Project Setup modal.
+    pub(super) fn request_new_project(&mut self, cx: &mut Context<Self>) {
+        if self.locked {
+            return;
+        }
+        self.suppress_auto_pick();
+        cx.emit(ProjectChooserEvent::NewProject);
+    }
+
+    pub(super) fn key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.locked {
             return;
         }
@@ -219,9 +331,11 @@ impl ProjectChooser {
             .filter(|p| visible(p, cx))
             .cloned()
             .collect();
+        // `0..rows.len()` are project rows, `rows.len()` is `No project`, `rows.len() + 1` is `+ New project…`.
+        let last_index = rows.len() + 1;
         match event.keystroke.key.as_str() {
             "down" => {
-                self.highlighted = (self.highlighted + 1).min(rows.len());
+                self.highlighted = (self.highlighted + 1).min(last_index);
                 cx.stop_propagation();
                 cx.notify();
             }
@@ -231,13 +345,13 @@ impl ProjectChooser {
                 cx.notify();
             }
             "enter" => {
-                self.pick(
-                    self.highlighted
-                        .checked_sub(1)
-                        .and_then(|index| rows.get(index))
-                        .cloned(),
-                    cx,
-                );
+                if self.highlighted < rows.len() {
+                    self.pick(Some(rows[self.highlighted].clone()), cx);
+                } else if self.highlighted == rows.len() {
+                    self.pick(None, cx);
+                } else {
+                    self.request_new_project(cx);
+                }
                 cx.stop_propagation();
             }
             "escape" => {
@@ -248,7 +362,8 @@ impl ProjectChooser {
         }
     }
 }
-fn visible(project: &ProjectRecord, cx: &App) -> bool {
+
+pub(super) fn visible(project: &ProjectRecord, cx: &App) -> bool {
     project.machine == "local"
         || Machines::try_global(cx).is_some_and(|machines| {
             machines
@@ -257,9 +372,11 @@ fn visible(project: &ProjectRecord, cx: &App) -> bool {
                 .any(|machine| machine.name.as_deref() == Some(project.machine.as_str()))
         })
 }
-fn offline(project: &ProjectRecord, cx: &App) -> bool {
+
+pub(super) fn offline(project: &ProjectRecord, cx: &App) -> bool {
     project.machine != "local" && Machines::offline(Some(&project.machine), cx)
 }
+
 fn default_project<'a>(
     opened: Option<&str>,
     selected: Option<&str>,
@@ -270,75 +387,7 @@ fn default_project<'a>(
         .or_else(|| selected.and_then(|id| rows.iter().find(|p| p.id == id)))
         .or_else(|| rows.iter().max_by_key(|p| p.last_used_at))
 }
-impl Render for ProjectChooser {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let view = v_flex()
-            .gap_1()
-            .capture_key_down(cx.listener(Self::key_down))
-            .child(Input::new(&self.filter))
-            .child(
-                Button::new("project-choice-none")
-                    .ghost()
-                    .label("No project")
-                    .disabled(self.loading || self.locked)
-                    .on_click(cx.listener(|chooser, _, _, cx| chooser.pick(None, cx))),
-            );
-        if let Some(error) = &self.failure {
-            return view.child(error.clone()).child(
-                Button::new("project-choice-retry").label("Retry").on_click(
-                    cx.listener(|chooser, _, _, cx| chooser.search(chooser.query.clone(), cx)),
-                ),
-            );
-        }
-        if self.loading {
-            return view.child("Loading projects…");
-        }
-        let rows: Vec<_> = self
-            .rows
-            .iter()
-            .filter(|p| visible(p, cx))
-            .cloned()
-            .collect();
-        if rows.is_empty() {
-            return view.child(if self.query.trim().is_empty() {
-                "No projects yet. Add a project.".to_string()
-            } else {
-                format!("Nothing matches “{}”.", self.query)
-            });
-        }
-        let mut choices = v_flex()
-            .id("project-choice-rows")
-            .max_h(px(240.))
-            .overflow_y_scroll();
-        for (index, project) in rows.into_iter().enumerate() {
-            let unavailable = offline(&project, cx);
-            let machine = if project.machine == "local" {
-                "This computer".to_string()
-            } else {
-                project.machine.clone()
-            };
-            let label = format!(
-                "{} · {}{}",
-                project.title,
-                machine,
-                if unavailable { " · Offline" } else { "" }
-            );
-            choices = choices.child(
-                h_flex().gap_1().child(
-                    Button::new(SharedString::from(format!("project-choice:{}", project.id)))
-                        .label(label)
-                        .tooltip(project.root_path.clone())
-                        .disabled(unavailable || self.locked)
-                        .when(self.highlighted == index + 1, |button| button.primary())
-                        .on_click(cx.listener(move |chooser, _, _, cx| {
-                            chooser.pick(Some(project.clone()), cx)
-                        })),
-                ),
-            );
-        }
-        view.child(choices)
-    }
-}
+
 #[cfg(test)]
 #[path = "project_chooser_tests.rs"]
 mod tests;

@@ -10,20 +10,23 @@ internal sealed partial class SourceControlFeature
     internal sealed record Checkouts(string SessionRoot, IReadOnlyList<Checkout> Worktrees);
 
     private static bool IsCheckoutRead(string method) => method is
-        "status" or "diff" or "branchDiff" or "history" or "commitFiles" or "commitDiff";
+        "status" or "diff" or "branchDiff" or "branches" or "stashes" or "history" or "commitFiles" or "commitDiff";
 
     private static void ValidateCheckoutArguments(string method, JsonElement args)
     {
-        if (!IsCheckoutRead(method) && method is not ("branches" or "stashes" or "checkouts")) return;
+        if (!IsCheckoutRead(method) && method != "checkouts") return;
         var selected = args.TryGetProperty("checkoutPath", out var path) && path.ValueKind != JsonValueKind.Null;
         var observed = args.TryGetProperty("expectedCheckoutRoot", out var root) && root.ValueKind != JsonValueKind.Null;
         var source = args.TryGetProperty("expectedSource", out var expected) && expected.ValueKind != JsonValueKind.Null;
         if ((selected || observed) && !IsCheckoutRead(method))
             throw new CallBadArguments("This read does not support a checkout selection.");
-        if (selected != observed || (selected || method == "checkouts") && !source)
+        var sessionText = args.TryGetProperty("session", out var session) && session.ValueKind == JsonValueKind.String
+            ? session.GetString() : null;
+        var isView = FolderView.IsView(sessionText);
+        if (selected != observed || (selected || method == "checkouts") && !source && !isView)
             throw new CallBadArguments("A checkout selection requires its observed root and source.");
         if (!selected && method != "checkouts") return;
-        if (!args.TryGetProperty("session", out var session) || session.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(session.GetString()))
+        if (string.IsNullOrWhiteSpace(sessionText))
             throw new CallBadArguments("A session is required.");
         if (selected) { ValidateCheckoutPath(path); ValidateCheckoutPath(root); }
     }
@@ -43,6 +46,8 @@ internal sealed partial class SourceControlFeature
     // Missing/malformed recorded state must throw CallFailed, which the existing sender safely refuses.
     private string RecordedCheckoutRoot(string session)
     {
+        if (FolderView.IsView(session))
+            return NormalizeRecordedRoot(FolderView.Parse(session).LocalFolder());
         using var scope = db.OpenSnapshot(CancellationToken.None);
         var current = sessions.Get(scope, session);
         return current is { Machine: null } ? NormalizeRecordedRoot(sessions.Root(scope, current)) : throw CheckoutRootChanged();

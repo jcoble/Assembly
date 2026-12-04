@@ -171,7 +171,7 @@ export function deriveCapsuleState(input: CapsuleStateInput): CapsuleState {
     {
       id: 'chat',
       index: 2,
-      title: 'Start your first thread',
+      title: 'Start your first session',
       description: 'Pick a project folder and send a prompt in Chat.',
       done: input.sessionCount > 0,
       action: 'new_chat'

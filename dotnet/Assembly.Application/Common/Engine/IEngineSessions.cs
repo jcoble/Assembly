@@ -25,7 +25,9 @@ public sealed class SessionCreationPreparation
     internal string ClientId { get; }
     internal string ProjectId { get; }
     internal string CanonicalRoot { get; }
-    internal SessionCreationPreparation(string targetMachine, string fromMachine, string clientId, string projectId, string canonicalRoot)
-        => (TargetMachine, FromMachine, ClientId, ProjectId, CanonicalRoot) =
-            (targetMachine, fromMachine, clientId, projectId, canonicalRoot);
+    internal string CheckoutFolder { get; }
+    internal bool IsRemote { get; }
+    internal SessionCreationPreparation(string targetMachine, string fromMachine, string clientId, string projectId, string canonicalRoot, string? checkoutFolder = null, bool isRemote = true)
+        => (TargetMachine, FromMachine, ClientId, ProjectId, CanonicalRoot, CheckoutFolder, IsRemote) =
+            (targetMachine, fromMachine, clientId, projectId, canonicalRoot, checkoutFolder ?? canonicalRoot, isRemote);
 }

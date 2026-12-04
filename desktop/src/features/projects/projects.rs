@@ -1,8 +1,20 @@
+//! Desktop registry of Assembly projects pushed over the `projects` topic, plus `FolderInspection`
+//! returned by `projects/inspect` when `NewSessionForm` verifies a selected project's folder.
+
 use crate::core::socket::{client::SocketClient, outcome::Outcome, update::Update};
 use gpui_kit::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashSet;
+
+/// What `projects/inspect` reports about a project's folder on its owning machine.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderInspection {
+    pub root_path: String,
+    #[allow(dead_code)]
+    pub is_git: bool,
+}
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]

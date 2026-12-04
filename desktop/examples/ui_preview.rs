@@ -4,12 +4,6 @@ mod core;
 #[allow(dead_code)]
 #[path = "../src/components/activity/mod.rs"]
 mod activity;
-#[allow(dead_code)]
-#[path = "../src/features/source_control/git/git_operation.rs"]
-mod git_operation;
-#[allow(dead_code)]
-#[path = "../src/features/source_control/git/git_target.rs"]
-mod git_target;
 #[allow(dead_code, unused_imports)]
 #[path = "../src/components/inline_field/mod.rs"]
 mod inline_field;
@@ -29,9 +23,6 @@ mod preview_screen;
 mod features {
     pub(crate) use crate::component_gallery;
     pub(crate) use crate::projects;
-    pub(crate) mod source_control {
-        pub(crate) use crate::git_operation;
-    }
     pub(crate) mod settings {
         pub(crate) use crate::settings_preview as preview;
     }

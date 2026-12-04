@@ -3,10 +3,19 @@
    * Top header of the Left Sessions Rail:
    * `Sessions` title + Search toggle + View Options glass popover (Group by / Sort / Direction) + `+` New Session.
    */
-  import { Check, ListFilter, Plus, Search, X } from '@lucide/svelte';
+  import {
+    Check,
+    FolderPlus,
+    ListFilter,
+    MessageSquarePlus,
+    Plus,
+    Search,
+    X
+  } from '@lucide/svelte';
+  import * as DropdownMenu from '@/shared/ui/dropdown-menu';
   import { PopoverMenu } from '@/shared/ui/popover-menu';
   import { naturalDirForSort, sortDirectionLabel, type RailDir, type RailSort, type RailView } from '../model/sessionRailView';
-  
+
   interface Props {
     view: RailView;
     filterText: string;
@@ -16,6 +25,7 @@
     onCloseSearch: () => void;
     onViewChange: (next: RailView) => void;
     onNewSession: () => void;
+    onNewProject: () => void;
   }
 
   let {
@@ -26,10 +36,12 @@
     onFilterChange,
     onCloseSearch,
     onViewChange,
-    onNewSession
+    onNewSession,
+    onNewProject
   }: Props = $props();
 
   let optionsOpen = $state(false);
+  let addMenuOpen = $state(false);
   let searchInputEl = $state<HTMLInputElement | null>(null);
 
   $effect(() => {
@@ -83,7 +95,10 @@
         title="View options"
         aria-label="View options"
         onpointerdown={(event) => event.stopPropagation()}
-        onclick={() => (optionsOpen = !optionsOpen)}
+        onclick={() => {
+          addMenuOpen = false;
+          optionsOpen = !optionsOpen;
+        }}
       >
         <ListFilter size={14} />
       </button>
@@ -176,15 +191,74 @@
       </PopoverMenu>
     </div>
 
-    <button
-      type="button"
-      class="icon-btn"
-      title="New session"
-      aria-label="New session"
-      onclick={onNewSession}
+    <DropdownMenu.Root
+      open={addMenuOpen}
+      onOpenChange={(next) => {
+        addMenuOpen = next;
+        if (next) optionsOpen = false;
+      }}
     >
-      <Plus size={15} />
-    </button>
+      <DropdownMenu.Trigger>
+        {#snippet child({ props })}
+          <button
+            {...props}
+            type="button"
+            class="icon-btn add-trigger"
+            class:active={addMenuOpen}
+            class:open={addMenuOpen}
+            title="New session or project"
+            aria-label="New session or project"
+            data-testid="rail-add-trigger"
+          >
+            <span class="add-plus-glyph" class:open={addMenuOpen}>
+              <Plus size={15} />
+            </span>
+          </button>
+        {/snippet}
+      </DropdownMenu.Trigger>
+
+      <DropdownMenu.Content
+        align="end"
+        sideOffset={6}
+        class="z-[250] w-[264px] p-1.5"
+        data-occludes-chat=""
+        data-testid="rail-add-menu"
+      >
+        <DropdownMenu.Item
+          class="items-center gap-2.5 px-2 py-2"
+          data-testid="rail-add-new-session"
+          onSelect={() => {
+            addMenuOpen = false;
+            onNewSession();
+          }}
+        >
+          <span class="add-item-icon neutral">
+            <MessageSquarePlus size={15} />
+          </span>
+          <span class="add-item-copy">
+            <span class="add-item-title">New Session</span>
+            <span class="add-item-sub">Start a chat in any project</span>
+          </span>
+        </DropdownMenu.Item>
+
+        <DropdownMenu.Item
+          class="items-center gap-2.5 px-2 py-2"
+          data-testid="rail-add-new-project"
+          onSelect={() => {
+            addMenuOpen = false;
+            onNewProject();
+          }}
+        >
+          <span class="add-item-icon project">
+            <FolderPlus size={15} />
+          </span>
+          <span class="add-item-copy">
+            <span class="add-item-title">New Project</span>
+            <span class="add-item-sub">Existing folder, new, or clone</span>
+          </span>
+        </DropdownMenu.Item>
+      </DropdownMenu.Content>
+    </DropdownMenu.Root>
   </div>
 </div>
 
@@ -394,5 +468,71 @@
 
   .opt-row.selected {
     color: var(--color-accent);
+  }
+
+  .add-trigger {
+    border: 1px solid transparent;
+    border-radius: 999px;
+    transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+  }
+
+  .add-trigger.open {
+    background: var(--color-selected);
+    border-color: var(--color-field-border);
+    color: var(--color-text);
+  }
+
+  .add-plus-glyph {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .add-plus-glyph.open {
+    transform: rotate(45deg);
+  }
+
+  .add-item-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+    flex-shrink: 0;
+  }
+
+  .add-item-icon.neutral {
+    background: rgba(255, 255, 255, 0.07);
+    color: var(--color-text-2);
+  }
+
+  .add-item-icon.project {
+    background: var(--color-good-bg);
+    color: var(--color-accent);
+  }
+
+  .add-item-copy {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    gap: 1px;
+  }
+
+  .add-item-title {
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.25;
+    color: var(--color-text);
+  }
+
+  .add-item-sub {
+    font-size: 11.5px;
+    line-height: 1.25;
+    color: var(--color-text-3);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 </style>

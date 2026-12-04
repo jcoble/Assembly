@@ -1,26 +1,32 @@
 <script lang="ts">
   /**
-   * The right panel's "Open another project" control: a popover listing every project on
-   * this machine and each connected machine (with their worktrees), and, while one is shown,
-   * the bar that names it and leads back to the session.
-   * Ported 1:1 from `mac-command-bar/tauri-svelte-preview/src/lib/shell/components/OpenOtherProject.svelte`.
+   * The right panel's "Open another project" control: a compact single-row trigger (~34px idle),
+   * a popover listing every project on this machine and each connected remote machine (with
+   * non-prunable worktrees, Current/Agent here/Busy/Remote badges, and `+ New project…`), and a
+   * pinned override card when inspecting another folder without stealing focus from agent drift.
    */
+  import Check from '@lucide/svelte/icons/check';
+  import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import Cloud from '@lucide/svelte/icons/cloud';
   import FolderSearch from '@lucide/svelte/icons/folder-search';
   import Laptop from '@lucide/svelte/icons/laptop';
   import Lock from '@lucide/svelte/icons/lock';
+  import Plus from '@lucide/svelte/icons/plus';
   import { onDestroy, untrack } from 'svelte';
 
   import { machineDirectoryStore } from '@/entities/machine';
-  import { projectDirectoryStore } from '@/entities/project';
+  import { projectDirectoryStore, projectSetupRequestStore } from '@/entities/project';
   import {
+    agentCwdStore,
+    folderBasename,
     sessionDirectoryStore,
     sessionInspectedTargetStore,
-    sessionSelectionStore
+    sessionSelectionStore,
+    type AgentCwdChange
   } from '@/entities/session';
   import type { WorktreeDto } from '@/shared/api';
   import { cn, createAbortScope } from '@/shared/lib';
-  import { Button, buttonVariants } from '@/shared/ui/button';
+  import { Button } from '@/shared/ui/button';
   import * as Command from '@/shared/ui/command';
   import * as Popover from '@/shared/ui/popover';
   import {
@@ -33,21 +39,26 @@
     findSessionWorkingInFolder,
     otherProjectMachineLabel,
     otherProjectMiddleTruncatePath,
+    otherProjectShortPath,
     type OtherProjectOption
   } from '../model/otherProjectOptions';
 
   interface Props {
-    onNewSessionHere?(projectId: string, folder: string, machine: string): void;
+    onNewSessionHere?: (projectId: string, folder: string, machine: string) => void;
+    activeAgentCwd?: AgentCwdChange | null;
+    agentCwdDrifted?: boolean;
   }
-  let { onNewSessionHere }: Props = $props();
+  let {
+    onNewSessionHere,
+    activeAgentCwd = null,
+    agentCwdDrifted = false
+  }: Props = $props();
 
   let open = $state(false);
   let actionError = $state<string | null>(null);
   let worktreesByProject = $state.raw<Record<string, readonly WorktreeDto[]>>({});
   const worktreeReads = createAbortScope();
 
-  // Folder-override invalidation on session switch lives in WorkbenchScreen so it runs
-  // even when this picker is unmounted; clear local banner errors when switching sessions.
   let previousSessionId = untrack(() => sessionSelectionStore.selectedId);
   $effect(() => {
     const currentId = sessionSelectionStore.selectedId;
@@ -68,13 +79,24 @@
   const sessionRoot = $derived(
     (session?.checkoutRoot ?? session?.root ?? '').trim().replace(/\/+$/, '')
   );
+  const sessionCheckoutLabel = $derived(
+    sessionRoot ? folderBasename(sessionRoot, 'session') : 'session'
+  );
   const folderOverride = $derived(sessionInspectedTargetStore.folderOverride);
 
   const groups = $derived(
     buildOtherProjectGroups(
       projectDirectoryStore.list,
       machineDirectoryStore.list,
-      worktreesByProject
+      worktreesByProject,
+      {
+        agentCwd: activeAgentCwd
+          ? { machine: activeAgentCwd.machine, observedFolder: activeAgentCwd.observedFolder }
+          : null,
+        currentCheckout: sessionRoot
+          ? { machine: sessionMachine, folder: sessionRoot }
+          : null
+      }
     )
   );
 
@@ -94,8 +116,7 @@
 
   const viewedName = $derived(
     viewedOption?.label ??
-      folderOverride?.folder.replace(/\/+$/, '').split('/').at(-1) ??
-      ''
+      folderBasename(folderOverride?.folder, '')
   );
   const viewedMachine = $derived(
     folderOverride
@@ -115,6 +136,32 @@
   );
   const readOnlyReason = $derived(describeOtherProjectReadOnlyReason(workingSession));
 
+  const pinnedAgentLabel = $derived(
+    agentCwdDrifted && activeAgentCwd?.observedFolder
+      ? folderBasename(activeAgentCwd.observedFolder, '')
+      : ''
+  );
+
+  function isOptionSelected(option: OtherProjectOption): boolean {
+    if (!folderOverride) return false;
+    return (
+      option.machine === folderOverride.machine &&
+      option.folder.trim().replace(/\/+$/, '') ===
+        folderOverride.folder.trim().replace(/\/+$/, '')
+    );
+  }
+
+  function isOptionBusy(option: OtherProjectOption): boolean {
+    return (
+      findSessionWorkingInFolder(
+        option.machine,
+        option.folder,
+        sessionDirectoryStore.list,
+        sessionSelectionStore.selectedId
+      ) !== null
+    );
+  }
+
   async function loadWorktrees(): Promise<void> {
     const signal = worktreeReads.next();
     const visibleProjects = projectDirectoryStore.list.filter((project) => !project.removedAt);
@@ -131,6 +178,7 @@
       option.folder.trim().replace(/\/+$/, '') === sessionRoot;
     if (sameAsSession) {
       sessionInspectedTargetStore.clearFolderOverride();
+      if (session?.id) agentCwdStore.returnToSession(session.id);
       return;
     }
     sessionInspectedTargetStore.setFolderOverride({
@@ -146,17 +194,23 @@
     sessionInspectedTargetStore.clearFolderOverride();
   }
 
-  async function handleNewSessionHere(option: OtherProjectOption): Promise<void> {
+  function handleOpenNewProject(): void {
+    open = false;
+    worktreeReads.next();
+    projectSetupRequestStore.openSetup({ source: 'right-panel' });
+  }
+
+  function handleNewSessionHere(): void {
+    if (!folderOverride) return;
     actionError = null;
+    const projectId = viewedOption?.projectId ?? folderOverride.projectId;
+    const folder = viewedOption?.folder ?? folderOverride.folder;
+    const machine = viewedOption?.machine ?? folderOverride.machine;
     if (onNewSessionHere) {
-      onNewSessionHere(option.projectId, option.folder, option.machine);
+      onNewSessionHere(projectId, folder, machine);
       return;
     }
-    try {
-      await startNewSessionInViewedFolder(option.projectId, option.folder, option.machine);
-    } catch (error) {
-      actionError = error instanceof Error ? error.message : String(error);
-    }
+    startNewSessionInViewedFolder(projectId, folder, machine);
   }
 </script>
 
@@ -170,117 +224,225 @@
   }}
 />
 
-<div
-  class={cn(
-    'mx-3 mt-1 mb-2 flex min-w-0 flex-none flex-col gap-1',
-    folderOverride && 'rounded-lg bg-secondary p-1'
-  )}
-  data-testid="other-project-picker"
->
-  <div class="flex min-w-0 items-center gap-1">
-    <Popover.Root
-      bind:open
-      onOpenChange={(next) => {
-        if (next) void loadWorktrees();
-        else worktreeReads.next();
-      }}
+<div class="flex min-w-0 flex-none flex-col gap-1.5" data-testid="other-project-picker">
+  <Popover.Root
+    bind:open
+    onOpenChange={(next) => {
+      if (next) void loadWorktrees();
+      else worktreeReads.next();
+    }}
+  >
+    {#if open}
+      <Popover.Portal>
+        <div
+          class="dismiss-backdrop z-[249]"
+          aria-hidden="true"
+          onpointerdown={(event) => {
+            event.stopPropagation();
+            open = false;
+            worktreeReads.next();
+          }}
+        ></div>
+      </Popover.Portal>
+    {/if}
+
+    <Popover.Trigger
+      class={cn(
+        'flex h-7 w-full min-w-0 items-center gap-1.5 rounded-md border border-border/70',
+        'bg-secondary/45 px-2 text-left text-[12.5px] text-foreground transition-colors',
+        'hover:bg-secondary/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
+      )}
+      data-testid="other-project-trigger"
     >
-      {#if open}
-        <Popover.Portal>
-          <div
-            class="dismiss-backdrop"
-            style="z-index: 249;"
-            data-occludes-chat
-            aria-hidden="true"
-            onpointerdown={(event) => {
-              event.stopPropagation();
-              open = false;
-              worktreeReads.next();
-            }}
-          ></div>
-        </Popover.Portal>
-      {/if}
-      <Popover.Trigger
-        class={cn(
-          buttonVariants({ variant: 'ghost', size: 'sm' }),
-          'min-w-0 shrink justify-start text-[13px]'
-        )}
-      >
-        <FolderSearch class="size-[14px] text-muted-foreground" aria-hidden="true" />
-        <span class="min-w-0 truncate">
-          {folderOverride ? `Viewing ${viewedName} on ${viewedMachine}` : 'Open another project'}
-        </span>
-      </Popover.Trigger>
-      <Popover.Content align="start" class="next-shell z-[250] w-[440px] max-w-[92vw] animate-none! gap-0 p-0">
-        <Popover.Header class="px-3 pt-3 pb-2">
-          <Popover.Title class="text-[13px] font-medium">Open another project</Popover.Title>
-          <Popover.Description class="text-[13px] text-muted-foreground">
-            Look at or edit another project's files without starting a session. Git is read-only
-            while another session works there, so its checkout is never disturbed.
-          </Popover.Description>
-        </Popover.Header>
-        <Command.Root class="rounded-none! border-t">
-          <Command.Input placeholder="Filter projects" />
-          <Command.List class="max-h-[400px]">
-            <Command.Empty>No project matches.</Command.Empty>
-            {#each groups as group (group.machine)}
-              <Command.Group heading={group.label}>
-                {#each group.options as option (option.path)}
-                  <Command.Item
-                    class="items-start"
-                    value={`${group.label} ${option.label} ${option.path}`}
-                    onSelect={() => pick(option)}
-                  >
-                    {#if !option.worktree}
-                      {#if group.machine === 'local'}
-                        <Laptop class="mt-0.5" />
-                      {:else}
-                        <Cloud class="mt-0.5" />
-                      {/if}
+      <FolderSearch class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+      <span class="min-w-0 flex-1 truncate">
+        {folderOverride ? `${viewedName} · ${viewedMachine}` : 'Open another project'}
+      </span>
+      <ChevronDown class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+    </Popover.Trigger>
+
+    <Popover.Content
+      align="start"
+      class="next-shell z-[250] w-[360px] max-w-[92vw] animate-none! gap-0 p-0"
+      data-occludes-chat=""
+    >
+      <Command.Root class="rounded-lg!">
+        <Command.Input placeholder="Filter projects & worktrees…" />
+        <Command.List class="max-h-[360px]">
+          <Command.Empty>
+            <div class="flex flex-col items-center gap-2 py-4">
+              <span class="text-[12.5px] text-muted-foreground">
+                {groups.length === 0 ? 'No projects added yet.' : 'No project matches.'}
+              </span>
+              <Button
+                size="xs"
+                variant="secondary"
+                class="gap-1 text-[12px]"
+                data-testid="other-project-empty-new"
+                onclick={handleOpenNewProject}
+              >
+                <Plus class="size-3" aria-hidden="true" />
+                New project…
+              </Button>
+            </div>
+          </Command.Empty>
+
+          {#each groups as group (group.machine)}
+            <Command.Group heading={group.label}>
+              {#each group.options as option (option.path)}
+                {@const busy = isOptionBusy(option)}
+                {@const selected = isOptionSelected(option)}
+                <Command.Item
+                  class="items-start gap-2 py-1.5"
+                  value={`${group.label} ${option.label} ${option.detail} ${option.path}`}
+                  onSelect={() => pick(option)}
+                >
+                  {#if !option.worktree}
+                    {#if group.isRemote}
+                      <Cloud class="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
+                    {:else}
+                      <Laptop class="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
                     {/if}
-                    <span class={cn('flex min-w-0 flex-1 flex-col', option.worktree && 'pl-6')}>
-                      <span class="text-[13px] break-words">{option.label}</span>
-                      <span
-                        class="truncate text-[13px] text-muted-foreground"
-                        title={option.folder}
-                      >
-                        {otherProjectMiddleTruncatePath(option.detail, 46)}
+                  {/if}
+                  <span class={cn('flex min-w-0 flex-1 flex-col', option.worktree && 'pl-5')}>
+                    <span class="flex min-w-0 items-center justify-between gap-1.5">
+                      <span class="min-w-0 truncate text-[12.5px] font-medium">
+                        {option.label}
+                      </span>
+                      <span class="flex shrink-0 items-center gap-1">
+                        {#if option.agentHere}
+                          <span
+                            class="rounded-full bg-[color-mix(in_srgb,var(--color-info,#3b82f6)_18%,transparent)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--color-info,#60a5fa)]"
+                            data-testid="other-project-agent-here"
+                          >
+                            Agent here
+                          </span>
+                        {/if}
+                        {#if option.isCurrent}
+                          <span
+                            class="rounded-full bg-[color-mix(in_srgb,var(--color-accent)_16%,transparent)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--color-accent)]"
+                          >
+                            Current
+                          </span>
+                        {/if}
+                        {#if busy}
+                          <span
+                            class="inline-flex items-center gap-0.5 rounded-full bg-[color-mix(in_srgb,var(--color-attention)_18%,transparent)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--color-attention)]"
+                          >
+                            <Lock class="size-2.5" aria-hidden="true" />
+                            Busy
+                          </span>
+                        {/if}
+                        {#if group.isRemote && !option.worktree}
+                          <span
+                            class="rounded-full bg-secondary px-1.5 py-0.5 text-[10.5px] text-muted-foreground"
+                          >
+                            Remote
+                          </span>
+                        {/if}
+                        {#if selected}
+                          <Check class="size-3.5 text-[var(--color-accent)]" aria-hidden="true" />
+                        {/if}
                       </span>
                     </span>
-                  </Command.Item>
-                {/each}
-              </Command.Group>
-            {/each}
-          </Command.List>
-        </Command.Root>
-      </Popover.Content>
-    </Popover.Root>
-  </div>
-  {#if folderOverride && readOnlyReason}
-    <p class="flex min-w-0 items-start gap-2 px-2.5 text-[13px] text-muted-foreground">
-      <Lock class="mt-0.5 size-[14px] flex-none" aria-hidden="true" />
-      <span class="min-w-0">{readOnlyReason}</span>
-    </p>
-  {/if}
-  {#if actionError}
-    <p class="px-2.5 text-[12px] text-[var(--color-bad)]">{actionError}</p>
-  {/if}
+                    <span
+                      class="truncate text-[11.5px] text-muted-foreground"
+                      title={option.folder}
+                    >
+                      {otherProjectMiddleTruncatePath(option.detail, 44)}
+                    </span>
+                  </span>
+                </Command.Item>
+              {/each}
+            </Command.Group>
+          {/each}
+        </Command.List>
+
+        <div class="flex items-center justify-between border-t border-border/70 px-2 py-1.5">
+          <button
+            type="button"
+            class="inline-flex items-center gap-1.5 rounded px-1.5 py-1 text-[12px] font-medium text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+            data-testid="other-project-add-new"
+            onclick={handleOpenNewProject}
+          >
+            <Plus class="size-3.5" aria-hidden="true" />
+            New project…
+          </button>
+        </div>
+      </Command.Root>
+    </Popover.Content>
+  </Popover.Root>
+
   {#if folderOverride}
-    <div class="flex min-w-0 flex-wrap items-center justify-end gap-1">
-      {#if readOnlyReason && viewedOption}
-        {@const here = viewedOption}
-        <Button
-          size="sm"
-          variant="outline"
-          class="text-[13px]"
-          onclick={() => void handleNewSessionHere(here)}
+    <div
+      class="flex min-w-0 flex-col gap-1.5 rounded-lg border border-border/70 bg-secondary/50 p-2"
+      data-testid="other-project-pinned-card"
+    >
+      <div class="flex min-w-0 flex-col gap-0.5">
+        <span
+          class="truncate text-[12.5px] font-semibold text-foreground"
+          title={`Viewing ${viewedName}`}
         >
-          New session here
-        </Button>
+          Viewing {viewedName}
+        </span>
+        <span
+          class="truncate text-[11.5px] text-muted-foreground"
+          title={folderOverride.folder}
+        >
+          {viewedMachine} · {otherProjectMiddleTruncatePath(
+            otherProjectShortPath(folderOverride.folder),
+            36
+          )}
+        </span>
+      </div>
+
+      {#if readOnlyReason}
+        <div
+          class="flex min-w-0 items-center gap-1.5 rounded-md border border-[color-mix(in_srgb,var(--color-attention)_35%,transparent)] bg-[color-mix(in_srgb,var(--color-attention)_12%,transparent)] px-2 py-1 text-[11.5px] text-[var(--color-attention)]"
+          data-testid="other-project-readonly-reason"
+        >
+          <Lock class="size-3 shrink-0" aria-hidden="true" />
+          <span class="min-w-0 truncate">{readOnlyReason}</span>
+        </div>
       {/if}
-      <Button size="sm" variant="ghost" class="text-[13px]" onclick={backToSession}>
-        Back to session
-      </Button>
+
+      {#if actionError}
+        <p class="m-0 text-[11.5px] text-[var(--color-bad)]">{actionError}</p>
+      {/if}
+
+      {#if pinnedAgentLabel}
+        <span
+          class="inline-flex min-w-0 items-center gap-1.5 truncate text-[11.5px] text-[var(--color-info,#60a5fa)]"
+          title={`Agent is active in ${activeAgentCwd?.observedFolder ?? pinnedAgentLabel}`}
+          data-testid="other-project-pinned-agent-pill"
+        >
+          <span class="size-1.5 shrink-0 rounded-full bg-[var(--color-info,#60a5fa)]"></span>
+          <span class="truncate">Agent active in {pinnedAgentLabel}</span>
+        </span>
+      {/if}
+
+      <div class="flex min-w-0 flex-wrap items-center justify-between gap-1.5">
+        <Button
+          size="xs"
+          variant="secondary"
+          class="h-6 min-w-0 max-w-full px-2 text-[11.5px]"
+          title={`Return to ${sessionCheckoutLabel}`}
+          data-testid="other-project-return-session"
+          onclick={backToSession}
+        >
+          <span class="truncate">Return to {sessionCheckoutLabel}</span>
+        </Button>
+
+        <Button
+          size="xs"
+          variant="default"
+          class="h-6 shrink-0 px-2 text-[11.5px]"
+          data-testid="other-project-new-session"
+          onclick={handleNewSessionHere}
+        >
+          New session
+        </Button>
+      </div>
     </div>
   {/if}
 </div>

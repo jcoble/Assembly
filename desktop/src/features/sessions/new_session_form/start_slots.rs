@@ -2,8 +2,11 @@
 //! and where it works directly under the box. They only present the form's pickers; what a pick does stays in the form.
 
 use super::{NewSessionForm, Rc};
+use crate::core::intents::open_settings::OpenProviderSettings;
 use crate::core::state::machines::Machines;
 use crate::core::theme::text::{TextRole, TextRoleExt as _};
+use crate::core::ui::access::ExposedElement as _;
+use crate::core::ui::access::control_ids::composer as ids;
 use crate::features::session::composer::composer_view::StartSlots;
 use crate::features::session::composer::config_pills::{ConfigPills, OnSelect};
 use gpui_kit::assets::IconName as Glyph;
@@ -66,9 +69,24 @@ fn agent_picker(form: Entity<NewSessionForm>, cx: &App) -> AnyElement {
         .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, _| {
             menu = menu.min_w(px(230.)).label("Which agent runs this");
             if agents.is_empty() {
-                menu = menu.item(
-                    PopupMenuItem::new("No enabled providers (enable in Settings)").disabled(true),
-                );
+                menu = menu
+                    .item(PopupMenuItem::new("No enabled providers").disabled(true))
+                    .item(
+                        PopupMenuItem::element(|_, _| {
+                            div()
+                                .id("new:open-provider-settings")
+                                .exposed(
+                                    Role::Button,
+                                    ids::OPEN_PROVIDER_SETTINGS,
+                                    "Open Provider Settings…",
+                                )
+                                .child("Open Provider Settings…")
+                        })
+                        .icon(Icon::new(Glyph::SlidersHorizontal))
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(OpenProviderSettings), cx);
+                        }),
+                    );
             }
             for agent in agents.clone() {
                 let form = form.clone();
@@ -130,22 +148,51 @@ fn settings(form: Entity<NewSessionForm>, compact: bool, cx: &App) -> AnyElement
     .into_any_element()
 }
 
-/// A project already says where it lives, so only a remote one's machine shows; with no project the place is a choice.
+/// A project already says where it lives, so only a remote one's machine (and any linked worktree
+/// override) shows; with no project the place is a choice.
 fn place_picker(form: Entity<NewSessionForm>, cx: &App) -> AnyElement {
     let read = form.read(cx);
     let here = read.machine.clone();
-    if read.selected_project.is_some() {
+    if let Some(project) = &read.selected_project {
         let muted = cx.theme().muted_foreground;
-        return match here {
-            Some(machine) => h_flex()
-                .gap(px(6.))
-                .text_role(TextRole::Meta, cx)
-                .text_color(muted)
-                .child(Icon::new(Glyph::Cloud).size(px(14.)))
-                .child(machine)
-                .into_any_element(),
-            None => Empty.into_any_element(),
-        };
+        let worktree_label = read
+            .preferred_folder
+            .as_deref()
+            .map(str::trim)
+            .filter(|path| !path.is_empty() && *path != project.root_path)
+            .map(|path| {
+                let trimmed = path.trim_end_matches(['/', '\\']);
+                trimmed
+                    .rsplit(['/', '\\'])
+                    .next()
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or(path)
+                    .to_string()
+            });
+        if here.is_none() && worktree_label.is_none() {
+            return Empty.into_any_element();
+        }
+        let mut row = h_flex()
+            .gap(px(10.))
+            .text_role(TextRole::Meta, cx)
+            .text_color(muted);
+        if let Some(machine) = here {
+            row = row.child(
+                h_flex()
+                    .gap(px(5.))
+                    .child(Icon::new(Glyph::Cloud).size(px(14.)))
+                    .child(machine),
+            );
+        }
+        if let Some(worktree) = worktree_label {
+            row = row.child(
+                h_flex()
+                    .gap(px(5.))
+                    .child(Icon::new(Glyph::GitBranch).size(px(13.)))
+                    .child(worktree),
+            );
+        }
+        return row.into_any_element();
     }
     let machines: Vec<String> = Machines::try_global(cx)
         .map(|machines| {

@@ -39,9 +39,11 @@ using Assembly.Application.Features.Chat.Rows;
 using Assembly.Application.Common.Machines;
 using Assembly.Infrastructure.Machines;
 using Assembly.Domain.Rows;
+using Assembly.Application.Features.Chat.AgentCwd;
 using Assembly.Application.Features.Chat.Sessions;
 using Assembly.Application.Features.Chat;
 using Assembly.Domain.Sessions;
+using Assembly.Infrastructure.Chat.AgentCwd;
 using Assembly.Infrastructure.Diagnostics;
 using Assembly.Infrastructure.Remote;
 using Assembly.Infrastructure.Remote.Install;
@@ -226,6 +228,8 @@ public sealed partial class DesktopBackend : IAsyncDisposable
         IDisposable? handoffGit = null;
         PhoneHost? phone = null;
         IDisposable? agentsTranscript = null;
+        AgentCwdTracker? agentCwd = null;
+        AgentCwdRemoteBridge? agentCwdBridge = null;
         var activity = new TurnActivity();
         var tokens = new McpTokens();
         var endpoint = new McpEndpointReady(tokens);
@@ -267,6 +271,9 @@ public sealed partial class DesktopBackend : IAsyncDisposable
             var summaries = SessionSummaries.Load(store);
             var sessionStore = SessionStore.Open(db, TimeProvider.System, checkouts, summaries);
             var projectStore = new ProjectStore(db, TimeProvider.System);
+            var projectRoots = new ProjectRoots(projectStore);
+            sessionStore.BindProjects(projectRoots);
+            projectStore.BindChanged(sessionStore.ProjectChanged);
             // App Nap is held while any session has a run open, here or on a remote.
             hub = new LiveHub(store, topics: topics, summaries: summaries, summaryChanged: session =>
             {
@@ -286,7 +293,7 @@ public sealed partial class DesktopBackend : IAsyncDisposable
 
             var clock = new BackendClock(topics, TimeProvider.System, work);
             var accountShell = await (loginShell is null ? AccountLoginShell.ReadAsync(default) : loginShell(default));
-            terminals = new TerminalHost(new UnixPtyStarter(), topics, TimeProvider.System, accountShell, SessionTerminalFolders.ExistingFolder(checkouts, sessionStore));
+            terminals = new TerminalHost(new UnixPtyStarter(), topics, TimeProvider.System, accountShell, SessionTerminalFolders.ExistingFolder(checkouts, sessionStore, projectRoots));
             programTerminals?.Invoke(terminals);
             var probeFolder = Path.Combine(home, "probe");
             Directory.CreateDirectory(probeFolder);
@@ -303,12 +310,13 @@ public sealed partial class DesktopBackend : IAsyncDisposable
             }
             helperCards = new EngineHelperCards(db, TimeProvider.System, log, sessionStore);
             var owningHome = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-            var projectRoots = new ProjectRoots(projectStore);
             var cutover = new SessionCutover(db, sessionStore, launcher, checkouts, TimeProvider.System, helperCards: helperCards,
                 projectRoots: projectRoots, projectUse: projectRoots, owningHome: owningHome);
             var checkoutWrites = new CheckoutWrites();
             github = new DesktopGitHub(home, db, cliHttp);
             var git = new GitCli(tokenProvider: github.GitTokenProvider);
+            agentCwd = new AgentCwdTracker(topics, new DiskAgentCwdProbe(git), TimeProvider.System);
+            sessionStore.BindCheckoutChanged(agentCwd.OnSessionFolderChanged);
             handoffGit = Assembly.Infrastructure.Engine.Handoff.HandoffGit.Bind(git);
             engine = EngineRuntime.Start(db, topics, TimeProvider.System, sessionLimits,
                 cutover: cutover,
@@ -319,7 +327,7 @@ public sealed partial class DesktopBackend : IAsyncDisposable
                         titler: utilityClis is not null
                             ? new SessionTitler(sessionStore, store, utility)
                             : null,
-                        feed: new EngineFeed(runtime, log, TimeProvider.System, helperCards),
+                        feed: new EngineFeed(runtime, log, TimeProvider.System, helperCards, agentCwd),
                         mcp: McpSessionCallbacks.Create(runtime, endpoint, tokens),
                         images: attachments);
                     sessions.BindHelperWorking(helperCards.Working, helperCards.Refresh);
@@ -458,14 +466,17 @@ public sealed partial class DesktopBackend : IAsyncDisposable
             var projectPrActions = new ProjectPullRequestActions(projectPrReads, gitOperations, sessionGit, machineForward);
             var fileOwners = new FileOwner(sessionStore, db, projectRoots);
             routedTerminals = new RoutedTerminals(terminals, sessionStore, machines, topics, work,
-                recordFirstUse: (session, ct) => connections.RecordFirstUseAsync(db, sessionStore, session, ct));
+                recordFirstUse: (session, ct) => connections.RecordFirstUseAsync(db, sessionStore, session, ct), projects: projectRoots);
+            agentCwdBridge = new AgentCwdRemoteBridge(topics,
+                ct => db.Query("SELECT name FROM engine_mirror WHERE state='live'", r => r.Text(0), ct),
+                (machine, ct) => OpenRemoteAgentCwdAsync(connections, machine, ct), TimeProvider.System, log);
             var railEngine = new Assembly.Infrastructure.Engine.Sessions.SessionRailEngineBridge(engine, cutover, db, TimeProvider.System);
             var remoteRail = new Assembly.Infrastructure.Engine.Sessions.RemoteSessionRail(connections, db);
             var railMutations = new Assembly.Application.Features.Chat.Sessions.Rail.SessionRailMutations(sessionStore, db, TimeProvider.System,
                 projectRoots, projectRoots, railEngine, remoteRail,
                 (session, ct) => connections.RecordFirstUseAsync(db, sessionStore, session, ct),
                 registry.CloseSessionsForDeleteAsync, () => launcher.Agents, engine.Machine);
-            var projectCleanup = new Assembly.Infrastructure.Engine.Sessions.ProjectSessionCleanup(railMutations, db, remoteRail);
+            var projectCleanup = new Assembly.Infrastructure.Engine.Sessions.ProjectSessionCleanup(railMutations, db, remoteRail, routedTerminals.CloseProjectViewTerminalsAsync);
             var worktreeStarter = new WorktreeAgentStarter(engine, launcher, projectRoots, TimeProvider.System,
                 () => ReadPreferenceString(preferences, "defaultAgent"),
                 sessionId => sessionStore.Get(sessionId)?.ProjectId, sessionId => sessionStore.Get(sessionId)?.Agent, cutover, db);
@@ -487,7 +498,10 @@ public sealed partial class DesktopBackend : IAsyncDisposable
                     new FilesFeature(sessionStore, fileOwners, work, new FileRemoteRoutes(db, fileOwners, connections, work), sessionSources),
                     new Assembly.Application.Features.Workspaces.WorkspacesFeature(new Assembly.Application.Features.Workspaces.WorkspaceStore(db, TimeProvider.System)),
                     new WorktreesFeature(sessionStore, git, checkoutWrites, gitRoutes, utility, worktreeStarter, TimeProvider.System,
-                        () => ReadPreferenceString(preferences, "defaultAgent")),
+                        () => ReadPreferenceString(preferences, "defaultAgent"), db,
+                        (folder, ct) => CloseViewTerminalsInFolderAsync(terminals, folder, ct), agentCwd.OnFolderDeleted,
+                        Path.Combine(owningHome, "dev", "work", "worktrees")),
+                    new AgentCwdFeature(agentCwd, agentCwdBridge),
                     gitRoutes, new SourceControlWrites(sessionStore, git, checkoutWrites, TimeProvider.System, gitRoutes, branches),
                     new PullRequestsFeature(sessionStore, prReader, gitRoutes, projectPrReads, git, checkoutWrites), new GitProjectOperations(gitOperations, projectFolders, sessionGit, gitRoutes, projectPrActions, projectCoordinator),
                     new FoldersFeature(localFolders), new ProjectsFeature(projectStore,
@@ -512,6 +526,8 @@ public sealed partial class DesktopBackend : IAsyncDisposable
             backend._appInstall = appInstall;
             backend._handoffGit = handoffGit;
             backend._agentsTranscript = agentsTranscript;
+            backend._agentCwd = agentCwd;
+            backend._agentCwdBridge = agentCwdBridge;
             endpoint.Listening(backend.Address);
             relay.Start();
             return backend;
@@ -539,6 +555,7 @@ public sealed partial class DesktopBackend : IAsyncDisposable
             if (boardMirror is not null) await boardMirror.DisposeAsync();
             if (board is not null) await board.DisposeAsync();
             if (gitOperations is not null) await gitOperations.DisposeAsync();
+            if (agentCwdBridge is not null) await agentCwdBridge.DisposeAsync();
             if (providerRuntimeSubscriptions is not null) await providerRuntimeSubscriptions.DisposeAsync();
             if (routedTerminals is not null) await routedTerminals.DisposeAsync();
             if (signInRelay is not null) await signInRelay.DisposeAsync();
@@ -547,6 +564,7 @@ public sealed partial class DesktopBackend : IAsyncDisposable
             if (terminals is not null) await terminals.DisposeAsync();
             if (helperCards is not null) await helperCards.DisposeAsync();
             if (sessions is not null) await sessions.DisposeAsync();
+            if (agentCwd is not null) await agentCwd.DisposeAsync();
             if (work is not null) await work.DisposeAsync();
             cliHttp?.Dispose();
             if (branches is not null) await branches.DisposeAsync();

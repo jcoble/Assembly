@@ -38,9 +38,11 @@ using Assembly.Application.Features.Chat.Rows;
 using Assembly.Application.Common.Machines;
 using Assembly.Infrastructure.Machines;
 using Assembly.Domain.Rows;
+using Assembly.Application.Features.Chat.AgentCwd;
 using Assembly.Application.Features.Chat.Sessions;
 using Assembly.Application.Features.Chat;
 using Assembly.Domain.Sessions;
+using Assembly.Infrastructure.Chat.AgentCwd;
 using Assembly.Infrastructure.Topics;
 using Assembly.Application.Features.Preferences;
 using Assembly.Application.Features.Terminal;
@@ -139,6 +141,7 @@ public static class ServeRun
         SessionBranches? branches = null;
         PhoneHost? phone = null;
         SourceIntelligenceFeature? sourceIntelligence = null;
+        AgentCwdTracker? agentCwd = null;
         WebApplication? app = null;
         var stopGate = new object();
         Task? stopped = null;
@@ -178,6 +181,9 @@ public static class ServeRun
                 projectRoots: projectRoots, projectUse: projectRoots, owningHome: owningHome);
             var checkoutWrites = new CheckoutWrites();
             var attachments = new AttachmentStore(options.Attachments);
+            var git = new GitCli();
+            agentCwd = new AgentCwdTracker(topics, new DiskAgentCwdProbe(git), TimeProvider.System);
+            sessionStore.BindCheckoutChanged(agentCwd.OnSessionFolderChanged);
             engine = EngineRuntime.Start(db, topics, TimeProvider.System, sessionLimits,
                 cutover: cutover,
                 effectsFactory: runtime =>
@@ -185,7 +191,7 @@ public static class ServeRun
                     agents?.BindOwner(runtime.Machine, topics);
                     sessions = new SessionRegistry(hub, sessionStore, launcher, TimeProvider.System, Console.Out, work,
                         titler: agents is null ? null : new SessionTitler(sessionStore, store, utility),
-                        feed: new EngineFeed(runtime, Console.Out, TimeProvider.System, helperCards),
+                        feed: new EngineFeed(runtime, Console.Out, TimeProvider.System, helperCards, agentCwd),
                         mcp: McpSessionCallbacks.Create(runtime, endpoint, tokens),
                         images: attachments);
                     sessions.BindHelperWorking(helperCards.Working, helperCards.Refresh);
@@ -240,7 +246,6 @@ public static class ServeRun
                     new LinkTaskTool(gate), new GetSessionTitleTool(gate), new BoardUpdateTool(gate, board)]);
             var sessionSources = new Assembly.Infrastructure.Engine.Sessions.SessionRowSources(db, sessionStore, machines);
             var door = new EngineDoor(engine, sessionStore, machines, attachments, TimeProvider.System, answers, hub, sessionSources);
-            var git = new GitCli();
             branches = new SessionBranches(cutover, git, Console.Out);
             hub.Committed += branches.RowsCommitted;
             gitOperations = new GitOperations(work, topics, TimeProvider.System, engine.Machine);
@@ -295,7 +300,10 @@ public static class ServeRun
                     new AttachmentsFeature(sessionStore, machines, Path.Combine(options.Home, "staging", "attachments"), sessionSources),
                     new FilesFeature(sessionStore, new FileOwner(sessionStore, db), work, sources: sessionSources),
                     new WorktreesFeature(sessionStore, git, checkoutWrites, gitRoutes, utility, worktreeStarter, TimeProvider.System,
-                        () => ReadPreferenceString(preferences, "defaultAgent")),
+                        () => ReadPreferenceString(preferences, "defaultAgent"), db,
+                        (folder, ct) => CloseViewTerminalsInFolderAsync(terminals, folder, ct), agentCwd.OnFolderDeleted,
+                        Path.Combine(owningHome, "dev", "work", "worktrees")),
+                    new AgentCwdFeature(agentCwd),
                     gitRoutes, new SourceControlWrites(sessionStore, git, checkoutWrites, TimeProvider.System, gitRoutes, branches),
                     new PullRequestsFeature(sessionStore, prReader, gitRoutes, projectPrReads, git, checkoutWrites, acceptForwardedGitHubToken: true), new FoldersFeature(localFolders),
                     new GitProjectOperations(gitOperations, projectFolders, sessionGit, gitRoutes, projectPrActions, acceptForwardedGitHubToken: true)],
@@ -330,8 +338,22 @@ public static class ServeRun
             if (machinesFeature is not null) await machinesFeature.DisposeAsync();
             await helperCards.DisposeAsync();
             if (sessions is not null) await sessions.DisposeAsync();
+            if (agentCwd is not null) await agentCwd.DisposeAsync();
             if (branches is not null) await branches.DisposeAsync();
         }
+    }
+
+    private static ValueTask CloseViewTerminalsInFolderAsync(TerminalHost terminals, string folder, CancellationToken ct)
+    {
+        var resolvedFolder = FolderViews.Resolved(folder);
+        return terminals.CloseMatchingOwnersAsync(info =>
+        {
+            if (info.Command is not null || !FolderView.IsView(info.Owner)) return false;
+            var resolvedCwd = FolderViews.Resolved(info.Cwd);
+            if (FolderViews.Overlap(resolvedCwd, resolvedFolder, FolderViews.DefaultPathComparison)) return true;
+            var viewFolder = FolderViews.Resolved(FolderView.Parse(info.Owner!).Folder);
+            return FolderViews.Overlap(viewFolder, resolvedFolder, FolderViews.DefaultPathComparison);
+        }, ct);
     }
 
     private static string? ReadPreferenceString(PreferenceStore preferences, string key)

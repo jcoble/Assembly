@@ -61,6 +61,11 @@ ids! {
         STOP = "composer.stop",
         MIC = "composer.mic",
         CONNECT = "composer.connect",
+        PROJECT_PICKER = "composer.project-picker",
+        PROJECT_FILTER = "composer.project-filter",
+        NO_PROJECT = "composer.no-project",
+        NEW_PROJECT = "composer.new-project",
+        OPEN_PROVIDER_SETTINGS = "composer.open-provider-settings",
     }
     settings {
         SEARCH = "settings.search",

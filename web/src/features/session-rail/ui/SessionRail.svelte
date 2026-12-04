@@ -16,7 +16,7 @@
   import { sessionSelectionStore } from '@/entities/session';
   import { workbenchNavigationStore } from '@/shared/routing';
   import { openNativeNewSession } from '@/shared/native-host';
-  import { projectInitials, projectLabel } from '@/entities/project';
+  import { projectInitials, projectLabel, projectSetupRequestStore } from '@/entities/project';
   import {
     deleteSession,
     fetchResumeCommand,
@@ -238,6 +238,10 @@
     openNativeNewSession();
   }
 
+  function handleNewProject(): void {
+    projectSetupRequestStore.openSetup({ source: 'rail' });
+  }
+
   function handleScroll(event: Event): void {
     const el = event.currentTarget as HTMLElement;
     const remaining = el.scrollHeight - el.scrollTop - el.clientHeight;
@@ -271,6 +275,7 @@
     }}
     onViewChange={(view) => rail.setView(view)}
     onNewSession={handleNewSession}
+    onNewProject={handleNewProject}
   />
 
   <SessionRailFilters
@@ -341,7 +346,13 @@
             {/if}
             <span class="project-label">{projectLabel(item.label)}</span>
             {#if item.machines.length > 0}
-              <span class="machine-chip">{machineChipLabel(item.machines[0])}</span>
+              {@const uniqueMachines = [...new Set(item.machines)]}
+              {#each uniqueMachines.slice(0, 2) as machine (machine)}
+                <span class="machine-chip">{machineChipLabel(machine)}</span>
+              {/each}
+              {#if uniqueMachines.length > 2}
+                <span class="machine-chip">+{uniqueMachines.length - 2}</span>
+              {/if}
             {/if}
             <span class="header-count">{item.count}</span>
           </button>

@@ -59,14 +59,15 @@ internal sealed class TerminalHost : ITerminals, IProgramTerminals, IAsyncDispos
             ["COLORFGBG"] = "15;0",
             ["NO_COLOR"] = null,
         };
-        if (owner is not null)
+        if (owner is not null && !owner.StartsWith("view:", StringComparison.Ordinal))
             environment["ASSEMBLY_SESSION_ID"] = owner;
         // Asked whatever the folder, since it refuses a session this machine doesn't run.
         var sessionFolder = owner is null ? null : Blank(_sessionFolder(owner));
         var requested = Blank(args.Cwd);
         if (owner is not null && sessionFolder is null)
             throw new CallFailed($"The terminal folder for session {owner} is not ready.");
-        if (owner is not null && requested is not null && Path.GetFullPath(requested) != Path.GetFullPath(sessionFolder!))
+        if (owner is not null && requested is not null
+            && Path.TrimEndingDirectorySeparator(Path.GetFullPath(requested)) != Path.TrimEndingDirectorySeparator(Path.GetFullPath(sessionFolder!)))
             throw new CallFailed($"The terminal folder for session {owner} is {sessionFolder}, not {requested}.");
         var cwd = sessionFolder ?? requested ?? throw new CallFailed("Choose an existing folder to start a terminal.");
         // Only a session's shell is handed back; a command it runs (a Run, a sign-in) is a terminal of its own.
@@ -209,6 +210,14 @@ internal sealed class TerminalHost : ITerminals, IProgramTerminals, IAsyncDispos
         cancellation.ThrowIfCancellationRequested();
         string[] ids;
         lock (_lock) ids = _terminals.Values.Where(item => item.Info.Owner == owner && item.Info.Command is null).Select(item => item.Info.Id).ToArray();
+        foreach (var id in ids) await CloseAsync(id, cancellation);
+    }
+
+    public async ValueTask CloseMatchingOwnersAsync(Func<TerminalInfo, bool> predicate, CancellationToken cancellation = default)
+    {
+        cancellation.ThrowIfCancellationRequested();
+        string[] ids;
+        lock (_lock) ids = _terminals.Values.Where(item => predicate(item.Info)).Select(item => item.Info.Id).ToArray();
         foreach (var id in ids) await CloseAsync(id, cancellation);
     }
 

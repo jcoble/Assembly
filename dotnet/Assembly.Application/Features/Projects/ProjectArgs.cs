@@ -15,6 +15,29 @@ internal sealed record ProjectPathArgs(string Machine, string Path)
     [JsonRequired]
     public string Path { get; init; } = ProjectArguments.Required(Path, "path");
 }
+internal sealed record ProjectInspectPathArgs(string Machine, string Path)
+{
+    [JsonRequired]
+    public string Machine { get; init; } = ProjectArguments.Required(Machine, "machine");
+    [JsonRequired]
+    public string Path { get; init; } = ProjectArguments.Required(Path, "path");
+}
+internal sealed record ProjectInspectPathResult(FolderInspection Inspection, ProjectRecord? ExistingProject, bool IsLinkedWorktree, string? MainCheckoutPath);
+internal sealed record ProjectAddArgs(string Machine, string Path, string? Title = null)
+{
+    [JsonRequired]
+    public string Machine { get; init; } = ProjectArguments.Required(Machine, "machine");
+    [JsonRequired]
+    public string Path { get; init; } = ProjectArguments.Required(Path, "path");
+}
+internal sealed record ProjectFoldersArgs(string Machine, string Path, string? Filter = null, bool IncludeHidden = false, int? Limit = null)
+{
+    [JsonRequired]
+    public string Machine { get; init; } = ProjectArguments.Required(Machine, "machine");
+    [JsonRequired]
+    public string Path { get; init; } = ProjectArguments.Required(Path, "path");
+}
+internal sealed record FolderListArgs([property: JsonRequired] string Path, string? Filter = null, bool IncludeHidden = false, int? Limit = null);
 internal sealed record ProjectIdArgs(string ProjectId)
 {
     [JsonRequired]
@@ -40,7 +63,7 @@ internal sealed record ProjectPickFolderResult(string? Path);
 internal sealed record ProjectResult(ProjectRecord Project);
 internal sealed record ProjectAddResult(ProjectRecord Project, FolderInspection Inspection, bool AlreadyExisted);
 internal sealed record ProjectSetRootResult(ProjectRecord Project, FolderInspection Inspection);
-internal sealed record FolderPathArgs([property: JsonRequired] string Path);
+internal sealed record FolderPathArgs([property: JsonRequired] string Path, bool AllowSubfolder = false);
 internal sealed record FolderRootArgs([property: JsonRequired] string Root);
 internal sealed record FolderRefsArgs([property: JsonRequired] string Root, string? CheckoutPath = null,
     string? Filter = null, string? After = null, int Limit = 100)

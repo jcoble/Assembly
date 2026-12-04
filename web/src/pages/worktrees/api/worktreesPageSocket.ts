@@ -60,7 +60,7 @@ export async function fetchTargetWorktrees(
   repoName: string,
   signal?: AbortSignal
 ): Promise<ProjectWorktree[] | null> {
-  if (target.kind === 'session' && target.machine !== 'local') {
+  if (target.machine !== 'local') {
     if (!target.projectId) return null;
     const res = await fetchProjectWorktrees(target.projectId, { signal, key: 'worktrees:list' });
     return (res.worktrees ?? []).map((dto) => mapWorktreeDtoToProjectWorktree(dto, repoName));
@@ -93,7 +93,8 @@ export async function fetchTargetCheckoutSummaries(
 ): Promise<WorktreeRepositorySummary[]> {
   if (!checkoutPath) return [];
   try {
-    const expectedSource = await resolveTargetSource(target, signal);
+    const expectedSource =
+      target.kind === 'session' ? await resolveTargetSource(target, signal) : null;
     const status = await fetchGitStatus(workbenchTargetSessionField(target), {
       signal,
       key: 'worktrees:git-status',
