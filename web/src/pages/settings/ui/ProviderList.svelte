@@ -40,6 +40,7 @@
   const toolsScope = createAbortScope();
   const removeScope = createAbortScope();
   let localInstalledAdapters = $state<Record<string, string>>({});
+  let expandedProviderId = $state<string | null>(null);
   let modalOpen = $state(false);
   let editingProvider = $state<EditProviderRequest | null>(null);
   let pendingRemove = $state<{
@@ -387,6 +388,9 @@
       {#each providers as entry (entry.id)}
         <UnifiedProviderCard
           {entry}
+          expanded={expandedProviderId === entry.id}
+          onToggleExpand={() =>
+            (expandedProviderId = expandedProviderId === entry.id ? null : entry.id)}
           onEditCustom={openEditModal}
           onRemoveCustom={openRemoveConfirm}
           onUninstall={(req) => (pendingUninstall = req)}

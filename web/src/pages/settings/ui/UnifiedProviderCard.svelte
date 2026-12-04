@@ -34,17 +34,25 @@
 
   interface Props {
     entry: UnifiedProviderEntry;
+    expanded?: boolean;
+    onToggleExpand?: () => void;
     onEditCustom?: (entry: UnifiedProviderEntry, host: UnifiedProviderHost, focusKey: boolean) => void;
     onRemoveCustom?: (entry: UnifiedProviderEntry, host: UnifiedProviderHost) => void;
     onUninstall?: (request: ProviderUninstallRequest) => void;
   }
 
-  let { entry, onEditCustom, onRemoveCustom, onUninstall }: Props = $props();
+  let {
+    entry,
+    expanded = false,
+    onToggleExpand,
+    onEditCustom,
+    onRemoveCustom,
+    onUninstall
+  }: Props = $props();
 
   const scope = createAbortScope();
   $effect(() => untrack(() => () => scope.dispose()));
 
-  let expanded = $state(false);
   let busy = $state(false);
   let actionError = $state('');
   let copiedCommand = $state(false);
@@ -243,7 +251,7 @@
       type="button"
       class="flex min-w-0 flex-1 items-center gap-3 text-left"
       aria-expanded={expanded}
-      onclick={() => (expanded = !expanded)}
+      onclick={() => onToggleExpand?.()}
     >
       <ProviderIcon icon={entry.icon} size={18} />
       <div class="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -360,7 +368,7 @@
         aria-label={expanded ? `Hide ${entry.name} details` : `Configure ${entry.name}`}
         aria-expanded={expanded}
         title={expanded ? 'Hide details' : 'Models, machines & advanced paths'}
-        onclick={() => (expanded = !expanded)}
+        onclick={() => onToggleExpand?.()}
       >
         {#if expanded}
           <ChevronDown class="size-4" aria-hidden="true" />

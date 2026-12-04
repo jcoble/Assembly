@@ -270,8 +270,11 @@ elif [[ -n "$local_assets" ]]; then
   if ! local_assets=$(cd "$local_assets" && pwd); then cached_fallback "local assets directory unavailable"; fi
   if ! tag=$(python3 -I - "$local_assets/$asset" <<'PY' 2>"$work/provider-selection.err"
 import hashlib, sys
+digest = hashlib.sha256()
 with open(sys.argv[1], "rb") as archive:
-    print("local-sha256-" + hashlib.file_digest(archive, "sha256").hexdigest())
+    while chunk := archive.read(1 << 20):
+        digest.update(chunk)
+print("local-sha256-" + digest.hexdigest())
 PY
   ); then cached_fallback "$(tail -1 "$work/provider-selection.err")"; fi
 elif [[ -n "${ASSEMBLY_ADAPTER_TAG:-}" ]]; then
@@ -281,7 +284,17 @@ elif ! tag=$(node "$repo/scripts/package-adapters.ts" provider-tag "$target" 2>"
 fi
 require_signed_manifest() {
   [[ -z "${ASSEMBLY_ADAPTER_MANIFEST_SHA256:-}" ]] && return 0
-  if [[ "$(sha256sum "$1" | cut -d' ' -f1)" != "$ASSEMBLY_ADAPTER_MANIFEST_SHA256" ]]; then
+  local actual_sha
+  actual_sha=$(python3 -I - "$1" <<'PY'
+import hashlib, sys
+digest = hashlib.sha256()
+with open(sys.argv[1], "rb") as source:
+    while chunk := source.read(1 << 20):
+        digest.update(chunk)
+print(digest.hexdigest())
+PY
+  )
+  if [[ "$actual_sha" != "$ASSEMBLY_ADAPTER_MANIFEST_SHA256" ]]; then
     echo "adapter manifest for $tag does not match its signature" >&2
     exit 1
   fi
@@ -414,7 +427,85 @@ ASSEMBLY_NODE=$node_cli ASSEMBLY_CLAUDE=$claude_cli ASSEMBLY_CODEX=$codex_cli \
   ASSEMBLY_PINNED_BUNDLES=${ASSEMBLY_PINNED_BUNDLES:-} \
   ASSEMBLY_ADAPTERS=$bundle ASSEMBLY_USER_MCP=${ASSEMBLY_USER_MCP:-off} \
   ASSEMBLY_CLAUDEAI_MCP=${ASSEMBLY_CLAUDEAI_MCP:-off} python3 -I - "$out" "$bundle_root" "$bundle" "${stage:-}" "${final_bundle:-}" <<'PY'
-import fcntl, hashlib, json, os, shutil, sys, tempfile, tomllib
+import fcntl, hashlib, json, os, re, shutil, sys, tempfile
+try:
+    import tomllib
+except ModuleNotFoundError:
+    tomllib = None
+
+class TOMLDecodeError(ValueError):
+    pass
+
+def read_codex_mcp_server_names(path):
+    if not os.path.exists(path):
+        return []
+    if tomllib is not None:
+        with open(path, "rb") as source:
+            config = tomllib.load(source)
+        servers = config.get("mcp_servers", {})
+        return sorted(servers) if isinstance(servers, dict) else []
+    # macOS ships /usr/bin/python3 3.9 (before stdlib tomllib in 3.11); parse [mcp_servers.<name>] directly.
+    names = set()
+    in_multiline = None
+    in_mcp_servers = False
+    key_pat = r'(?:"((?:\\.|[^"\\])+)"|\'([^\']+)\'|([A-Za-z0-9_-]+))'
+    with open(path, "r", encoding="utf-8") as source:
+        for raw_line in source:
+            line = raw_line.strip()
+            if in_multiline:
+                if in_multiline in line:
+                    in_multiline = None
+                continue
+            if not line or line.startswith("#"):
+                continue
+            for delim in ('"""', "'''"):
+                if line.count(delim) % 2 == 1:
+                    in_multiline = delim
+                    break
+            if in_multiline:
+                continue
+            if line.startswith("["):
+                double = line.startswith("[[")
+                close = "]]" if double else "]"
+                body = line[2:] if double else line[1:]
+                in_q = None
+                esc = False
+                end_idx = -1
+                for i, ch in enumerate(body):
+                    if in_q == '"':
+                        if esc:
+                            esc = False
+                        elif ch == "\\":
+                            esc = True
+                        elif ch == '"':
+                            in_q = None
+                    elif in_q == "'":
+                        if ch == "'":
+                            in_q = None
+                    else:
+                        if ch in ('"', "'"):
+                            in_q = ch
+                        elif ch == "#":
+                            break
+                        elif body.startswith(close, i):
+                            end_idx = i
+                            break
+                if end_idx < 0:
+                    raise TOMLDecodeError(f"Unclosed TOML table header: {line}")
+                header = body[:end_idx].strip()
+                in_mcp_servers = header == "mcp_servers"
+                m = re.match(r"^mcp_servers\s*\.\s*" + key_pat, header)
+                if m:
+                    names.add(json.loads('"' + m.group(1) + '"') if m.group(1) is not None else (m.group(2) if m.group(2) is not None else m.group(3)))
+            elif in_mcp_servers:
+                m = re.match(r"^" + key_pat + r"\s*(?:\.|=)", line)
+                if m:
+                    names.add(json.loads('"' + m.group(1) + '"') if m.group(1) is not None else (m.group(2) if m.group(2) is not None else m.group(3)))
+            else:
+                m = re.match(r"^mcp_servers\s*\.\s*" + key_pat + r"\s*(?:\.|=)", line)
+                if m:
+                    names.add(json.loads('"' + m.group(1) + '"') if m.group(1) is not None else (m.group(2) if m.group(2) is not None else m.group(3)))
+    return sorted(names)
 out, root, bundle, stage, final_bundle = sys.argv[1:]
 root = os.path.realpath(root)
 lock = os.open(out + ".lock", os.O_CREAT | os.O_RDWR, 0o600)
@@ -446,8 +537,7 @@ try:
             raise ValueError("CODEX_HOME must not be empty when configured")
         if not isinstance(codex_home, str): raise ValueError("invalid configured provider home")
         path = os.path.join(codex_home, "config.toml")
-        config = tomllib.load(open(path, "rb")) if os.path.exists(path) else {}
-        codex["mcp_servers"] = {name: {"enabled": False} for name in sorted(config.get("mcp_servers", {}))}
+        codex["mcp_servers"] = {name: {"enabled": False} for name in read_codex_mcp_server_names(path)}
     claude_env = {"CLAUDE_CODE_ENABLE_TODO_TOOLS": "1", "CLAUDE_CODE_ENTRYPOINT": "assembly"}
     if os.environ["ASSEMBLY_CLAUDEAI_MCP"] == "off": claude_env["ENABLE_CLAUDEAI_MCP_SERVERS"] = "false"
     node, adapters = os.environ["ASSEMBLY_NODE"], os.environ["ASSEMBLY_ADAPTERS"]

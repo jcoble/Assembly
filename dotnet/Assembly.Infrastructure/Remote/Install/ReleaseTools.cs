@@ -81,8 +81,8 @@ internal sealed class ThisMachineShell(string? loginShell = null) : RemoteReleas
 /// </summary>
 internal sealed class LocalReleaseTools(RemoteReleaseFeed feed, RemoteReleaseShell shell, string agentsFile, string adapters, Func<bool> sessionRunning, string? installer = null, UpdateProgress? updateProgress = null, Func<IReadOnlyList<string>>? pinnedBundles = null, Func<string?>? wantProviders = null)
 {
-    private const string RequireTools = "for tool in bash curl tar python3 sha256sum; do command -v \"$tool\" >/dev/null || { echo \"Missing tool on this computer: $tool\" >&2; exit 1; }; done; " +
-        "python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' || { echo 'Updating adapters requires Python 3.11 or newer on this computer' >&2; exit 1; }";
+    private const string RequireTools = "for tool in bash curl tar python3; do command -v \"$tool\" >/dev/null || { echo \"Missing tool on this computer: $tool\" >&2; exit 1; }; done; " +
+        "python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' || { echo 'Updating adapters requires Python 3.9 or newer on this computer' >&2; exit 1; }";
 
     internal async Task UpdateAsync(ToolsBehind tools, Action<string> progress, CancellationToken ct)
     {
