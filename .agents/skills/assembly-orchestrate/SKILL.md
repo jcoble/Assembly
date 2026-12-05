@@ -207,16 +207,21 @@ Explicitly pick the profile tier in every Verifier brief:
    - GitHub Codex review (`chatgpt-codex-connector` GraphQL `reviewThreads`).
    - Full CI (`ci.yml` + `pr-policy.yml` + `notion-tasks.yml`).
 5. **Handle Codex findings & CI failures:** Verify every finding against real code -> fix with Kind 1/2 tests -> inspect fix diff -> push -> reply to every thread with fix SHA -> resolve all threads (`0` unresolved) -> targeted `pro` recheck + updated receipt if UI/behavior changed. Inspect failed CI via `gh run view <id> --log-failed` (fix ours; rerun unrelated flakes once).
-6. **Tight Local Mac Preview Loop (Zero Merge-First Wait!):**
-   - Jesse can test any PR (or stack multiple unmerged PRs!) locally on his Mac at any time using:
+6. **Tight Local Mac Preview Loop (Zero Merge-First Wait & Zero Human Conflict Resolution!):**
+   - For **standalone / non-overlapping PRs**, Jesse previews locally on Mac with:
      ```bash
      pnpm try-pr <pr-num>                 # single PR in warm isolated _preview worktree
-     pnpm try-pr <pr1> <pr2>              # test multiple open PRs merged locally together
-     pnpm try-pr --ready                  # test all ready jcoble-agents PRs together
+     pnpm try-pr <pr1> <pr2>              # non-overlapping PRs merged locally together
      pnpm try-pr pull                     # pull newly pushed fixes & rebuild only changed layers
      pnpm try-pr note <pr-num> "<note>"   # send feedback straight back to the PR/agent
      ```
-   - For zero-build instant peaking into Workbox Xvfb: run `scripts/bench.sh up --peek` and hand Jesse the SSH tunnel + `http://127.0.0.1:<PEEK_PORT>` `screen-relay` URL.
+   - **Interdependent / overlapping PR waves (MANDATORY Orchestrator ownership):** Whenever 2+ Ready PRs touch overlapping core files or must be tested together end-to-end (e.g., onboarding + providers + projects), **never ask Jesse to resolve merge conflicts locally**. The Orchestrator resolves conflicts on a disposable combined preview branch (e.g., `origin/jesse-test`), verifies `.NET` / `web` / `desktop` / `lint.sh` green, pushes it, and hands Jesse ONE command:
+     ```bash
+     pnpm try-pr --branch jesse-test           # isolated _preview worktree & DB, zero conflicts
+     pnpm try-pr --branch jesse-test --fresh   # true zero-state onboarding test
+     pnpm try-pr pull                          # pull updates whenever the combined branch advances
+     ```
+   - For zero-build instant peeking into Workbox Xvfb: run `scripts/bench.sh up --peek` and hand Jesse the SSH tunnel + `http://127.0.0.1:<PEEK_PORT>` `screen-relay` URL.
 7. **Final Handoff to Jesse:**
    - Kill idle Implementer, update Notion `[TSK-XXXX]` + Live Runbook (`<= 6,500` chars), and give Jesse a concise handoff with clickable PR link, Notion task link, head SHA, `pnpm try-pr <num>` one-liner, review/verification catches, CI green (`MERGEABLE`), and Drive screenshot/video links. **Wait for Jesse to approve/merge.**
 

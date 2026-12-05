@@ -13,6 +13,8 @@ export const PREVIEW_WEB_LOCK_FILE = '.preview-web-lock';
 export type PreviewState = {
   prs: number[];
   headShas: Record<number, string>;
+  branch?: string;
+  branchSha?: string;
   release: boolean;
 };
 
@@ -40,6 +42,7 @@ export type DbAction = 'wipe-fresh' | 'reseed' | 'keep';
 export type ParsedCommand =
   | { kind: 'help' }
   | { kind: 'prs'; prs: number[]; release: boolean; fresh: boolean; keepDb: boolean; dryRun: boolean }
+  | { kind: 'branch'; branch: string; release: boolean; fresh: boolean; keepDb: boolean; dryRun: boolean }
   | { kind: 'ready'; release: boolean; fresh: boolean; keepDb: boolean; dryRun: boolean }
   | { kind: 'pull'; release?: boolean; fresh: boolean; keepDb: boolean; dryRun: boolean }
   | { kind: 'adopt'; lane: string; dryRun: boolean }
@@ -56,6 +59,25 @@ function parsePrNumber(raw: string): number {
   const cleaned = raw.startsWith('#') ? raw.slice(1) : raw;
   if (!/^[1-9][0-9]*$/.test(cleaned)) throw new Error(`Invalid PR number: ${raw}`);
   return Number.parseInt(cleaned, 10);
+}
+
+export function normalizeBranchName(raw: string): string {
+  const trimmed = raw.trim().replace(/^(?:refs\/remotes\/origin\/|refs\/heads\/|origin\/)/, '');
+  if (
+    !trimmed
+    || trimmed.startsWith('-')
+    || trimmed.startsWith('/')
+    || trimmed.endsWith('/')
+    || trimmed.endsWith('.')
+    || trimmed.endsWith('.lock')
+    || trimmed.includes('..')
+    || trimmed.includes('//')
+    || trimmed.includes('@{')
+    || /[\s~^:?*[\]\\]/.test(trimmed)
+  ) {
+    throw new Error(`Invalid branch name: ${raw || '(missing)'}`);
+  }
+  return trimmed;
 }
 
 export function parseTryPrArgs(argv: string[]): ParsedCommand {
@@ -125,14 +147,24 @@ export function parseTryPrArgs(argv: string[]): ParsedCommand {
   }
 
   let ready = false;
+  let branch = '';
   let release = false;
   let fresh = false;
   let keepDb = false;
   let dryRun = false;
   const prs: number[] = [];
-  for (const arg of argv) {
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
     if (arg === '--ready') ready = true;
-    else if (arg === '--release') release = true;
+    else if (arg === '--branch') {
+      const next = argv[++i];
+      if (!next || next.startsWith('--')) throw new Error('--branch requires a branch name.');
+      if (branch) throw new Error('Duplicate --branch argument.');
+      branch = normalizeBranchName(next);
+    } else if (arg.startsWith('--branch=')) {
+      if (branch) throw new Error('Duplicate --branch argument.');
+      branch = normalizeBranchName(arg.slice('--branch='.length));
+    } else if (arg === '--release') release = true;
     else if (arg === '--fresh') fresh = true;
     else if (arg === '--keep-db') keepDb = true;
     else if (arg === '--dry-run') dryRun = true;
@@ -143,9 +175,12 @@ export function parseTryPrArgs(argv: string[]): ParsedCommand {
     }
   }
   if (fresh && keepDb) throw new Error('Cannot combine --fresh and --keep-db.');
+  if (branch && ready) throw new Error('Cannot combine --branch with --ready.');
+  if (branch && prs.length > 0) throw new Error('Cannot combine --branch with explicit PR numbers.');
   if (ready && prs.length > 0) throw new Error('Cannot combine --ready with explicit PR numbers.');
+  if (branch) return { kind: 'branch', branch, release, fresh, keepDb, dryRun };
   if (ready) return { kind: 'ready', release, fresh, keepDb, dryRun };
-  if (prs.length === 0) throw new Error('Specify one or more PR numbers, --ready, pull, --adopt, note, status, or clean.');
+  if (prs.length === 0) throw new Error('Specify PR number(s), --branch <name>, --ready, pull, --adopt, note, status, or clean.');
   return { kind: 'prs', prs, release, fresh, keepDb, dryRun };
 }
 
@@ -396,6 +431,15 @@ export function samePrSet(previous: number[] | undefined, next: number[]): boole
   return a.length === b.length && a.every((value, index) => value === b[index]);
 }
 
+export function samePreviewTarget(
+  previous: PreviewState | null,
+  next: { prs?: number[]; branch?: string },
+): boolean {
+  if (!previous) return false;
+  if (next.branch) return previous.branch === next.branch && previous.prs.length === 0;
+  return !previous.branch && samePrSet(previous.prs, next.prs ?? []);
+}
+
 export function decideDbAction(options: {
   fresh: boolean;
   keepDb: boolean;
@@ -426,8 +470,12 @@ export function readPreviewState(previewDir: string): PreviewState | null {
   if (!existsSync(statePath)) return null;
   try {
     const parsed = JSON.parse(readFileSync(statePath, 'utf8')) as Partial<PreviewState>;
-    if (!Array.isArray(parsed.prs)) return null;
-    const prs = parsed.prs.filter(n => Number.isInteger(n) && n > 0) as number[];
+    const prs = Array.isArray(parsed.prs)
+      ? (parsed.prs.filter(n => Number.isInteger(n) && n > 0) as number[])
+      : [];
+    const branch = typeof parsed.branch === 'string' && parsed.branch.trim() ? parsed.branch.trim() : undefined;
+    const branchSha = typeof parsed.branchSha === 'string' && parsed.branchSha.trim() ? parsed.branchSha.trim() : undefined;
+    if (prs.length === 0 && !branch) return null;
     const headShas: Record<number, string> = {};
     if (parsed.headShas && typeof parsed.headShas === 'object') {
       for (const [k, v] of Object.entries(parsed.headShas)) {
@@ -435,7 +483,7 @@ export function readPreviewState(previewDir: string): PreviewState | null {
         if (Number.isInteger(num) && typeof v === 'string') headShas[num] = v;
       }
     }
-    return { prs, headShas, release: Boolean(parsed.release) };
+    return { prs, headShas, ...(branch ? { branch } : {}), ...(branchSha ? { branchSha } : {}), release: Boolean(parsed.release) };
   } catch {
     return null;
   }
@@ -469,6 +517,10 @@ export function recoverPreviewWorktree(previewDir: string, baseRef = 'origin/mai
   }
   mustGitSync(previewDir, ['checkout', '--detach', '--force', baseRef]);
   mustGitSync(previewDir, ['clean', '-fd', '-e', PREVIEW_STATE_FILE, '-e', PREVIEW_WEB_LOCK_FILE]);
+}
+
+export function checkoutPreviewBranch(previewDir: string, branchRef: string): void {
+  recoverPreviewWorktree(previewDir, branchRef);
 }
 
 export function mergePrCommits(

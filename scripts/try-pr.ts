@@ -5,16 +5,17 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { agentsNeedInstall, profileFor, seedMarker } from './seed-dev.ts';
 import {
-  PREVIEW_STATE_FILE, assertPreviewProfilePath, checkPreviewLocks, classifyChangedFiles,
-  decideDbAction, deriveVitePort, ensurePreviewUnlocked, extractDriveUrl, extractTaskId,
-  findEvidenceBinary, findExecutableOnPath, findFreeLoopbackPort, isSchemaFile, mergePrCommits,
-  ownSettingsFor, parseTryPrArgs, readPreviewState, resolveMainRepo, resolvePreviewDir,
-  resolveWorktreesBase, samePrSet, webLockStatus, writePreviewState, writePreviewWebLock,
-  type OwnSettings,
+  PREVIEW_STATE_FILE, assertPreviewProfilePath, checkPreviewLocks, checkoutPreviewBranch,
+  classifyChangedFiles, decideDbAction, deriveVitePort, ensurePreviewUnlocked, extractDriveUrl,
+  extractTaskId, findEvidenceBinary, findExecutableOnPath, findFreeLoopbackPort, isSchemaFile,
+  mergePrCommits, ownSettingsFor, parseTryPrArgs, readPreviewState, resolveMainRepo,
+  resolvePreviewDir, resolveWorktreesBase, samePreviewTarget, webLockStatus, writePreviewState,
+  writePreviewWebLock, type OwnSettings,
 } from './try-pr-lib.ts';
 
 const USAGE = `Usage:
   pnpm try-pr <pr1> [pr2 ...] [--release] [--fresh] [--keep-db] [--dry-run]
+  pnpm try-pr --branch <name> [--release] [--fresh] [--keep-db] [--dry-run]
   pnpm try-pr --ready [--release] [--fresh] [--keep-db] [--dry-run]
   pnpm try-pr pull [--release] [--debug] [--keep-db] [--fresh] [--dry-run]
   pnpm try-pr --adopt <lane> [--dry-run]
@@ -208,23 +209,25 @@ async function launchDebugHybrid(worktreeDir: string, settings: OwnSettings): Pr
 async function runPreview(options: {
   mainRepo: string;
   previewDir: string;
-  prs: number[];
+  prs?: number[];
+  branch?: string;
   release: boolean;
   fresh: boolean;
   keepDb: boolean;
   dryRun: boolean;
   isPull?: boolean;
 }): Promise<number> {
-  const { mainRepo, previewDir, prs, release, fresh, keepDb, dryRun, isPull = false } = options;
+  const { mainRepo, previewDir, prs = [], branch, release, fresh, keepDb, dryRun, isPull = false } = options;
   const previousState = existsSync(previewDir) ? readPreviewState(previewDir) : null;
   const predicted = ownSettingsFor(previewDir);
 
   if (dryRun) {
     const locks = checkPreviewLocks(predicted.home);
     const vitePort = deriveVitePort(predicted.home);
-    const dbMode = fresh ? 'wipe-fresh (empty)' : keepDb ? 'keep-db unless PR set/schema changes' : 're-seed';
+    const dbMode = fresh ? 'wipe-fresh (empty)' : keepDb ? 'keep-db unless target/schema changes' : 're-seed';
     console.log('try-pr dry-run:');
-    console.log(`  PRs:      ${prs.map(n => `#${n}`).join(', ')}`);
+    if (branch) console.log(`  Branch:   origin/${branch}`);
+    else console.log(`  PRs:      ${prs.map(n => `#${n}`).join(', ')}`);
     console.log(`  mode:     ${release ? 'release (embedded web/build)' : 'debug (hybrid Vite HMR)'}`);
     console.log(`  worktree: ${previewDir}${existsSync(previewDir) ? '' : ' (will create)'}`);
     console.log(`  profile:  ${predicted.home}`);
@@ -241,43 +244,66 @@ async function runPreview(options: {
     ensurePreviewUnlocked(profileFor(previewDir).home);
   }
 
-  console.log(`try-pr: fetching origin/main and ${prs.map(n => `PR #${n}`).join(', ')}`);
-  await runChecked('git', ['-C', mainRepo, 'fetch', 'origin', 'main']);
-  const headShas: Record<number, string> = {};
-  const entries: Array<{ pr: number; sha: string }> = [];
-  for (const pr of prs) {
-    await runChecked('git', ['-C', mainRepo, 'fetch', 'origin', `refs/pull/${pr}/head`]);
-    const sha = await runChecked('git', ['-C', mainRepo, 'rev-parse', 'FETCH_HEAD'], { capture: true });
-    headShas[pr] = sha;
-    entries.push({ pr, sha });
-    if (isPull && previousState?.headShas[pr]) {
-      const prev = previousState.headShas[pr];
-      const note = prev === sha ? `unchanged (${sha.slice(0, 7)})` : `${prev.slice(0, 7)} -> ${sha.slice(0, 7)}`;
-      console.log(`  PR #${pr}: ${note}`);
-    }
-  }
-
-  await ensurePreviewWorktree(mainRepo, previewDir);
-  const settings = ownSettingsFor(previewDir);
-  ensurePreviewUnlocked(settings.home);
-
-  const merged = mergePrCommits(previewDir, entries, 'origin/main');
-  if (!merged.ok) {
-    console.error(`try-pr: merge conflict while merging PR #${merged.pr} onto origin/main.`);
-    if (merged.conflicts.length > 0) {
-      console.error('Conflicting files:');
-      for (const file of merged.conflicts) console.error(`  - ${file}`);
-    } else if (merged.detail) {
-      console.error(merged.detail);
-    }
-    console.error('try-pr: aborted merge cleanly and left _preview detached at origin/main.');
-    return 1;
-  }
-
-  const diffOut = await runChecked('git', ['-C', previewDir, 'diff', '--name-only', 'origin/main..HEAD'], { capture: true });
-  const changedFiles = diffOut ? diffOut.split('\n').filter(Boolean) : [];
   let extraSchemaChanged = false;
-  if (isPull && previousState) {
+  const headShas: Record<number, string> = {};
+  let branchSha: string | undefined;
+
+  if (branch) {
+    console.log(`try-pr: fetching origin/main and origin/${branch}`);
+    await runChecked('git', ['-C', mainRepo, 'fetch', 'origin', 'main']);
+    await runChecked('git', ['-C', mainRepo, 'fetch', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`]);
+    branchSha = await runChecked('git', ['-C', mainRepo, 'rev-parse', `origin/${branch}`], { capture: true });
+    if (isPull && previousState?.branch === branch && previousState.branchSha) {
+      const prev = previousState.branchSha;
+      console.log(`  origin/${branch}: ${prev === branchSha ? `unchanged (${branchSha.slice(0, 7)})` : `${prev.slice(0, 7)} -> ${branchSha.slice(0, 7)}`}`);
+      if (prev !== branchSha) {
+        const pullDiff = await spawnOwned('git', ['-C', mainRepo, 'diff', '--name-only', `${prev}..${branchSha}`], { capture: true });
+        if (pullDiff.status === 0 && pullDiff.stdout.split('\n').some(line => line && isSchemaFile(line))) {
+          extraSchemaChanged = true;
+        }
+      }
+    }
+  } else {
+    console.log(`try-pr: fetching origin/main and ${prs.map(n => `PR #${n}`).join(', ')}`);
+    await runChecked('git', ['-C', mainRepo, 'fetch', 'origin', 'main']);
+    const entries: Array<{ pr: number; sha: string }> = [];
+    for (const pr of prs) {
+      await runChecked('git', ['-C', mainRepo, 'fetch', 'origin', `refs/pull/${pr}/head`]);
+      const sha = await runChecked('git', ['-C', mainRepo, 'rev-parse', 'FETCH_HEAD'], { capture: true });
+      headShas[pr] = sha;
+      entries.push({ pr, sha });
+      if (isPull && previousState?.headShas[pr]) {
+        const prev = previousState.headShas[pr];
+        console.log(`  PR #${pr}: ${prev === sha ? `unchanged (${sha.slice(0, 7)})` : `${prev.slice(0, 7)} -> ${sha.slice(0, 7)}`}`);
+      }
+    }
+    await ensurePreviewWorktree(mainRepo, previewDir);
+    const prSettings = ownSettingsFor(previewDir);
+    ensurePreviewUnlocked(prSettings.home);
+    const merged = mergePrCommits(previewDir, entries, 'origin/main');
+    if (!merged.ok) {
+      console.error(`try-pr: merge conflict while merging PR #${merged.pr} onto origin/main.`);
+      if (merged.conflicts.length > 0) {
+        console.error('Conflicting files:');
+        for (const file of merged.conflicts) console.error(`  - ${file}`);
+      } else if (merged.detail) {
+        console.error(merged.detail);
+      }
+      console.error('try-pr: aborted merge cleanly and left _preview detached at origin/main.');
+      return 1;
+    }
+  }
+
+  if (branch && branchSha) {
+    await ensurePreviewWorktree(mainRepo, previewDir);
+    ensurePreviewUnlocked(ownSettingsFor(previewDir).home);
+    checkoutPreviewBranch(previewDir, branchSha);
+  }
+  const settings = ownSettingsFor(previewDir);
+
+  const diffOut = await runChecked('git', ['-C', previewDir, 'diff', '--name-only', 'origin/main...HEAD'], { capture: true });
+  const changedFiles = diffOut ? diffOut.split('\n').filter(Boolean) : [];
+  if (!branch && isPull && previousState) {
     for (const pr of prs) {
       const oldSha = previousState.headShas[pr];
       const newSha = headShas[pr];
@@ -303,13 +329,14 @@ async function runPreview(options: {
     console.warn('');
   }
 
-  writePreviewState(previewDir, { prs, headShas, release });
+  writePreviewState(previewDir, branch ? { prs: [], headShas: {}, branch, branchSha, release } : { prs, headShas, release });
   await ensureWebDependencies(previewDir);
 
+  const sameTarget = samePreviewTarget(previousState, branch ? { branch } : { prs });
   const dbAction = decideDbAction({
     fresh,
     keepDb,
-    samePrSet: samePrSet(previousState?.prs, prs),
+    samePrSet: sameTarget,
     schemaChanged: summary.schemaFiles.length > 0 || extraSchemaChanged,
   });
   if (dbAction === 'wipe-fresh') {
@@ -321,13 +348,13 @@ async function runPreview(options: {
     console.log(`try-pr: wiped isolated profile (--fresh); starting empty at ${settings.home}`);
   } else if (dbAction === 'reseed') {
     const reasons: string[] = [];
-    if (!samePrSet(previousState?.prs, prs)) reasons.push('PR set changed');
+    if (!sameTarget) reasons.push(branch ? 'preview target changed' : 'PR set changed');
     if (summary.schemaFiles.length > 0 || extraSchemaChanged) reasons.push('schema/seed files changed');
     if (reasons.length === 0) reasons.push('default seeded reset');
     console.log(`try-pr: re-seeding isolated DB (${reasons.join(', ')})`);
     await runChecked(process.execPath, [join(previewDir, 'scripts', 'seed-dev.ts'), '--worktree', previewDir], { cwd: previewDir });
   } else {
-    console.log('try-pr: keeping existing isolated DB (--keep-db, same PR set, no schema changes)');
+    console.log('try-pr: keeping existing isolated DB (--keep-db, same target, no schema changes)');
   }
 
   return release ? launchRelease(previewDir, settings) : launchDebugHybrid(previewDir, settings);
@@ -448,11 +475,13 @@ function runStatus(previewDir: string): number {
   console.log(`Isolated profile: ${settings.home} (${existsSync(settings.home) ? 'present' : 'not created'})`);
   console.log(`Running status:   ${locks.length === 0 ? 'stopped / unlocked' : `RUNNING (${locks.join('; ')})`}`);
   console.log(`Ports:            backend=127.0.0.1:${settings.port}, vite=127.0.0.1:${deriveVitePort(settings.home)}`);
-  if (state && state.prs.length > 0) {
+  if (state?.branch) {
+    console.log(`Loaded branch:    origin/${state.branch}@${(state.branchSha ?? 'unknown').slice(0, 7)} (${state.release ? 'release' : 'debug'})`);
+  } else if (state && state.prs.length > 0) {
     const prList = state.prs.map(pr => `#${pr}@${(state.headShas[pr] ?? 'unknown').slice(0, 7)}`).join(', ');
     console.log(`Loaded PR(s):     ${prList} (${state.release ? 'release' : 'debug'})`);
   } else {
-    console.log('Loaded PR(s):     none');
+    console.log('Loaded preview:   none');
   }
   return 0;
 }
@@ -510,13 +539,13 @@ export async function main(argv: string[]): Promise<number> {
       return runReady(mainRepo, previewDir, command);
     case 'pull': {
       const state = readPreviewState(previewDir);
-      if (!state || state.prs.length === 0) {
-        throw new Error(`No active preview state found at ${join(previewDir, PREVIEW_STATE_FILE)}. Run "pnpm try-pr <pr1> ..." first.`);
+      if (!state || (!state.branch && state.prs.length === 0)) {
+        throw new Error(`No active preview state found at ${join(previewDir, PREVIEW_STATE_FILE)}. Run "pnpm try-pr <pr1> ..." or "pnpm try-pr --branch <name>" first.`);
       }
       return runPreview({
         mainRepo,
         previewDir,
-        prs: state.prs,
+        ...(state.branch ? { branch: state.branch } : { prs: state.prs }),
         release: command.release ?? state.release,
         fresh: command.fresh,
         keepDb: command.keepDb,
@@ -524,6 +553,16 @@ export async function main(argv: string[]): Promise<number> {
         isPull: true,
       });
     }
+    case 'branch':
+      return runPreview({
+        mainRepo,
+        previewDir,
+        branch: command.branch,
+        release: command.release,
+        fresh: command.fresh,
+        keepDb: command.keepDb,
+        dryRun: command.dryRun,
+      });
     case 'prs':
       return runPreview({
         mainRepo,
