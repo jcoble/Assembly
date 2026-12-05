@@ -85,11 +85,24 @@ jobs:
                 { filter: { property: 'Key', rich_text: { equals: key } }, page_size: 1 });
               return (r.results && r.results[0]) ? r.results[0].id : null;
             };
+            const pageTitle = (page) => {
+              const prop = page && page.properties && (page.properties.Name || Object.values(page.properties).find((p) => p && p.type === 'title'));
+              return (prop && Array.isArray(prop.title))
+                ? prop.title.map((t) => t.plain_text || (t.text && t.text.content) || '').join('').trim()
+                : '';
+            };
             // Resolve a hand-captured card by its "Task ID" unique_id number (TSK-<n> -> n).
             const findByTaskId = async (num) => {
               const r = await notion(`/data_sources/${DS}/query`, 'POST',
                 { filter: { property: 'Task ID', unique_id: { equals: num } }, page_size: 1 });
-              return (r.results && r.results[0]) ? r.results[0].id : null;
+              const page = r.results && r.results[0];
+              if (!page) return null;
+              const title = pageTitle(page);
+              const expectedPrefix = `[TSK-${num}] - `;
+              if (!title.startsWith(expectedPrefix)) {
+                core.warning(`Notion task TSK-${num} title "${title}" does not start with "${expectedPrefix}".`);
+              }
+              return page.id;
             };
             // Unique TSK-<n> ids referenced anywhere in the given texts (branch, title, body, commits).
             const tskRefs = (texts) => {

@@ -5,13 +5,14 @@
 // It reads the bench's state (bench.sh up). A provider failure is BLOCKED, never FAIL. Whatever happens, a run this
 // journey started is stopped and its end awaited before the sockets close.
 import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as ax from './ax.ts';
 import { startVideo, shot, type Video } from './record.ts';
 import { describe, openRows, type Row, type RowFeed } from './rows.ts';
 import { connectSocket } from './socket.ts';
 import { isLimit, providerBlock } from './verdict.ts';
+import { sliceVideo, type StepEntry } from './video-slice.ts';
 
 export type Agent = 'claude' | 'codex';
 export type Machine = 'local' | 'workbox-test';
@@ -47,12 +48,13 @@ export function benchState(path = process.env.BENCH_STATE): BenchState {
 
 const atomic = (file: string, text: string) => { writeFileSync(file + '.new', text); renameSync(file + '.new', file); };
 
-function report(name: string, result: Result, rows: Row[]): string {
+function report(name: string, result: Result, rows: Row[], chapterIndex = ''): string {
   const lines = [`# ${name}: ${result.case}`, '', `**${result.state}**${result.reason ? `: ${result.reason}` : ''}`, '', '## Steps', ''];
   for (const step of result.steps) {
     lines.push(`- ${step.ok ? 'ok  ' : 'FAIL'} ${step.what} (${(step.ms / 1000).toFixed(1)} s)`);
     if (step.seen) lines.push('', '```', step.seen, '```', '');
   }
+  if (chapterIndex.trim()) lines.push('', '## Video Chapters', '', chapterIndex.trim());
   lines.push('', '## Rows of the session', '', '```', ...rows.map(describe), '```');
   if (result.state === 'FAIL') lines.push('', 'Also here: fail.png (the window when it failed; for a failure before the session opened, the window as it was), app-log.txt, video.mp4.');
   return lines.join('\n') + '\n';
@@ -75,6 +77,12 @@ async function once(name: string, agent: Agent, machine: Machine, out: string, b
   let video: Video | undefined;
   let feed: RowFeed | undefined;
   let session: string | undefined;
+  const rawVideo = join(out, 'raw.mp4');
+  const finalVideo = join(out, 'video.mp4');
+  const stepsFile = join(out, 'steps.jsonl');
+  const chaptersFile = join(out, 'chapters.md');
+  const stepLog: StepEntry[] = [];
+  const flushSteps = () => atomic(stepsFile, stepLog.map(s => JSON.stringify(s)).join('\n') + (stepLog.length ? '\n' : ''));
   const interrupted = new Promise<never>((_, reject) => control.signal.addEventListener('abort', () => reject(new Failed('interrupted', 'the journey was stopped (signal)')), { once: true }));
   interrupted.catch(() => {});
   const j: Journey = {
@@ -98,13 +106,22 @@ async function once(name: string, agent: Agent, machine: Machine, out: string, b
     async expectGone(id, seconds = 15) { await ax.waitFor(id, false, false, seconds); },
     async step(what, act) {
       const started = Date.now();
+      const t0 = video?.startedAtMs ?? started;
+      const startMs = Math.max(0, started - t0);
+      const index = stepLog.length + 1;
       try {
         const value = await Promise.race([act(), interrupted]);
-        result.steps.push({ what, ok: true, ms: Date.now() - started });
+        const ended = Date.now();
+        result.steps.push({ what, ok: true, ms: ended - started });
+        stepLog.push({ index, label: what, ok: true, startMs, endMs: Math.max(startMs, ended - t0) });
+        flushSteps();
         return value;
       } catch (error) {
+        const ended = Date.now();
         const seen = error instanceof Failed ? error.seen : (error as Error).message;
-        result.steps.push({ what, ok: false, ms: Date.now() - started, seen });
+        result.steps.push({ what, ok: false, ms: ended - started, seen });
+        stepLog.push({ index, label: what, ok: false, startMs, endMs: Math.max(startMs, ended - t0) });
+        flushSteps();
         throw new Failed(what, seen);
       }
     },
@@ -114,7 +131,7 @@ async function once(name: string, agent: Agent, machine: Machine, out: string, b
     }
   };
   try {
-    video = await startVideo(join(out, 'video.mp4'), bench.display);
+    video = await startVideo(rawVideo, bench.display);
     await body(j);
   } catch (error) {
     const blocked = providerBlock(feed?.all() ?? []);
@@ -136,6 +153,23 @@ async function once(name: string, agent: Agent, machine: Machine, out: string, b
       } catch (error) { result.steps.push({ what: `stop run ${run} left going`, ok: false, ms: 0, seen: (error as Error).message }); }
     }
     await video?.stop();
+    flushSteps();
+    let chapterIndex = '';
+    if (video && existsSync(rawVideo)) {
+      try {
+        const sliced = await sliceVideo({
+          rawPath: rawVideo,
+          outPath: finalVideo,
+          stepsPath: stepLog.length > 0 ? stepsFile : undefined,
+          chaptersMdPath: chaptersFile,
+          maxSeconds: 120,
+        });
+        chapterIndex = sliced.chaptersMarkdown;
+        try { unlinkSync(rawVideo); } catch {}
+      } catch (err) {
+        chapterIndex = `_Video slicing failed (${(err as Error).message}); raw recording kept at \`raw.mp4\`._`;
+      }
+    }
     await feed?.close();
     await socket.close();
     process.off('SIGINT', stop); process.off('SIGTERM', stop);
@@ -144,7 +178,7 @@ async function once(name: string, agent: Agent, machine: Machine, out: string, b
       writeFileSync(join(out, 'app-log.txt'), log.subarray(logStart <= log.length ? logStart : 0));
     } catch {}
     atomic(join(out, 'result.json'), JSON.stringify(result, null, 2) + '\n');
-    atomic(join(out, 'report.md'), report(name, result, feed?.all() ?? []));
+    atomic(join(out, 'report.md'), report(name, result, feed?.all() ?? [], chapterIndex));
   }
   return result;
 }

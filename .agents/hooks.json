@@ -1,15 +1,36 @@
 {
   "assembly-safety-guards": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node ../scripts/hooks/agy-session-start.ts",
+        "timeout": 5
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ../scripts/hooks/agy-compaction-guard.ts",
+        "timeout": 5
+      }
+    ],
     "PreToolUse": [
       {
-        "matcher": "edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file|run_command",
+        "matcher": "edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file|run_command|call_mcp_tool|mcp_tool",
         "hooks": [
           {
             "type": "command",
             "command": "node ../scripts/hooks/agy-pre-tool.ts",
-            "timeout": 10
+            "timeout": 15
           }
         ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node ../scripts/hooks/agy-stop-guard.ts",
+        "timeout": 5
       }
     ]
   }

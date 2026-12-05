@@ -1,0 +1,83 @@
+# Standalone PR policy checks for ready pull requests: task ID, required description sections,
+# banned boilerplate rejection, and Google Drive proof URL enforcement for UI changes.
+name: PR policy
+
+on:
+  pull_request:
+    types: [opened, reopened, ready_for_review, edited, synchronize]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: pr-policy-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  policy:
+    if: ${{ !github.event.pull_request.draft && github.event.pull_request.user.login != 'dependabot[bot]' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        with:
+          script: |
+            const pr = context.payload.pull_request;
+            if (!pr || pr.draft || (pr.user && pr.user.login === 'dependabot[bot]')) {
+              core.info('Skipping PR policy check for draft or dependabot PR.');
+              return;
+            }
+
+            const title = pr.title || '';
+            const body = pr.body || '';
+            const errors = [];
+
+            if (!/\bTSK-\d+\b/i.test(`${title}\n${body}`)) {
+              errors.push('PR title or body must include a Notion task ID matching `TSK-<number>`.');
+            }
+
+            const requiredSections = [
+              'Summary',
+              'User Flow',
+              'Affected Providers',
+              'Tests Added',
+              'Verification',
+              'Not covered',
+            ];
+            for (const section of requiredSections) {
+              const escaped = section.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+              const headingRe = new RegExp(`^#{1,6}\\s+${escaped}(?:\\b|:|$)`, 'im');
+              if (!headingRe.test(body)) {
+                errors.push(`PR body is missing required section heading: \`## ${section}\`.`);
+              }
+            }
+
+            if (/Phone client \(not yet ported\)/i.test(body)) {
+              errors.push('PR body contains banned boilerplate "Phone client (not yet ported)". List specifically what this PR did not cover.');
+            }
+
+            const files = await github.paginate(github.rest.pulls.listFiles, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: pr.number,
+              per_page: 100,
+            });
+            const isUiFile = (f) =>
+              f.startsWith('web/src/') ||
+              f.startsWith('desktop/src/features/') ||
+              f.startsWith('desktop/src/components/') ||
+              f === 'desktop/src/main.rs';
+
+            const uiFiles = files.map((f) => f.filename || '').filter(isUiFile);
+            if (uiFiles.length > 0 && !/https?:\/\/drive\.google\.com\/\S+/i.test(body)) {
+              const sample = uiFiles.slice(0, 3).join(', ') + (uiFiles.length > 3 ? ', ...' : '');
+              errors.push(`PR modifies UI files (${sample}) and must include a Google Drive proof URL (https://drive.google.com/...) in the PR description.`);
+            }
+
+            if (errors.length > 0) {
+              for (const err of errors) core.error(err);
+              core.setFailed(`PR policy failed with ${errors.length} violation(s).`);
+              return;
+            }
+            core.info('PR policy checks passed.');
