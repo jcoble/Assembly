@@ -10,6 +10,7 @@ import {
   PREVIEW_STATE_FILE,
   PREVIEW_WEB_LOCK_FILE,
   checkPreviewLocks,
+  checkoutPreviewBranch,
   classifyChangedFiles,
   decideDbAction,
   deriveVitePort,
@@ -19,12 +20,16 @@ import {
   extractTaskId,
   findFreeLoopbackPort,
   mergePrCommits,
+  normalizeBranchName,
   ownSettingsFor,
   parseTryPrArgs,
+  readPreviewState,
   recoverPreviewWorktree,
   resolvePreviewDir,
   samePrSet,
+  samePreviewTarget,
   webLockStatus,
+  writePreviewState,
   writePreviewWebLock,
 } from './try-pr-lib.ts';
 
@@ -324,6 +329,18 @@ test('CLI arg parsing, task ID extraction, and Drive URL extraction', () => {
   });
   assert.throws(() => parseTryPrArgs(['42', '--fresh', '--keep-db']), /Cannot combine/);
   assert.throws(() => parseTryPrArgs(['--adopt', 'main']), /Invalid lane name/);
+  assert.deepEqual(parseTryPrArgs(['--branch', 'origin/jesse-test', '--fresh', '--dry-run']), {
+    kind: 'branch', branch: 'jesse-test', release: false, fresh: true, keepDb: false, dryRun: true,
+  });
+  assert.deepEqual(parseTryPrArgs(['--branch=preview/wave-1', '--release']), {
+    kind: 'branch', branch: 'preview/wave-1', release: true, fresh: false, keepDb: false, dryRun: false,
+  });
+  assert.equal(normalizeBranchName('refs/heads/jesse-test'), 'jesse-test');
+  assert.throws(() => parseTryPrArgs(['--branch', 'jesse-test', '241']), /Cannot combine --branch/);
+  assert.throws(() => parseTryPrArgs(['--branch', 'jesse-test', '--ready']), /Cannot combine --branch/);
+  assert.throws(() => parseTryPrArgs(['--branch', '../bad']), /Invalid branch name/);
+  assert.throws(() => parseTryPrArgs(['--branch', '-flag']), /Invalid branch name/);
+  assert.throws(() => parseTryPrArgs(['--branch', 'a b']), /Invalid branch name/);
 
   assert.equal(extractTaskId('feat: TSK-1761 unified loop', 'lane/other'), 'TSK-1761');
   assert.equal(extractTaskId('Unified loop', 'lane/tsk-1761-unified-workflow'), 'TSK-1761');
@@ -415,6 +432,59 @@ test('bench.sh --peek fails fast without screen-relay and down() sends SIGINT to
       if (fakeClip.exitCode === null) fakeClip.kill('SIGKILL');
       if (fakePeek.exitCode === null) fakePeek.kill('SIGKILL');
     }
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('--branch preview detaches cleanly at branch ref, preserves warm caches/stamps, and triggers DB re-seed on target switch', () => {
+  const base = mkTmp('try-pr-branch-');
+  const originBare = join(base, 'origin.git');
+  const mainRepo = join(base, 'main');
+  const previewDir = join(base, '_preview');
+  try {
+    mkdirSync(originBare);
+    git(originBare, ['init', '--bare', '-q']);
+    git(base, ['clone', '-q', originBare, mainRepo]);
+    git(mainRepo, ['checkout', '-q', '-b', 'main']);
+    writeFileSync(join(mainRepo, '.gitignore'), 'target/\n');
+    writeFileSync(join(mainRepo, 'app.txt'), 'main\n');
+    git(mainRepo, ['add', '.']);
+    git(mainRepo, ['commit', '-q', '-m', 'base']);
+    git(mainRepo, ['push', '-q', '-u', 'origin', 'main']);
+
+    git(mainRepo, ['checkout', '-q', '-b', 'jesse-test', 'main']);
+    writeFileSync(join(mainRepo, 'app.txt'), 'combined preview\n');
+    git(mainRepo, ['add', '.']);
+    git(mainRepo, ['commit', '-q', '-m', 'combined preview']);
+    const branchSha = git(mainRepo, ['rev-parse', 'HEAD']);
+    git(mainRepo, ['push', '-q', '-u', 'origin', 'jesse-test']);
+
+    git(mainRepo, ['checkout', '-q', 'main']);
+    git(mainRepo, ['worktree', 'add', '-q', '--detach', previewDir, 'origin/main']);
+    mkdirSync(join(previewDir, 'target'), { recursive: true });
+    writeFileSync(join(previewDir, 'target', 'warm.bin'), 'keep-me');
+    writeFileSync(join(previewDir, PREVIEW_WEB_LOCK_FILE), 'lock-hash\n');
+    writeFileSync(join(previewDir, 'junk.txt'), 'delete-me');
+
+    checkoutPreviewBranch(previewDir, branchSha);
+    assert.equal(git(previewDir, ['rev-parse', 'HEAD']), branchSha);
+    assert.equal(git(previewDir, ['branch', '--show-current']), '');
+    assert.equal(readFileSync(join(previewDir, 'app.txt'), 'utf8'), 'combined preview\n');
+    assert.equal(existsSync(join(previewDir, 'junk.txt')), false);
+    assert.equal(existsSync(join(previewDir, PREVIEW_WEB_LOCK_FILE)), true);
+    assert.equal(readFileSync(join(previewDir, 'target', 'warm.bin'), 'utf8'), 'keep-me');
+
+    writePreviewState(previewDir, { prs: [], headShas: {}, branch: 'jesse-test', branchSha, release: false });
+    const loaded = readPreviewState(previewDir);
+    assert.deepEqual(loaded, { prs: [], headShas: {}, branch: 'jesse-test', branchSha, release: false });
+
+    assert.equal(samePreviewTarget(loaded, { branch: 'jesse-test' }), true);
+    assert.equal(samePreviewTarget(loaded, { branch: 'other-wave' }), false);
+    assert.equal(samePreviewTarget(loaded, { prs: [241] }), false);
+    assert.equal(decideDbAction({ fresh: false, keepDb: true, samePrSet: samePreviewTarget(loaded, { branch: 'jesse-test' }), schemaChanged: false }), 'keep');
+    assert.equal(decideDbAction({ fresh: false, keepDb: true, samePrSet: samePreviewTarget(loaded, { prs: [241] }), schemaChanged: false }), 'reseed');
+    assert.equal(decideDbAction({ fresh: false, keepDb: true, samePrSet: samePreviewTarget(loaded, { branch: 'other-wave' }), schemaChanged: false }), 'reseed');
   } finally {
     rmSync(base, { recursive: true, force: true });
   }
