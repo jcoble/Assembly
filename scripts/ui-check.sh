@@ -157,9 +157,16 @@ case "${1:-}" in
     chmod 700 "$home/runtime"
     # The backend home needs the providers; the adapters install once into this lane's DATA.
     # ASSEMBLY_LOCAL_ADAPTERS, when set (scripts/bench.sh), is a locally built bundle to install instead of the release.
+    run_agents_file() {
+      if [ "$mode" = fresh ] && [ -z "${ASSEMBLY_WANT_PROVIDERS+x}" ]; then
+        ASSEMBLY_WANT_PROVIDERS="" dotnet/scripts/agents-file.sh "$@"
+      else
+        dotnet/scripts/agents-file.sh "$@"
+      fi
+    }
     if [ -n "${ASSEMBLY_LOCAL_ADAPTERS:-}" ]; then
-      dotnet/scripts/agents-file.sh "$DATA/adapters" "$profile/agents.json" "$ASSEMBLY_LOCAL_ADAPTERS"
-    elif ! dotnet/scripts/agents-file.sh "$DATA/adapters" "$profile/agents.json"; then
+      run_agents_file "$DATA/adapters" "$profile/agents.json" "$ASSEMBLY_LOCAL_ADAPTERS"
+    elif ! run_agents_file "$DATA/adapters" "$profile/agents.json"; then
       echo "ui-check: no compatible published adapter release; building local bundle" >&2
       versions=$(node scripts/package-adapters.ts resolve)
       local_adapters=$DATA/local-adapters/$(printf '%s' "$versions" | sha256sum | cut -c1-16)
@@ -173,7 +180,7 @@ case "${1:-}" in
         fi
         mv -- "$adapters_stage" "$local_adapters"
       fi
-      dotnet/scripts/agents-file.sh "$DATA/adapters" "$profile/agents.json" "$local_adapters"
+      run_agents_file "$DATA/adapters" "$profile/agents.json" "$local_adapters"
     fi
     # The backend token goes in TOKEN_FILE, where scripts/bench.sh and the other scripts read it.
     lane_config=$(mktemp "$home/backend/lane.json.XXXXXX")

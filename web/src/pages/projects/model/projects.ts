@@ -4,7 +4,8 @@
  */
 
 import type { ProjectRecord } from '@/entities/project';
-import { formatAge, toEpochMs } from '@/shared/lib';
+import { formatAge, toEpochMs } from '../../../shared/lib/relativeTime.ts';
+import { getLocalMachineLabel } from '../../../shared/lib/localMachineLabel.ts';
 
 export interface ProjectMachineProfile {
   id: string;
@@ -86,9 +87,10 @@ export function projectLastUsedLabel(lastUsedAt: number | null | undefined, now:
 
 export function projectMachineLabel(
   machine: string,
-  profiles: readonly { id: string; name: string }[]
+  profiles: readonly { id: string; name: string }[],
+  localLabel = getLocalMachineLabel()
 ): string {
-  if (machine === 'local') return 'This Mac';
+  if (machine === 'local') return localLabel;
   return profiles.find((profile) => profile.id === machine)?.name ?? machine ?? 'Remote machine';
 }
 

@@ -35,6 +35,20 @@ public sealed partial class SessionRegistry : IProviderAdapters
         await owned.Adapter.RetireAsync(owned.Running, null);
     }
 
+    public async Task<bool> RetireProviderIfIdleAsync(string provider, CancellationToken ct) =>
+        !_adapters.TryGetValue(provider, out var adapter) || await adapter.RetireIfIdleAsync(ct);
+
+    public bool HasLiveAdapterWork(string provider) =>
+        _adapters.TryGetValue(provider, out var adapter) && adapter.HasLiveWork();
+
+    public IReadOnlyList<string> PinnedAdapterPaths()
+    {
+        var paths = new List<string>();
+        foreach (var adapter in _adapters.Values)
+            paths.AddRange(adapter.ActiveBundlePaths());
+        return paths;
+    }
+
     private sealed class Capture(SessionRegistry owner, SharedAdapter adapter, RunningAdapter running) : ProviderAdapterCapture
     {
         public SessionRegistry Owner { get; } = owner;

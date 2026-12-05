@@ -20,9 +20,17 @@
     machine: string;
     provider: string;
     providerName: string;
+    customPathMissing?: boolean;
+    onResetCustomPath?: () => void;
   }
 
-  let { machine, provider, providerName }: Props = $props();
+  let {
+    machine,
+    provider,
+    providerName,
+    customPathMissing = false,
+    onResetCustomPath
+  }: Props = $props();
 
   const readScope = createAbortScope();
   const saveScope = createAbortScope();
@@ -181,14 +189,41 @@
           <span class="text-[11.5px] text-[var(--color-text-3)]">
             Executable used for {providerName} on this machine.
           </span>
+          {#if customPathMissing}
+            <span class="text-[11.5px] font-medium text-[var(--color-attention)]">
+              Configured binary path missing
+            </span>
+          {/if}
         </div>
-        <Input
-          id={`binary-${provider}`}
-          bind:value={binaryPath}
-          placeholder="Auto-detected on PATH"
-          disabled={saving}
-          class="h-8 font-mono text-[12px] sm:w-[250px]"
-        />
+        <div class="flex items-center gap-1.5 sm:justify-end">
+          <Input
+            id={`binary-${provider}`}
+            bind:value={binaryPath}
+            placeholder="Auto-detected on PATH"
+            disabled={saving}
+            class="h-8 font-mono text-[12px] sm:w-[250px] {customPathMissing
+              ? 'border-amber-400/70 focus-visible:border-amber-400'
+              : ''}"
+          />
+          {#if customPathMissing}
+            <Button
+              variant="secondary"
+              size="xs"
+              disabled={saving}
+              onclick={() => {
+                if (onResetCustomPath) {
+                  onResetCustomPath();
+                } else {
+                  binaryPath = '';
+                  void handleSave();
+                }
+              }}
+              data-testid={`reset-binary-path-${provider}`}
+            >
+              Reset
+            </Button>
+          {/if}
+        </div>
       </div>
 
       <div class="flex flex-col gap-2 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between">

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { providerDirectoryStore } from '@/entities/provider';
+  import { providerDirectoryStore, providerOpsStore } from '@/entities/provider';
   import { createAbortScope } from '@/shared/lib';
   import { Button } from '@/shared/ui/button';
   import { Chip } from '@/shared/ui/chip';
@@ -13,9 +13,10 @@
 
   let {
     profileId = undefined,
-    machineName = 'This Mac',
+    machineName = undefined,
     providerId = undefined
   }: { profileId?: string; machineName?: string; providerId?: string } = $props();
+  const resolvedMachineName = $derived(machineName ?? providerOpsStore.localMachineLabel);
   const cliState = $state<CliUpdateState>({
     checking: false,
     updating: null,
@@ -45,7 +46,7 @@
   {#if providerId}
     <div class="flex w-full flex-wrap items-center justify-between gap-2">
       <span class="text-[12px] font-medium text-[var(--color-text-2)]">
-        CLI · {machineName}
+        CLI · {resolvedMachineName}
       </span>
       <Button
         variant="secondary"
@@ -61,7 +62,7 @@
       </Button>
     </div>
   {:else}
-    <span class="text-[12px]">Provider CLIs · {machineName}</span>
+    <span class="text-[12px]">Provider CLIs · {resolvedMachineName}</span>
     <Button
       variant="secondary"
       size="sm"

@@ -7,6 +7,11 @@ export type {
 } from './svelteElementProps';
 export { createAbortScope, type AbortScope } from './abortScope.ts';
 export {
+  detectDefaultLocalMachineLabel,
+  getLocalMachineLabel,
+  setLocalMachineLabel
+} from './localMachineLabel.ts';
+export {
   formatClockTime,
   formatFullDateTime,
   formatFullTime,

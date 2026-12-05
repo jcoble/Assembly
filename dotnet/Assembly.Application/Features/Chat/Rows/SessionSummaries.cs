@@ -51,6 +51,13 @@ public sealed class SessionSummaries
     /// <summary>Whether any session has a run open: what holds App Nap.</summary>
     public bool AnyRunOpen => Volatile.Read(ref _current).Values.Any(summary => summary.RunId is not null);
 
+    /// <summary>Whether any session matching <paramref name="match"/> has a run open (scopes App Nap / quit checks to local runs).</summary>
+    public bool AnyRunOpenWhere(Func<string, bool> match) =>
+        Volatile.Read(ref _current).Any(pair => pair.Value.RunId is not null && match(pair.Key));
+
+    /// <summary>Point-in-time read-only snapshot of all tracked session summaries.</summary>
+    public IReadOnlyDictionary<string, SessionSummary> Snapshot() => Volatile.Read(ref _current);
+
     /// <summary>Takes in the session's newly saved rows. True if its summary changed. Only under the hub's lock.</summary>
     internal bool Apply(string sessionId, IReadOnlyList<StoredRow> rows)
     {

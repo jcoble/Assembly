@@ -191,8 +191,11 @@ impl NewSessionForm {
         // While the agents, folder or settings load, a send is kept and goes once they arrive.
         let loading = self.backend_connected
             && (self.loading || self.discovering || self.location_read.is_some());
+        let blocked_hint = (self.backend_connected && !self.loading && self.agents.is_empty())
+            .then(|| self.missing_provider_prompt());
         self.start_composer.update(cx, |composer, cx| {
             composer.set_start_loading(loading);
+            composer.set_start_blocked_hint(blocked_hint);
             composer.set_start_state(ready, false, None, cx)
         });
     }

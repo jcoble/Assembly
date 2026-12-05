@@ -12,3 +12,11 @@ export {
   type ProviderSignInOperation
 } from './model/providerRecord';
 export { providerDirectoryStore } from './model/providerDirectoryStore.svelte';
+export { providerOpsStore } from './model/providerOpsStore.svelte';
+export {
+  hostOpKey,
+  isOpActive,
+  isOpFailed,
+  type BatchSignInSummary,
+  type ProviderOpsSnapshot
+} from './model/providerOpsModel';

@@ -35,6 +35,20 @@ internal sealed class RemoteReleaseJobs(RemoteReleaseInstall install,
     public Task InstallAsync(string machine, Action<string> progress, CancellationToken ct, bool keepAdapters = false) =>
         WaitedAsync(machine, progress, async (saved, phase, stop) => await install.InstallLatestAsync(saved, phase, stop, keepAdapters), ct);
 
+    internal async Task<StagedRemoteRelease> StageAsync(string machine, Action<string> progress, CancellationToken ct, bool keepAdapters = false)
+    {
+        StagedRemoteRelease? result = null;
+        await WaitedAsync(machine, progress, async (saved, phase, stop) =>
+        {
+            result = await install.StageLatestAsync(saved, phase, stop, keepAdapters);
+            return null;
+        }, ct, reconnectAfter: false);
+        return result!;
+    }
+
+    internal Task ApplyStagedAsync(string machine, StagedRemoteRelease staged, Action<string> progress, CancellationToken ct, bool keepAdapters = false, string? wantProviders = null) =>
+        WaitedAsync(machine, progress, async (saved, phase, stop) => await install.ApplyStagedAsync(saved, staged, phase, stop, keepAdapters, wantProviders), ct, reconnectAfter: true);
+
     public Task UpdateToolsAsync(string? machine, ToolsBehind tools, Action<string> progress, CancellationToken ct)
     {
         if (machine is not null)
@@ -44,7 +58,7 @@ internal sealed class RemoteReleaseJobs(RemoteReleaseInstall install,
 
     public Task<PublishedVersions> PublishedAsync(CancellationToken ct) => feed?.PublishedAsync(ct) ?? Task.FromResult(new PublishedVersions(null, null, null));
 
-    private async Task WaitedAsync(string machine, Action<string> progress, Func<SavedMachine, Action<string>, CancellationToken, Task<RemoteReleaseReceipt?>> act, CancellationToken ct)
+    private async Task WaitedAsync(string machine, Action<string> progress, Func<SavedMachine, Action<string>, CancellationToken, Task<RemoteReleaseReceipt?>> act, CancellationToken ct, bool reconnectAfter = true)
     {
         var saved = profile(machine, ct) ?? throw new CallFailed("Unknown remote machine.", "unknown_machine");
         var id = Guid.NewGuid();
@@ -56,18 +70,18 @@ internal sealed class RemoteReleaseJobs(RemoteReleaseInstall install,
             entry = new(new(machine, "running", null, null)) { Progress = progress };
             _entries.Add(id, entry);
         }
-        await Run(entry, saved, act, ct);
+        await Run(entry, saved, act, ct, reconnectAfter);
         ct.ThrowIfCancellationRequested();
         if (entry.Job.State == "failed") throw new CallFailed(entry.Job.Message ?? "The install failed.", entry.Job.ErrorCode ?? "install_failed");
     }
 
-    private async Task Run(Entry entry, SavedMachine machine, Func<SavedMachine, Action<string>, CancellationToken, Task<RemoteReleaseReceipt?>> act, CancellationToken hostStop)
+    private async Task Run(Entry entry, SavedMachine machine, Func<SavedMachine, Action<string>, CancellationToken, Task<RemoteReleaseReceipt?>> act, CancellationToken hostStop, bool reconnectAfter)
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(entry.Cancel.Token, hostStop);
         try
         {
             await act(machine, phase => entry.Progress?.Invoke(phase), linked.Token);
-            await connect(machine.Name, linked.Token);
+            if (reconnectAfter) await connect(machine.Name, linked.Token);
             Change(entry, job => job with { State = "succeeded" });
         }
         catch (OperationCanceledException) { Change(entry, job => job with { State = "cancelled", ErrorCode = "cancelled" }); }

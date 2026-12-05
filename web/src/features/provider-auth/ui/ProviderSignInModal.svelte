@@ -34,6 +34,7 @@
       <ProviderSignInPanel
         {target}
         autoCheck={true}
+        autoStart={true}
         onSignedIn={() => {
           notifyProviderSignedIn();
         }}

@@ -1,7 +1,7 @@
 <!--
   RemoteConnections.svelte — Clean Settings → Connections surface:
-  This Mac (phone pairing) + streamlined Saved Machines (`Name · status · Connect switch · ⋯ menu`)
-  paired with the auto-SSH ⌘1..⌘9 AddMachineModal.
+  Local computer (phone pairing) + streamlined Saved Machines (`Name · status · Connect switch · ⋯ menu`)
+  paired with the auto-SSH ⌘1..⌘9 AddMachineModal and Tier 3 RemoteUninstallModal.
 -->
 <script lang="ts">
   import { untrack } from 'svelte';
@@ -14,7 +14,9 @@
   import Server from '@lucide/svelte/icons/server';
   import Smartphone from '@lucide/svelte/icons/smartphone';
   import Trash2 from '@lucide/svelte/icons/trash-2';
+  import Unplug from '@lucide/svelte/icons/unplug';
   import { isMachineConnected, machineDirectoryStore } from '@/entities/machine';
+  import { providerOpsStore } from '@/entities/provider';
   import {
     cancelMachineUpdates,
     checkMachineUpdates,
@@ -28,6 +30,7 @@
   import { createAbortScope, presentError } from '@/shared/lib';
   import { Button } from '@/shared/ui/button';
   import { Chip } from '@/shared/ui/chip';
+  import * as DropdownMenu from '@/shared/ui/dropdown-menu';
   import { EmptyState } from '@/shared/ui/empty-state';
   import { Switch } from '@/shared/ui/switch';
   import { WorkingSpinner } from '@/shared/ui/working-spinner';
@@ -40,17 +43,19 @@
   } from '../model/remoteMachineEdits';
   import type { PhoneTarget } from '../model/phonePairing';
   import PairPhonePanel from './PairPhonePanel.svelte';
+  import RemoteUninstallModal from './RemoteUninstallModal.svelte';
 
   const scope = createAbortScope();
   $effect(() => untrack(() => () => scope.dispose()));
 
-  let openMenuFor = $state<string | null>(null);
   let confirmingRemove = $state<string | null>(null);
+  let uninstallingMachine = $state<string | null>(null);
   let busyKey = $state<string | null>(null);
   let statusNotice = $state<{ about: string | null; text: string } | null>(null);
   let errorNotice = $state<{ about: string | null; text: string } | null>(null);
   let pairingTarget = $state<PhoneTarget | null>(null);
 
+  const localLabel = $derived(providerOpsStore.localMachineLabel);
   const remoteMachines = $derived(
     machineDirectoryStore.list.filter(
       (machine) => !machine.local && machine.kind !== 'local' && Boolean(machine.name)
@@ -59,9 +64,9 @@
   const connectedRemotes = $derived(remoteMachines.filter(isMachineConnected));
   const phoneTargets = $derived<PhoneTarget[]>([
     ...connectedRemotes.map((machine) => ({ name: machine.name, machine: machine.name })),
-    { name: 'This Mac' }
+    { name: localLabel }
   ]);
-  const defaultPhoneTarget = $derived<PhoneTarget>(phoneTargets[0] ?? { name: 'This Mac' });
+  const defaultPhoneTarget = $derived<PhoneTarget>(phoneTargets[0] ?? { name: localLabel });
   const isBusy = $derived(busyKey !== null);
 
   async function runRowAction(
@@ -116,7 +121,6 @@
   }
 
   async function handleCheckUpdates(machineName: string): Promise<void> {
-    openMenuFor = null;
     await runRowAction(
       `check:${machineName}`,
       machineName,
@@ -129,7 +133,6 @@
   }
 
   async function handleInstall(machineName: string): Promise<void> {
-    openMenuFor = null;
     await runRowAction(
       `install:${machineName}`,
       machineName,
@@ -142,7 +145,6 @@
   }
 
   async function handleUpdateBehind(machineName: string): Promise<void> {
-    openMenuFor = null;
     await runRowAction(
       `update:${machineName}`,
       machineName,
@@ -159,7 +161,7 @@
       `cancel-update:${machineName}`,
       machineName,
       async (signal) => {
-        await cancelMachineUpdates({ signal });
+        await cancelMachineUpdates({ machine: machineName, signal });
       },
       `Cancelled update on ${machineName}.`,
       `Couldn't cancel update`
@@ -180,19 +182,8 @@
   }
 </script>
 
-<svelte:window
-  onkeydown={(event) => {
-    if (openMenuFor && event.key === 'Escape') {
-      openMenuFor = null;
-    }
-  }}
-  onpointerdown={() => {
-    if (openMenuFor) openMenuFor = null;
-  }}
-/>
-
 <div class="flex flex-col divide-y divide-border/70" data-testid="remote-connections-panel">
-  <!-- This Mac -->
+  <!-- Local computer -->
   <div class="flex flex-wrap items-center justify-between gap-2 p-4" data-testid="local-machine-row">
     <div class="flex min-w-0 flex-1 items-center gap-3">
       <span class="bg-secondary inline-flex size-8 shrink-0 items-center justify-center rounded-lg">
@@ -200,7 +191,7 @@
       </span>
       <div class="flex min-w-0 flex-col gap-0.5">
         <div class="flex items-center gap-2">
-          <h4 class="text-[13.5px] font-semibold">This Mac</h4>
+          <h4 class="text-[13.5px] font-semibold">{localLabel}</h4>
           <Chip tone="good">Local</Chip>
         </div>
         <p class="text-muted-foreground text-[12px]">
@@ -220,11 +211,11 @@
         <div class="flex items-center gap-2">
           <h4 class="text-[13.5px] font-semibold">Phone</h4>
           <Chip tone="neutral">
-            {connectedRemotes.length > 0 ? `Routes via ${defaultPhoneTarget.name}` : 'Routes via This Mac'}
+            {connectedRemotes.length > 0 ? `Routes via ${defaultPhoneTarget.name}` : `Routes via ${localLabel}`}
           </Chip>
         </div>
         <p class="text-muted-foreground text-[12px]">
-          Stay connected to builds and answer prompts on mobile. Pairs with your remote host when available so remote sessions keep running even if your Mac sleeps.
+          Stay connected to builds and answer prompts on mobile. Pairs with your remote host when available so remote sessions keep running even if your computer sleeps.
         </p>
       </div>
     </div>
@@ -332,59 +323,62 @@
                   onCheckedChange={(next) => void handleToggleConnect(machine.name, next)}
                 />
 
-                <!-- Overflow ⋯ menu -->
-                <div class="relative" role="group" onpointerdown={(event) => event.stopPropagation()}>
-                  <button
-                    type="button"
+                <!-- Overflow ⋯ menu (consistent across connected & offline remotes) -->
+                <DropdownMenu.Root>
+                  <DropdownMenu.Trigger
                     class="text-muted-foreground hover:bg-accent/60 hover:text-foreground inline-flex size-7 items-center justify-center rounded-lg transition-colors"
                     aria-label={`More actions for ${machine.name}`}
-                    aria-expanded={openMenuFor === machine.name}
-                    onclick={() => (openMenuFor = openMenuFor === machine.name ? null : machine.name)}
+                    data-testid={`remote-more-btn-${machine.name}`}
                   >
                     <MoreHorizontal class="size-4" aria-hidden="true" />
-                  </button>
-
-                  {#if openMenuFor === machine.name}
-                    <div
-                      class="border-border bg-popover absolute right-0 top-[calc(100%+4px)] z-50 flex min-w-[172px] flex-col gap-0.5 rounded-lg border p-1 shadow-lg"
-                      role="menu"
-                    >
-                      <button
-                        type="button"
-                        role="menuitem"
-                        class="hover:bg-accent flex items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[12px]"
+                  </DropdownMenu.Trigger>
+                  <DropdownMenu.Content align="end" class="w-auto min-w-[230px]">
+                    {#if connected}
+                      <DropdownMenu.Item
                         disabled={isBusy || machine.updating}
-                        onclick={() => void handleCheckUpdates(machine.name)}
+                        onSelect={() => void handleCheckUpdates(machine.name)}
                       >
-                        <RefreshCw class="size-3.5" aria-hidden="true" />Check remote updates
-                      </button>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        class="hover:bg-accent flex items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[12px]"
-                        onclick={() => {
-                          openMenuFor = null;
-                          addMachineModalStore.open(machine.name);
-                        }}
+                        <RefreshCw class="size-3.5" aria-hidden="true" />Check for updates
+                      </DropdownMenu.Item>
+                    {:else}
+                      <DropdownMenu.Item
+                        disabled={isBusy || machine.updating}
+                        onSelect={() => void handleToggleConnect(machine.name, true)}
                       >
-                        <Pencil class="size-3.5" aria-hidden="true" />Edit connection
-                      </button>
-                      <div class="bg-border/70 my-1 h-px"></div>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        class="text-destructive hover:bg-destructive/15 flex items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[12px]"
-                        onclick={() => {
-                          openMenuFor = null;
-                          confirmingRemove = confirmingRemove === machine.name ? null : machine.name;
-                          errorNotice = null;
-                        }}
+                        <RefreshCw class="size-3.5" aria-hidden="true" />Check connection
+                      </DropdownMenu.Item>
+                    {/if}
+                    <DropdownMenu.Item onSelect={() => addMachineModalStore.open(machine.name)}>
+                      <Pencil class="size-3.5" aria-hidden="true" />Edit connection
+                    </DropdownMenu.Item>
+                    {#if connected}
+                      <DropdownMenu.Item
+                        disabled={isBusy}
+                        onSelect={() => void handleToggleConnect(machine.name, false)}
                       >
-                        <Trash2 class="size-3.5" aria-hidden="true" />Remove
-                      </button>
-                    </div>
-                  {/if}
-                </div>
+                        <Unplug class="size-3.5" aria-hidden="true" />Disconnect
+                      </DropdownMenu.Item>
+                    {/if}
+                    <DropdownMenu.Separator />
+                    <DropdownMenu.Item
+                      variant="destructive"
+                      onSelect={() => {
+                        errorNotice = null;
+                        uninstallingMachine = machine.name;
+                      }}
+                    >
+                      <Trash2 class="size-3.5" aria-hidden="true" />Uninstall Assembly from Remote…
+                    </DropdownMenu.Item>
+                    <DropdownMenu.Item
+                      onSelect={() => {
+                        confirmingRemove = confirmingRemove === machine.name ? null : machine.name;
+                        errorNotice = null;
+                      }}
+                    >
+                      <Trash2 class="size-3.5" aria-hidden="true" />Remove machine from list only
+                    </DropdownMenu.Item>
+                  </DropdownMenu.Content>
+                </DropdownMenu.Root>
               </div>
             </div>
 
@@ -407,9 +401,9 @@
                 class="border-destructive/40 bg-destructive/10 flex flex-col gap-2 rounded-md border p-2.5"
                 role="alert"
               >
-                <p class="text-[12px] font-medium">Remove {machine.name}?</p>
+                <p class="text-[12px] font-medium">Remove {machine.name} from Assembly list?</p>
                 <p class="text-muted-foreground text-[12px] leading-[1.4]">
-                  Assembly will forget this connection and clear its local cached history. The remote
+                  Assembly will forget this connection locally and clear its local cached history. The remote
                   computer itself is untouched.
                 </p>
                 <div class="flex items-center justify-end gap-2">
@@ -447,6 +441,9 @@
         {/each}
       </div>
     {/if}
+    {#if statusNotice && statusNotice.about && !remoteMachines.some((m) => m.name === statusNotice?.about)}
+      <p class="text-muted-foreground text-[12px]" role="status">{statusNotice.text}</p>
+    {/if}
   </div>
 </div>
 
@@ -455,4 +452,12 @@
   targets={phoneTargets}
   onSelectTarget={(next) => (pairingTarget = next)}
   onClose={() => (pairingTarget = null)}
+/>
+
+<RemoteUninstallModal
+  machineName={uninstallingMachine}
+  onClose={() => (uninstallingMachine = null)}
+  onCompleted={(summary) => {
+    statusNotice = { about: uninstallingMachine, text: summary };
+  }}
 />

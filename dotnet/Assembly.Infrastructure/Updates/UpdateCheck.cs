@@ -44,7 +44,9 @@ internal static class UpdateCheck
         foreach (var cli in installed?.Clis ?? [])
         {
             var want = wanted.Clis.GetValueOrDefault(cli.Family);
-            yield return new("cli", cli.Family, cli.Version, want, cli.Version is null || want is null ? UpdateItem.Unknown : Newer(cli.Version, want));
+            yield return new("cli", cli.Family, cli.Version, want,
+                cli.Version is null || want is null ? UpdateItem.Unknown : Newer(cli.Version, want),
+                ManagedBy: cli.Manager);
         }
     }
 

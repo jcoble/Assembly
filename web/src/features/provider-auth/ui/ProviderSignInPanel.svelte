@@ -1,32 +1,28 @@
 <!--
   ProviderSignInPanel.svelte — Reusable 1-click in-app provider sign-in surface.
-  Auto-checks lazily (0% idle CPU when cached), runs the backend's recommended default
-  sign-in method in 1 click, and tucks alternate methods under "Other sign-in options".
-  Zero timers, zero raw Promises, zero provider-name branches.
+  Supports optional `autoStart` (modal 1-click entry landing directly on challenge/code),
+  remote SSH drop detection & reconnect recovery, zero timers, and zero provider-name branches.
 -->
 <script lang="ts">
   import { untrack } from 'svelte';
-  import Check from '@lucide/svelte/icons/check';
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
-  import Copy from '@lucide/svelte/icons/copy';
-  import ExternalLink from '@lucide/svelte/icons/external-link';
   import LogIn from '@lucide/svelte/icons/log-in';
   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
+  import WifiOff from '@lucide/svelte/icons/wifi-off';
   import X from '@lucide/svelte/icons/x';
+  import { isMachineConnected, machineDirectoryStore } from '@/entities/machine';
   import { providerDirectoryStore } from '@/entities/provider';
   import {
-    acknowledgeProviderUrl,
+    connectMachine,
     fetchProviderChallenge,
     isSocketAbort,
-    submitProviderCode,
+    socketConnectionStore,
     type ProviderChallengeDto
   } from '@/shared/api';
   import { createAbortScope, presentError } from '@/shared/lib';
-  import { openExternalUrl } from '@/shared/native-host';
   import { Button } from '@/shared/ui/button';
   import { Chip } from '@/shared/ui/chip';
-  import { Input } from '@/shared/ui/input';
   import { WorkingSpinner } from '@/shared/ui/working-spinner';
   import {
     defaultSignInMethodId,
@@ -35,39 +31,56 @@
     runnableSignInMethods,
     type ProviderSignInTarget
   } from '../model/providerSignInTypes';
+  import ProviderSignInChallenge from './ProviderSignInChallenge.svelte';
 
   interface Props {
     target: ProviderSignInTarget;
     /** Lazily checks once on mount if no cached probe exists yet (defaults to true). */
     autoCheck?: boolean;
+    /** Automatically triggers `startSignIn` once when `needs_sign_in` is ready (never after user Cancel). */
+    autoStart?: boolean;
     /** Shows a manual Re-check button (tucked into Advanced / Power Drawer only). */
     showRecheck?: boolean;
     /** Fired once per sign-in operation that transitions to `signed_in`. */
     onSignedIn?: () => void;
   }
 
-  let { target, autoCheck = true, showRecheck = false, onSignedIn }: Props = $props();
+  let {
+    target,
+    autoCheck = true,
+    autoStart = false,
+    showRecheck = false,
+    onSignedIn
+  }: Props = $props();
 
   const commandScope = createAbortScope();
   const challengeScope = createAbortScope();
-  const inputScope = createAbortScope();
 
   let selectedMethodId = $state<string | null>(null);
   let showOtherMethods = $state(false);
   let retainedOperationId = $state<string | null>(null);
-  let busyCommand = $state<'check' | 'start' | 'cancel' | null>(null);
+  let busyCommand = $state<'check' | 'start' | 'cancel' | 'reconnect' | null>(null);
   let challenge = $state<ProviderChallengeDto | null>(null);
-  let openedChallengeKey = $state<string | null>(null);
-  let copiedChallengeKey = $state<string | null>(null);
-  let openingLink = $state(false);
-  let codeValue = $state('');
-  let submittingCode = $state(false);
   let errorMessage = $state('');
   let announcedOperationId = $state<string | null>(null);
+  let autoStartedTargetKey = $state<string | null>(null);
+  let userCancelledTargetKey = $state<string | null>(null);
 
   const targetKey = $derived(
     `${target.machine}::${target.providerTargetId}::${target.accountContext}`
   );
+
+  const isRemoteTarget = $derived(
+    Boolean(target.machine) && target.machine !== socketConnectionStore.localEngineMachine
+  );
+  const remoteMachine = $derived(
+    isRemoteTarget
+      ? (machineDirectoryStore.list.find(
+          (m) => !m.local && (m.engine === target.machine || m.name === target.machine)
+        ) ?? null)
+      : null
+  );
+  const remoteDisconnected = $derived(Boolean(remoteMachine && !isMachineConnected(remoteMachine)));
 
   const record = $derived.by(() => {
     const list = providerDirectoryStore.forMachine(target.machine);
@@ -103,11 +116,9 @@
       record?.authState === 'signedIn' ||
       operation?.state === 'signed_in'
   );
-  const challengeKey = $derived(
-    challenge ? `${challenge.operationId}:${challenge.generation}` : null
-  );
 
   const statusTone = $derived.by((): 'good' | 'attention' | 'bad' | 'neutral' => {
+    if (remoteDisconnected) return 'bad';
     if (operation?.active) return 'neutral';
     if (isSignedIn) return 'good';
     if (operation?.state === 'failed' || operation?.state === 'expired') return 'bad';
@@ -124,6 +135,7 @@
   });
 
   const statusLabel = $derived.by(() => {
+    if (remoteDisconnected) return 'Connection lost';
     if (operation?.active) return formatSignInOperationState(operation.state);
     if (isSignedIn) return 'Signed in';
     if (record?.authState === 'needs_sign_in' || record?.authState === 'needsSignIn') {
@@ -144,38 +156,31 @@
     return formatSignInOperationState(operation.state);
   });
 
-  // Reset transient state when switching targets.
   $effect(() => {
     void targetKey;
     untrack(() => {
       void commandScope.next();
       void challengeScope.next();
-      void inputScope.next();
       selectedMethodId = null;
       showOtherMethods = false;
       retainedOperationId = null;
       busyCommand = null;
       challenge = null;
-      openedChallengeKey = null;
-      copiedChallengeKey = null;
-      openingLink = false;
-      codeValue = '';
-      submittingCode = false;
       errorMessage = '';
       announcedOperationId = null;
+      autoStartedTargetKey = null;
+      userCancelledTargetKey = null;
     });
   });
 
-  // Keep watching this machine's providers Engine stream while mounted.
   $effect(() => {
     const machine = target.machine;
     if (!machine) return;
     return untrack(() => providerDirectoryStore.watchMachine(machine));
   });
 
-  // Zero-CPU lazy auto-check: runs at most once when no cached Engine probe exists yet.
   $effect(() => {
-    if (!autoCheck || !target.machine || !target.providerTargetId) return;
+    if (!autoCheck || !target.machine || !target.providerTargetId || remoteDisconnected) return;
     const currentRecord = record;
     if (currentRecord && (currentRecord.checkedMs !== null || currentRecord.authState === 'checking')) {
       return;
@@ -189,7 +194,23 @@
     });
   });
 
-  // Auto-expand alternate options only if a sign-in attempt failed and alternatives exist.
+  // Guarded 1-click autoStart: triggers once when needs_sign_in is confirmed & never loops on cancel/fail.
+  $effect(() => {
+    if (!autoStart || remoteDisconnected || active || busyCommand !== null) return;
+    if (autoStartedTargetKey === targetKey || userCancelledTargetKey === targetKey) return;
+    if (isSignedIn || checking) return;
+    const state = record?.authState;
+    const readyToStart =
+      state === 'needs_sign_in' ||
+      state === 'needsSignIn' ||
+      (state === 'unverified' && record?.checkedMs !== null);
+    if (!readyToStart) return;
+    untrack(() => {
+      autoStartedTargetKey = targetKey;
+      void handleStartSignIn();
+    });
+  });
+
   $effect(() => {
     if (
       methods.length > 1 &&
@@ -201,7 +222,6 @@
     }
   });
 
-  // Reactively fetch ephemeral challenge whenever the active operation updates on the stream.
   $effect(() => {
     const op = operation;
     const machine = target.machine;
@@ -209,9 +229,6 @@
       untrack(() => {
         void challengeScope.next();
         challenge = null;
-        openedChallengeKey = null;
-        copiedChallengeKey = null;
-        codeValue = '';
       });
       return;
     }
@@ -225,7 +242,6 @@
     });
   });
 
-  // Notify parent once when an operation completes as signed_in.
   $effect(() => {
     const op = operation;
     if (!op || op.state !== 'signed_in') return;
@@ -240,7 +256,6 @@
     untrack(() => () => {
       commandScope.dispose();
       challengeScope.dispose();
-      inputScope.dispose();
     })
   );
 
@@ -248,17 +263,7 @@
     const signal = challengeScope.next();
     try {
       const next = await fetchProviderChallenge({ operationId, machine }, { signal });
-      if (signal.aborted) return;
-      if (
-        next &&
-        challenge &&
-        (next.operationId !== challenge.operationId || next.generation !== challenge.generation)
-      ) {
-        codeValue = '';
-        openedChallengeKey = null;
-        copiedChallengeKey = null;
-      }
-      challenge = next;
+      if (!signal.aborted) challenge = next;
     } catch (error) {
       if (signal.aborted || isSocketAbort(error)) return;
       errorMessage = presentError(error).summary;
@@ -307,8 +312,6 @@
       if (result.applied) {
         retainedOperationId = operationId;
         challenge = null;
-        openedChallengeKey = null;
-        codeValue = '';
       } else {
         errorMessage = formatProviderProblem(result.error ?? 'failed');
         if (methods.length > 1) showOtherMethods = true;
@@ -324,6 +327,7 @@
 
   async function handleCancelSignIn(): Promise<void> {
     if (!operation || !operation.active || busyCommand !== null) return;
+    userCancelledTargetKey = targetKey;
     const signal = commandScope.next();
     busyCommand = 'cancel';
     errorMessage = '';
@@ -346,77 +350,48 @@
     }
   }
 
-  async function handleOpenLink(): Promise<void> {
-    const current = challenge;
-    if (!current?.link || openingLink) return;
-    const key = `${current.operationId}:${current.generation}`;
-    const signal = inputScope.next();
-    openingLink = true;
+  async function handleReconnectAndRetry(): Promise<void> {
+    if (!remoteMachine || busyCommand !== null) return;
+    const signal = commandScope.next();
+    busyCommand = 'reconnect';
     errorMessage = '';
     try {
-      openExternalUrl(current.link);
-      await acknowledgeProviderUrl(
-        {
-          operationId: current.operationId,
-          expectedGeneration: current.generation,
-          originalUrl: current.link,
-          machine: target.machine
-        },
-        { signal }
-      );
-      if (!signal.aborted) {
-        openedChallengeKey = key;
-      }
+      await connectMachine(remoteMachine.name, { signal });
+      if (signal.aborted) return;
+      busyCommand = null;
+      await handleStartSignIn();
     } catch (error) {
       if (!signal.aborted && !isSocketAbort(error)) {
         errorMessage = presentError(error).summary;
       }
     } finally {
-      openingLink = false;
-    }
-  }
-
-  async function handleCopyLink(): Promise<void> {
-    if (!challenge?.link || typeof navigator === 'undefined' || !navigator.clipboard) return;
-    try {
-      await navigator.clipboard.writeText(challenge.link);
-      copiedChallengeKey = challengeKey;
-    } catch {
-      // Clipboard may be unavailable outside secure contexts.
-    }
-  }
-
-  async function handleSubmitCode(): Promise<void> {
-    const current = challenge;
-    const trimmed = codeValue.trim();
-    if (!current || !trimmed || submittingCode) return;
-    const signal = inputScope.next();
-    submittingCode = true;
-    errorMessage = '';
-    try {
-      await submitProviderCode(
-        {
-          operationId: current.operationId,
-          expectedGeneration: current.generation,
-          code: trimmed,
-          machine: target.machine
-        },
-        { signal }
-      );
-      if (!signal.aborted) {
-        codeValue = '';
-      }
-    } catch (error) {
-      if (!signal.aborted && !isSocketAbort(error)) {
-        errorMessage = presentError(error).summary;
-      }
-    } finally {
-      submittingCode = false;
+      if (busyCommand === 'reconnect') busyCommand = null;
     }
   }
 </script>
 
 <div class="flex flex-col gap-3" data-testid="provider-sign-in-panel">
+  {#if remoteDisconnected}
+    <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-400/35 bg-amber-500/12 px-3 py-2 text-[12px]">
+      <div class="flex items-center gap-2 text-[var(--color-attention)]">
+        <WifiOff class="size-4 shrink-0" aria-hidden="true" />
+        <span>Connection to {target.machineLabel} lost</span>
+      </div>
+      <Button
+        variant="default"
+        size="xs"
+        disabled={busyCommand !== null}
+        onclick={() => void handleReconnectAndRetry()}
+      >
+        {#if busyCommand === 'reconnect'}
+          <WorkingSpinner size={11} />Reconnecting…
+        {:else}
+          Reconnect &amp; retry
+        {/if}
+      </Button>
+    </div>
+  {/if}
+
   <div class="flex flex-wrap items-center justify-between gap-2">
     <div class="flex items-center gap-2">
       <Chip tone={statusTone} class="text-[12px]">
@@ -435,7 +410,7 @@
         <Button
           variant="ghost"
           size="sm"
-          disabled={busyCommand !== null || active || checking}
+          disabled={busyCommand !== null || active || checking || remoteDisconnected}
           onclick={() => void handleRecheck()}
         >
           {#if checking}
@@ -459,7 +434,7 @@
         <Button
           variant="default"
           size="sm"
-          disabled={busyCommand !== null}
+          disabled={busyCommand !== null || remoteDisconnected}
           onclick={() => void handleStartSignIn()}
         >
           {#if busyCommand === 'start'}
@@ -517,79 +492,13 @@
     <p class="text-[12px] text-[var(--color-text-2)]">{formatProviderProblem(record.reason)}</p>
   {/if}
 
-  {#if active && challenge}
-    <div class="border-border/70 bg-secondary/40 flex flex-col gap-2.5 rounded-lg border p-3">
-      {#if challenge.link}
-        <div class="flex flex-col gap-1.5">
-          <div class="flex flex-wrap items-center gap-2">
-            <Button
-              variant="default"
-              size="sm"
-              disabled={openingLink}
-              onclick={() => void handleOpenLink()}
-            >
-              <ExternalLink class="size-3.5" aria-hidden="true" />
-              {openedChallengeKey === challengeKey ? 'Open browser again' : 'Continue in browser'}
-            </Button>
-            <Button variant="ghost" size="sm" onclick={() => void handleCopyLink()}>
-              {#if copiedChallengeKey === challengeKey}
-                <Check class="size-3.5" aria-hidden="true" />Copied
-              {:else}
-                <Copy class="size-3.5" aria-hidden="true" />Copy link
-              {/if}
-            </Button>
-          </div>
-          <p class="text-[12px] text-[var(--color-text-2)]">
-            {openedChallengeKey === challengeKey
-              ? 'Finish signing in in your browser — Assembly will update automatically once approved.'
-              : 'Your browser will open to complete sign-in securely with your subscription.'}
-          </p>
-        </div>
-      {/if}
-
-      {#if challenge.wantsCode}
-        <form
-          class="flex flex-col gap-1.5"
-          onsubmit={(event) => {
-            event.preventDefault();
-            void handleSubmitCode();
-          }}
-        >
-          <label for="provider-signin-code" class="text-[12px] font-medium">
-            Paste verification code
-          </label>
-          <div class="flex items-center gap-2">
-            <Input
-              id="provider-signin-code"
-              type="password"
-              bind:value={codeValue}
-              placeholder="Paste code from browser…"
-              disabled={submittingCode}
-              class="h-8 flex-1 font-mono text-[12px]"
-            />
-            <Button type="submit" size="sm" disabled={submittingCode || !codeValue.trim()}>
-              {#if submittingCode}
-                <WorkingSpinner size={12} />Submitting…
-              {:else}
-                Submit
-              {/if}
-            </Button>
-          </div>
-        </form>
-      {/if}
-
-      {#if challenge.terminalId && !challenge.link && !challenge.wantsCode}
-        <p class="flex items-center gap-2 text-[12px] text-[var(--color-text-2)]">
-          <WorkingSpinner size={12} />Preparing sign-in…
-        </p>
-      {/if}
-    </div>
-  {:else if active}
-    <p class="flex items-center gap-2 text-[12px] text-[var(--color-text-2)]">
-      <WorkingSpinner size={12} />
-      {formatSignInOperationState(operation?.state)}
-    </p>
-  {/if}
+  <ProviderSignInChallenge
+    machine={target.machine}
+    {active}
+    {challenge}
+    operationStateLabel={formatSignInOperationState(operation?.state)}
+    onError={(msg) => (errorMessage = msg)}
+  />
 
   {#if errorMessage}
     <p class="text-destructive text-[12px]">{errorMessage}</p>

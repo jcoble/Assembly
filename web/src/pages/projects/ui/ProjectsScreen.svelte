@@ -22,6 +22,7 @@
 
   import { isMachineConnected, machineDirectoryStore } from '@/entities/machine';
   import { projectDirectoryStore, type ProjectRecord } from '@/entities/project';
+  import { providerOpsStore } from '@/entities/provider';
   import { connectMachine, disconnectMachine, isSocketAbort } from '@/shared/api';
   import { createAbortScope, presentError } from '@/shared/lib';
   import * as AlertDialog from '@/shared/ui/alert-dialog';
@@ -108,7 +109,7 @@
   const rows = $derived(filterProjects(projects, machine, query));
   const counts = $derived(projectCountsByMachine(projects));
   const machines = $derived([
-    { id: 'local', name: 'This Mac', connected: true },
+    { id: 'local', name: providerOpsStore.localMachineLabel, connected: true },
     ...remoteProfiles.map((profile) => ({
       id: profile.id,
       name: profile.name,

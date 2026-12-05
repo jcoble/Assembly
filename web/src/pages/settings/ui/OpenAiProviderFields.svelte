@@ -34,6 +34,7 @@
     discoverNote: string;
     disabled: boolean;
     focusKey: boolean;
+    slugError?: string | null;
     onSelectPreset: (presetId: OpenAiPresetId) => void;
     onDisplayNameInput: (value: string) => void;
     onSlugInput: (value: string) => void;
@@ -60,6 +61,7 @@
     discoverNote,
     disabled,
     focusKey,
+    slugError = null,
     onSelectPreset,
     onDisplayNameInput,
     onSlugInput,
@@ -131,8 +133,11 @@
         oninput={(event) => onSlugInput(event.currentTarget.value)}
         placeholder="e.g. openrouter"
         disabled={disabled || mode === 'edit'}
-        class="h-8 font-mono text-[12px]"
+        class="h-8 font-mono text-[12px] {slugError ? 'border-rose-500/70' : ''}"
       />
+      {#if slugError}
+        <span class="text-[11px] text-rose-400">{slugError}</span>
+      {/if}
     </div>
   </div>
 

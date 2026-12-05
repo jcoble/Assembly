@@ -3,10 +3,10 @@
 
 use gpui_kit::*;
 use serde_json::json;
-use std::collections::HashSet;
 use std::rc::Rc;
 
 use crate::core::state::machines::{Machines, THIS_MACHINE};
+use crate::core::state::preferences::Preferences;
 use crate::features::session::client::session_client::{CallError, SessionClient};
 use crate::features::session::client::socket_session_client::SocketSessionClient;
 use crate::features::session::composer::agent_config::{AgentList, AgentTarget};
@@ -82,24 +82,6 @@ pub enum DraftEvent {
     Failed,
 }
 
-fn disabled_providers(cx: &App) -> HashSet<String> {
-    let Some(value) = crate::core::state::preferences::Preferences::value("providers.disabled", cx)
-    else {
-        return HashSet::new();
-    };
-    value
-        .as_array()
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|item| item.as_str().map(str::trim))
-                .filter(|id| !id.is_empty())
-                .map(String::from)
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
 impl EventEmitter<DraftEvent> for NewSessionForm {}
 
 impl NewSessionForm {
@@ -166,7 +148,7 @@ impl NewSessionForm {
                     Ok(list) => {
                         let selected = form.agent.clone();
                         form.all_agents = list.agents;
-                        let disabled = disabled_providers(cx);
+                        let disabled = Preferences::disabled_providers(cx);
                         form.agents = form
                             .all_agents
                             .iter()
@@ -184,9 +166,11 @@ impl NewSessionForm {
                         form.retry_agents = true;
                         form.error =
                             "The connection dropped; the agents load again once it's back.".into();
+                        form.sync_start_state(cx);
                     }
                     Err(error) => {
-                        form.error = format!("Couldn't list the agents: {}", error.reason()).into()
+                        form.error = format!("Couldn't list the agents: {}", error.reason()).into();
+                        form.sync_start_state(cx);
                     }
                 }
                 cx.notify();
@@ -235,7 +219,7 @@ impl NewSessionForm {
     }
 
     pub(super) fn apply_disabled_providers(&mut self, cx: &mut Context<Self>) {
-        let disabled = disabled_providers(cx);
+        let disabled = Preferences::disabled_providers(cx);
         let filtered: Vec<AgentTarget> = self
             .all_agents
             .iter()
@@ -255,13 +239,32 @@ impl NewSessionForm {
                 .any(|(a, b)| a.id != b.id);
         self.agents = filtered;
         self.agent = next_agent;
+        if self.agents.is_empty() {
+            self.auth_error = Default::default();
+        }
         if agent_changed {
             self.picks = 0;
             self.load_auth_machine(cx);
             self.discover(cx);
+        } else if list_changed {
+            self.sync_start_state(cx);
         }
         if agent_changed || list_changed {
             cx.notify();
+        }
+    }
+
+    /// Plain-English guidance shown when the selected machine has zero enabled providers.
+    pub(super) fn missing_provider_prompt(&self) -> SharedString {
+        if !self.all_agents.is_empty() {
+            return "All providers on this machine are turned off. Enable one in Settings to start a session.".into();
+        }
+        match self.machine.as_deref().filter(|name| !name.is_empty()) {
+            Some(remote) => format!(
+                "No providers installed on {remote}. Install or enable one in Settings to start a session."
+            )
+            .into(),
+            None => "Set up an AI provider in Settings to start a session.".into(),
         }
     }
 

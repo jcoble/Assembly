@@ -549,3 +549,42 @@ calls = [json.loads(line) for line in open(sys.argv[1])]
 assert [c for c in calls if c["action"] == "download"] == [], calls
 PY
 echo "ok   unsigned legacy release is skipped without downloading manifest or archive"
+
+# Regression test for stock macOS /usr/bin/python3 (Python 3.9): runs without stdlib tomllib,
+# hashlib.file_digest, or GNU sha256sum in PATH, and still parses [mcp_servers.<name>] and rejects malformed TOML.
+py39_bin="$tmp/py39-bin"
+py39_profile="$tmp/py39-profile"
+py39_home="$tmp/py39-home"
+mkdir -p "$py39_bin" "$py39_profile" "$py39_home/.codex"
+ln -s "$(command -v node)" "$py39_bin/node"
+ln -s "$tmp/bin/curl" "$py39_bin/curl"
+real_python3=$(command -v python3)
+cat >"$py39_bin/python3" <<PYWRAP
+#!/usr/bin/env bash
+if [[ "\${1:-}" == "-I" && "\${2:-}" == "-" ]]; then
+  shift 2
+  exec "$real_python3" -I -c 'import hashlib, sys; sys.modules["tomllib"] = None; hasattr(hashlib, "file_digest") and delattr(hashlib, "file_digest"); code = sys.stdin.read(); sys.argv = ["-"] + sys.argv[1:]; exec(compile(code, "<stdin>", "exec"), {"__name__": "__main__"})' "\$@"
+fi
+exec "$real_python3" "\$@"
+PYWRAP
+chmod +x "$py39_bin/python3"
+printf '[mcp_servers.alpha]\ncommand = "a"\n\n[mcp_servers."quoted-one"]\ncommand = "q"\n\n[mcp_servers.alpha.env]\nFOO = "bar"\n' >"$py39_home/.codex/config.toml"
+manifest_sha=$(sha256sum "$tmp/releases/assembly-providers-202-1/assembly-adapters-linux-x64.json" | cut -d' ' -f1)
+if ! env -u CODEX_HOME HOME="$py39_home" PATH="$py39_bin:/usr/bin:/bin" \
+  ASSEMBLY_ADAPTER_MANIFEST_SHA256="$manifest_sha" \
+  bash "$here/../dotnet/scripts/agents-file.sh" "$py39_profile/adapters" "$py39_profile/agents.json" "$tmp/releases/assembly-providers-202-1" 2>"$py39_profile/err"; then
+  echo "FAIL Python 3.9 compatibility run failed: $(cat "$py39_profile/err")"; exit 1
+fi
+python3 -I - "$py39_profile/agents.json" <<'PY'
+import json, sys
+agents = {a["id"]: a for a in json.load(open(sys.argv[1]))}
+codex = json.loads(agents["codex"]["env"]["CODEX_CONFIG"])
+assert codex["mcp_servers"] == {"alpha": {"enabled": False}, "quoted-one": {"enabled": False}}, codex
+PY
+printf '[mcp_servers.broken\n' >"$py39_home/.codex/config.toml"
+if env -u CODEX_HOME HOME="$py39_home" PATH="$py39_bin:/usr/bin:/bin" \
+  bash "$here/../dotnet/scripts/agents-file.sh" "$py39_profile/adapters" "$py39_profile/agents.json" "$tmp/releases/assembly-providers-202-1" 2>"$py39_profile/bad.err"; then
+  echo "FAIL Python 3.9 fallback accepted malformed TOML"; exit 1
+fi
+grep -Fq 'TOMLDecodeError' "$py39_profile/bad.err"
+echo "ok   Python 3.9 fallback works without tomllib/file_digest and rejects malformed TOML"

@@ -33,7 +33,7 @@ export function buildSaveMachineArgs(
   const name = (editingName ?? draft.name).trim();
   if (!name) return { ok: false, error: 'Name the machine.' };
   if (name === 'local') {
-    return { ok: false, error: '“local” is this Mac’s name; choose another.' };
+    return { ok: false, error: '“local” is reserved for the local computer; choose another.' };
   }
   if (!editingName && existingNames.includes(name)) {
     return { ok: false, error: `A machine named “${name}” already exists. Edit it instead.` };

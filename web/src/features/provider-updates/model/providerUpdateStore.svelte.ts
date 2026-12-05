@@ -148,7 +148,7 @@ export async function restartProviders(
   state.phase = 'installing';
   state.message = `Restarting ${machineName ? 'the remote server' : 'Assembly'}…`;
   try {
-    await restartUpdatedProviders();
+    await restartUpdatedProviders(machineName ? { machine: machineName } : {});
     if (machineName) {
       state.phase = 'reconnecting';
       state.status = null;
