@@ -20,10 +20,13 @@ internal sealed record CliUpdateResult(string MachineId, string ProviderId, stri
 internal sealed record InstalledArgs;
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+internal sealed record CancelArgs(string? Machine = null);
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 internal sealed record StartArgs(string? Machine = null);
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-internal sealed record InstallArgs([property: JsonRequired] string Machine);
+internal sealed record InstallArgs([property: JsonRequired] string Machine, bool ResetUnrecognized = false);
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 internal sealed record CheckArgs(string? Machine = null);
@@ -40,10 +43,20 @@ internal sealed record UpdateChecked(bool Checked);
 [JsonSerializable(typeof(CliUpdateArgs))]
 [JsonSerializable(typeof(CliUpdateResult))]
 [JsonSerializable(typeof(InstalledArgs))]
+[JsonSerializable(typeof(CancelArgs))]
 [JsonSerializable(typeof(StartArgs))]
 [JsonSerializable(typeof(InstallArgs))]
 [JsonSerializable(typeof(CheckArgs))]
 [JsonSerializable(typeof(InstalledTools))]
 [JsonSerializable(typeof(UpdateStarted))]
 [JsonSerializable(typeof(UpdateChecked))]
+[JsonSerializable(typeof(ApplyPreviewArgs))]
+[JsonSerializable(typeof(ApplyPreviewSession))]
+[JsonSerializable(typeof(ApplyPreviewTerminal))]
+[JsonSerializable(typeof(ApplyPreviewMachine))]
+[JsonSerializable(typeof(ApplyPreviewReply))]
+[JsonSerializable(typeof(ApplyAllArgs))]
+[JsonSerializable(typeof(ApplyAllReply))]
+[JsonSerializable(typeof(CancelApplyWaitArgs))]
+[JsonSerializable(typeof(CancelApplyWaitReply))]
 internal sealed partial class UpdatesJson : JsonSerializerContext;

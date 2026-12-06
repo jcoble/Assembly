@@ -102,6 +102,7 @@ impl SessionPane {
         let selected = SelectedSession::try_global(cx)
             .map(|selected| cx.observe(&selected, |pane, _, cx| pane.publish_live(cx)));
         let machines = cx.observe_global::<GlobalMachines>(|pane, cx| pane.follow_machines(cx));
+        let empty = empty::EmptyState::new(cx);
         let mut pane = SessionPane {
             client,
             open_serial: 0,
@@ -122,6 +123,7 @@ impl SessionPane {
             active_source_cut: None,
             focus: cx.focus_handle(),
             draft: None,
+            empty,
             session: None,
             row_source: None,
             view: SessionView::default(),
@@ -171,6 +173,7 @@ impl SessionPane {
             _machines: None,
         };
         pane.follow_machines(cx);
+        pane.init_empty_state(cx);
         pane
     }
 }

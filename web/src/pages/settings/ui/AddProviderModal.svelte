@@ -7,6 +7,7 @@
   import { untrack } from 'svelte';
   import KeyRound from '@lucide/svelte/icons/key-round';
   import Terminal from '@lucide/svelte/icons/terminal';
+  import { providerOpsStore } from '@/entities/provider';
   import {
     addCustomProvider,
     discoverProviderModels,
@@ -30,6 +31,7 @@
     parseEnvLines,
     toProviderSlug,
     validateOpenAiBaseUrl,
+    validateReservedProviderId,
     type OpenAiPresetId,
     type ProviderModalFields
   } from '../model/customProviderForm';
@@ -81,6 +83,9 @@
   let formError = $state('');
 
   const mode = $derived<'add' | 'edit'>(editing ? 'edit' : 'add');
+  const slugError = $derived(
+    mode === 'add' ? validateReservedProviderId(fields.slugId, providerOpsStore.reservedProviderIds) : null
+  );
   const selectedMachine = $derived(
     machines.find((m) => m.catalogKey === selectedCatalogKey) ?? machines[0] ?? null
   );
@@ -289,6 +294,7 @@
       machine: effectiveEngineMachine,
       revision: editRevision,
       protocolVersion: fields.detectedProtocol,
+      reservedProviderIds: providerOpsStore.reservedProviderIds,
       ...fields
     });
     if (!built.ok) {
@@ -413,6 +419,7 @@
             disabled={saving}
             {probeResult}
             {probeError}
+            {slugError}
             onDisplayNameInput={handleDisplayNameInput}
             onSlugInput={handleSlugInput}
             onProbe={() => void handleProbe()}
@@ -435,6 +442,7 @@
             {discoverNote}
             disabled={saving}
             focusKey={Boolean(editing?.focusKey)}
+            {slugError}
             onSelectPreset={handleSelectPreset}
             onDisplayNameInput={handleDisplayNameInput}
             onSlugInput={handleSlugInput}
@@ -465,7 +473,7 @@
       <Button
         variant="default"
         size="sm"
-        disabled={saving || loadingEdit || !effectiveEngineMachine}
+        disabled={saving || loadingEdit || !effectiveEngineMachine || Boolean(slugError)}
         onclick={() => void handleSave()}
         data-testid="add-provider-save-btn"
       >

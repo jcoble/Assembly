@@ -7,7 +7,7 @@ use gpui_kit::*;
 use crate::core::engine::EngineKey;
 use crate::core::intents::open_file::{OpenFile, OpenFileDiff};
 use crate::core::intents::open_url::{OpenInBrowser, is_mail_link, is_web_page};
-use crate::core::native_views::passthrough_surface::is_allowed_external_url;
+use crate::core::native_views::passthrough_surface::{HybridHostEvent, is_allowed_external_url};
 use crate::core::native_views::shared_webview::SharedWebView;
 use crate::core::navigation::deep_links::handle_address;
 use crate::core::navigation::web_links::{notion_page, pull_request};
@@ -144,6 +144,21 @@ pub(super) fn push_open_need(key: &EngineKey, cx: &App) {
         cx,
     );
     SharedWebView::focus_webview(cx);
+}
+
+/// Asks SvelteKit to open Settings at `section` (such as `"plugins"` for Providers) and focuses the WebView.
+pub(crate) fn push_open_settings(section: &str, cx: &mut App) {
+    if let Ok(payload) = serde_json::to_value(HybridHostEvent::OpenSettings { section }) {
+        SharedWebView::push_hybrid_event(&payload, cx);
+    }
+    SharedWebView::focus_webview(cx);
+}
+
+/// Tells SvelteKit the user clicked inside the native GPUI Chat slot so non-occluding popovers can dismiss.
+pub(super) fn push_chat_focused(cx: &App) {
+    if let Ok(payload) = serde_json::to_value(HybridHostEvent::ChatFocused) {
+        SharedWebView::push_hybrid_event(&payload, cx);
+    }
 }
 
 /// Dispatches an `OpenInBrowser` action for validated `http://`/`https://` URLs received over hybrid IPC (such as

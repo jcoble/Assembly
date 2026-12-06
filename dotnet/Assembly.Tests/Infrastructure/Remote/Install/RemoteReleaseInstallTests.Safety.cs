@@ -168,4 +168,62 @@ public sealed partial class RemoteReleaseInstallTests
         listener.Stop();
         Assert.Equal("fresh\tnone\tfree", await shell.RunAsync("fixture-host", RemoteMachineCheck.Command(port), null, default));
     }
+
+    [Fact]
+    public async Task ResetUnrecognized_wipes_only_assembly_host_and_preserves_local_share_ssh_and_cli_homes()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var (install, _, _, _) = Fixture();
+        Directory.CreateDirectory(Path.Combine(Installed, "serve"));
+        File.WriteAllText(Path.Combine(Installed, "stale-file"), "old-unrecognized");
+        Directory.CreateDirectory(Path.Combine(Home, ".config/assembly-host"));
+        File.WriteAllText(Path.Combine(Home, ".config/assembly-host/env"), "ASSEMBLY_TOKEN=stale\n");
+        Directory.CreateDirectory(Path.GetDirectoryName(UnitFile)!);
+        File.WriteAllText(UnitFile, "[Service]\nExecStart=/opt/someone-else/server\n");
+
+        // Paths that MUST NEVER be touched by resetUnrecognized.
+        var localShare = Path.Combine(Home, ".local/share/assembly/keep.txt");
+        var sshConfig = Path.Combine(Home, ".ssh/config");
+        var claudeHome = Path.Combine(Home, ".claude/history.jsonl");
+        var codexHome = Path.Combine(Home, ".codex/auth.json");
+        var geminiHome = Path.Combine(Home, ".gemini/settings.json");
+        var gitRepo = Path.Combine(Home, "dev/my-repo/README.md");
+        foreach (var path in new[] { localShare, sshConfig, claudeHome, codexHome, geminiHome, gitRepo })
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, "keep-" + Path.GetFileName(path));
+        }
+
+        File.Delete(Path.Combine(Bin, "ss"));
+        Script("ss", "#!/bin/sh\nexit 0\n");
+        await Assert.ThrowsAsync<CallFailed>(() => install.InstallLatestAsync(Machine, _ => { }, default));
+
+        // Restore ss stub that reports the freshly started loopback listener after install.
+        File.Delete(Path.Combine(Bin, "ss"));
+        Script("ss", "#!/bin/sh\nif [ -f \"$HOME/assembly-host/bin/assembly-remote-server\" ]; then printf 'LISTEN 0 128 127.0.0.1:9797 0.0.0.0:*\\n'; fi\n");
+
+        var receipt = await install.InstallLatestAsync(Machine, _ => { }, default, resetUnrecognized: true);
+        Assert.Equal(Version, receipt.Version);
+        Assert.False(File.Exists(Path.Combine(Installed, "stale-file")));
+        Assert.Equal("keep-keep.txt", File.ReadAllText(localShare));
+        Assert.Equal("keep-config", File.ReadAllText(sshConfig));
+        Assert.Equal("keep-history.jsonl", File.ReadAllText(claudeHome));
+        Assert.Equal("keep-auth.json", File.ReadAllText(codexHome));
+        Assert.Equal("keep-settings.json", File.ReadAllText(geminiHome));
+        Assert.Equal("keep-README.md", File.ReadAllText(gitRepo));
+    }
+
+    [Fact]
+    public async Task ResetUnrecognized_still_refuses_without_wiping_when_another_program_holds_port()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var (install, _, _, _) = Fixture();
+        Directory.CreateDirectory(Installed);
+        File.WriteAllText(Path.Combine(Installed, "notes"), "someone's notes");
+        File.Delete(Path.Combine(Bin, "ss"));
+        Script("ss", "#!/bin/sh\nprintf '%s\\n' 'LISTEN 0 128 127.0.0.1:9797 0.0.0.0:* users:((\"nginx\",pid=2147483646,fd=5))'\n");
+
+        await Refused(() => install.InstallLatestAsync(Machine, _ => { }, default, resetUnrecognized: true), "port_taken",
+            "Port 9797 on box is in use by nginx, so nothing was changed. Change the port in Settings, or free it there.");
+    }
 }

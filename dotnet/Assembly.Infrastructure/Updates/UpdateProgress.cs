@@ -13,13 +13,16 @@ internal sealed class UpdateProgress(MachineStatus status)
     /// <summary>This computer's place: the empty SSH target the release shell runs it with.</summary>
     internal const string ThisMachine = "";
 
-    private sealed class Place(string? machine, int pieces, bool downloads)
+    private sealed class Place(string? machine, int pieces, bool downloads, CancellationTokenSource cancel)
     {
         internal readonly string? Machine = machine;
         internal readonly int Pieces = pieces;
         internal readonly bool Downloads = downloads;
+        internal readonly CancellationTokenSource Cancel = cancel;
         internal int Done;
         internal bool Ended;
+        internal bool Installing;
+        internal bool Cancelled;
     }
 
     private readonly Lock _gate = new();
@@ -37,20 +40,24 @@ internal sealed class UpdateProgress(MachineStatus status)
     {
         lock (_gate)
         {
-            _places[place] = new(machine, pieces, downloads);
+            var perPlace = CancellationTokenSource.CreateLinkedTokenSource(_cancel.Token);
+            _places[place] = new(machine, pieces, downloads, perPlace);
             Publish(always: true);
-            return _cancel.Token;
+            return perPlace.Token;
         }
     }
 
     internal void Download(string place, string name, long done, long total)
     {
+        string? machine;
         lock (_gate)
         {
-            if (!_places.ContainsKey(place)) return;
+            if (!_places.TryGetValue(place, out var entry)) return;
             _downloads[(place, name)] = (done, total);
+            machine = entry.Machine;
             Publish();
         }
+        status.DownloadBytes(machine, done, total);
     }
 
     /// <summary>One item with no size finished.</summary>
@@ -72,8 +79,9 @@ internal sealed class UpdateProgress(MachineStatus status)
     {
         lock (_gate)
         {
-            if (!_places.ContainsKey(place)) return;
-            if (_cancelled) throw new OperationCanceledException(_cancel.Token);
+            if (!_places.TryGetValue(place, out var entry)) return;
+            if (_cancelled || entry.Cancelled || entry.Cancel.IsCancellationRequested) throw new OperationCanceledException(entry.Cancel.Token);
+            entry.Installing = true;
             _installing = true;
             Publish();
         }
@@ -87,16 +95,34 @@ internal sealed class UpdateProgress(MachineStatus status)
             if (!_places.TryGetValue(place, out var found)) return;
             found.Ended = true;
             found.Done = found.Pieces;
+            found.Cancel.Dispose();
             if (_places.Values.All(item => item.Ended))
             {
                 _places.Clear();
                 _downloads.Clear();
+                _cancel.Dispose();
                 _cancel = new();
                 (_percent, _installing, _cancelled, _cancellable) = (0, false, false, false);
                 return;
             }
             Publish();
         }
+    }
+
+    /// <summary>Cancels one specific machine if its download/staging is still cancellable, without interrupting others.</summary>
+    internal bool CancelMachine(string? machine)
+    {
+        CancellationTokenSource? target = null;
+        lock (_gate)
+        {
+            var entry = _places.Values.FirstOrDefault(p => !p.Ended && p.Machine == machine);
+            if (entry is null || entry.Installing || entry.Cancelled || !entry.Downloads) return false;
+            entry.Cancelled = true;
+            target = entry.Cancel;
+            Publish(always: true);
+        }
+        target.Cancel();
+        return true;
     }
 
     /// <summary>False once an install has started, or with nothing to call off.</summary>

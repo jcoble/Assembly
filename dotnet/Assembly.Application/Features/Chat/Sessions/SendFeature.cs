@@ -22,13 +22,15 @@ internal sealed class SendFeature : IFeature
     private readonly MachineSet _machines;
     private readonly LiveHub _hub;
     private readonly IEngineDoor _door;
+    private readonly ApplyBarrier? _applyBarrier;
 
-    public SendFeature(SessionStore store, MachineSet machines, LiveHub hub, IEngineDoor door)
+    public SendFeature(SessionStore store, MachineSet machines, LiveHub hub, IEngineDoor door, ApplyBarrier? applyBarrier = null)
     {
         _store = store;
         _machines = machines;
         _hub = hub;
         _door = door;
+        _applyBarrier = applyBarrier;
     }
 
     // Each is a write keyed on its session (a stop, on its run's), so one session's calls reach its machine in the order
@@ -39,9 +41,12 @@ internal sealed class SendFeature : IFeature
         calls.Write(Feature, "send", SessionsJson.Default.SendArgs, SessionsJson.Default.OwnerPromptAccepted, async (args, call) =>
         {
             args = args with { ExpectedSource = Source(args.ExpectedSource, call) };
+            var existingSession = _store.Get(args.Session);
+            if (_applyBarrier is not null && _applyBarrier.IsBlocked(existingSession?.Machine ?? args.ExpectedSource?.RouteMachine))
+                throw new CallFailed("Assembly is restarting to apply an update.", "updating_restart");
             if (args.ExpectedSource is not null)
                 return await _door.PrepareSourceOwnerPromptAsync(OwnerRequest(args), call);
-            var session = Session(args.Session);
+            var session = existingSession ?? Session(args.Session);
             // Native subagents take prompts only from their parent; started sessions also accept the person's prompts.
             if (!session.Helper && session.ParentSessionId is { } parent && _store.Get(parent) is not null)
                 throw new CallFailed("a subagent's session takes prompts from its parent only");

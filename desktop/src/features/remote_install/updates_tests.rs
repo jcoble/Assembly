@@ -60,6 +60,7 @@ fn what_is_ahead_says_so_and_a_backend_says_this_app_is_lower() {
         current: Some(current.into()),
         wanted: Some(wanted.into()),
         state: "newer".into(),
+        ..Default::default()
     };
     assert_eq!(
         newer_words(&item("backend", "Backend", "0.2.0", "0.1.0")).as_deref(),
@@ -459,4 +460,72 @@ async fn watch_app_lifecycle_acknowledges_startup_once_quits_on_request_and_push
     })
     .await;
     cx.update(|_, cx| assert!(super::quit_requested(cx)));
+}
+
+#[test]
+fn enriched_track_one_and_two_fields_deserialize_with_backward_compatibility() {
+    let enriched = machine(json!({
+        "name": null,
+        "kind": "local",
+        "reachable": true,
+        "reason": null,
+        "checked": true,
+        "autoToolsStatus": {"running": true, "deferredCount": 1, "currentLabel": "Updating adapter"},
+        "applyWaitingIdle": true,
+        "applyWaitingCount": 2,
+        "localActiveRuns": 1,
+        "localOpenTerminals": 1,
+        "futureMachineField": "ignored",
+        "updates": [
+            {
+                "kind": "desktop",
+                "name": "Desktop",
+                "current": "0.1.58",
+                "wanted": "0.1.59",
+                "state": "behind",
+                "stageState": "staged",
+                "stagedVersion": "0.1.59",
+                "deferReason": "Waiting for 2 active sessions",
+                "activeCount": 2,
+                "managedBy": "assembly",
+                "futureUpdateField": true
+            }
+        ]
+    }));
+    assert!(enriched.apply_waiting_idle);
+    assert_eq!(enriched.apply_waiting_count, Some(2));
+    assert_eq!(enriched.local_active_runs, Some(1));
+    assert_eq!(enriched.local_open_terminals, Some(1));
+    assert_eq!(
+        enriched
+            .auto_tools_status
+            .as_ref()
+            .and_then(|v| v["deferredCount"].as_u64()),
+        Some(1)
+    );
+    let item = &enriched.updates[0];
+    assert_eq!(item.stage_state.as_deref(), Some("staged"));
+    assert_eq!(item.staged_version.as_deref(), Some("0.1.59"));
+    assert_eq!(
+        item.defer_reason.as_deref(),
+        Some("Waiting for 2 active sessions")
+    );
+    assert_eq!(item.active_count, Some(2));
+    assert_eq!(item.managed_by.as_deref(), Some("assembly"));
+
+    // Legacy minimal payload without enriched fields still deserializes cleanly with defaults.
+    let legacy = machine(json!({
+        "name": "box",
+        "kind": "remote",
+        "reachable": true,
+        "reason": null,
+        "checked": true,
+        "updates": [
+            {"kind": "cli", "name": "codex", "current": "1.0.0", "wanted": "1.1.0", "state": "behind"}
+        ]
+    }));
+    assert!(!legacy.apply_waiting_idle);
+    assert_eq!(legacy.apply_waiting_count, None);
+    assert_eq!(legacy.updates[0].stage_state, None);
+    assert_eq!(legacy.updates[0].managed_by, None);
 }

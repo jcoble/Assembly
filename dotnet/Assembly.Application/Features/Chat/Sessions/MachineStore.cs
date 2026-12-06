@@ -40,6 +40,14 @@ public sealed class MachineStore
         if (string.IsNullOrWhiteSpace(profile.Name) || profile.Name == "local" || string.IsNullOrWhiteSpace(profile.Ssh)
             || profile.Port is < 1 or > 65535 || string.IsNullOrWhiteSpace(profile.TokenFile))
             throw new CallFailed("expected a non-local name, SSH destination, port and token file");
+        var normalizedSsh = profile.Ssh.Trim();
+        var duplicate = scope.QueryFirst("""
+            SELECT name FROM saved_machines
+            WHERE name <> $name AND port = $port AND lower(trim(ssh)) = lower($ssh)
+            LIMIT 1;
+            """, row => row.Text(0), new SqlArg("$name", profile.Name), new("$port", profile.Port), new("$ssh", normalizedSsh));
+        if (duplicate is not null)
+            throw new CallFailed($"A remote machine for '{normalizedSsh}' on port {profile.Port} is already saved as '{duplicate}'.", "duplicate_machine");
         scope.Execute("""
             INSERT INTO saved_machines(name,ssh,port,token_file,profile_generation) VALUES ($name,$ssh,$port,$file,$generation)
             ON CONFLICT(name) DO UPDATE SET ssh=excluded.ssh,port=excluded.port,token_file=excluded.token_file,
@@ -51,11 +59,11 @@ public sealed class MachineStore
         scope.Publish(Changes, profile.Name, profile, SessionsJson.Default.SavedMachine);
     }
 
-    public void Remove(IWriteScope scope, string name)
+    public void Remove(IWriteScope scope, string name, bool purgeHistory = true)
     {
         if (string.IsNullOrWhiteSpace(name) || name == "local") throw new CallFailed("expected a remote name");
         scope.Execute("DELETE FROM saved_machines WHERE name=$name;", new SqlArg("$name", name));
-        if (scope.QueryFirst("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='remote_history';", row => row.Long(0)) > 0)
+        if (purgeHistory && scope.QueryFirst("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='remote_history';", row => row.Long(0)) > 0)
             Assembly.Application.Features.Chat.Rows.History.RemoteHistoryStore.PurgeRouteMachine(scope, name);
         Status?.Retire(name);
         scope.Publish(MachinesFeature.Topic, name, (MachineItem)null!, SessionsJson.Default.MachineItem);

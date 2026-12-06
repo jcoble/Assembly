@@ -7,6 +7,7 @@ using Assembly.Infrastructure.Engine.Checkouts;
 using Assembly.Infrastructure.Engine.Helpers;
 using Assembly.Infrastructure.Engine.Needs;
 using Assembly.Infrastructure.Engine.Relays;
+using Assembly.Application.Common.Calls;
 using CallFailed = Assembly.Application.Common.Calls.CallFailed;
 using Assembly.Application.Features.Agents;
 using Assembly.Infrastructure.Engine.Auth;
@@ -52,6 +53,7 @@ using Assembly.Application.Features.Terminal;
 using Assembly.Application.Common.Terminals;
 using Assembly.Infrastructure.Terminal;
 using Assembly.Infrastructure.Updates;
+using Assembly.Infrastructure.Updates.Providers;
 using Assembly.Infrastructure.Git;
 using Assembly.Infrastructure.Native;
 using Assembly.Infrastructure.Projects;
@@ -152,6 +154,8 @@ public sealed partial class DesktopBackend : IAsyncDisposable
     private IAppInstall? _appInstall;
     private IDisposable? _handoffGit;
     private IDisposable? _agentsTranscript;
+    private ProviderOpsStore? _providerOpsStore;
+    private Topics.Subscription? _terminalActivitySub;
 
     /// <summary>The first update check, off the startup path. Tests that don't ask stay off the network.</summary>
     public void BeginUpdateChecks() => _updates?.Begin();
@@ -226,6 +230,11 @@ public sealed partial class DesktopBackend : IAsyncDisposable
         IDisposable? handoffGit = null;
         PhoneHost? phone = null;
         IDisposable? agentsTranscript = null;
+        ProviderOpsStore? providerOpsStore = null;
+        Topics.Subscription? terminalActivitySub = null;
+        Action? notifyActivityChanged = null;
+        Action<string>? notifyRemoteCaughtUp = null;
+        var applyBarrier = new ApplyBarrier();
         var activity = new TurnActivity();
         var tokens = new McpTokens();
         var endpoint = new McpEndpointReady(tokens);
@@ -267,17 +276,19 @@ public sealed partial class DesktopBackend : IAsyncDisposable
             var summaries = SessionSummaries.Load(store);
             var sessionStore = SessionStore.Open(db, TimeProvider.System, checkouts, summaries);
             var projectStore = new ProjectStore(db, TimeProvider.System);
-            // App Nap is held while any session has a run open, here or on a remote.
+            // App Nap is held while any session has a run open; HasLocalRunOpen isolates local tool/count queries.
+            bool HasLocalRunOpen() => summaries.AnyRunOpenWhere(id => sessionStore.Get(id) is not { Machine: not null });
             hub = new LiveHub(store, topics: topics, summaries: summaries, summaryChanged: session =>
             {
                 sessionStore.PublishSummary(session);
                 activity.Hold(summaries.AnyRunOpen);
+                notifyActivityChanged?.Invoke();
             });
             var closed = RunRecovery.CloseUnfinished(store, hub, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
                 runsHere: session => sessionStore.Get(session) is not { Machine: not null });
             if (closed > 0)
                 log.WriteLine($"closed {closed} turn(s) the last run left unfinished");
-            // Loading the summaries tells nobody: a remote's run left open holds it from the start.
+            // Loading the summaries tells nobody; existing open runs still hold App Nap.
             activity.Hold(summaries.AnyRunOpen);
             work = new BackgroundWork(TimeProvider.System, log);
             var attachments = new AttachmentStore(Path.Combine(home, "attachments"));
@@ -286,6 +297,10 @@ public sealed partial class DesktopBackend : IAsyncDisposable
 
             var clock = new BackendClock(topics, TimeProvider.System, work);
             var accountShell = await (loginShell is null ? AccountLoginShell.ReadAsync(default) : loginShell(default));
+            var loginEnv = new LoginEnvironmentSnapshot(accountShell.Path, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), home);
+            await loginEnv.RefreshAsync(hostStop.Token);
+            ConfigTargetIdentity.BindAmbientEnvironment(loginEnv.EnvironmentOverlay);
+            if (agentsFile is not null) agentsFile.Reloaded += _ => loginEnv.Invalidate();
             terminals = new TerminalHost(new UnixPtyStarter(), topics, TimeProvider.System, accountShell, SessionTerminalFolders.ExistingFolder(checkouts, sessionStore));
             programTerminals?.Invoke(terminals);
             var probeFolder = Path.Combine(home, "probe");
@@ -354,6 +369,7 @@ public sealed partial class DesktopBackend : IAsyncDisposable
                     var childId = scope.QueryFirst("SELECT session_id FROM engine_outbox WHERE id=$id",
                         row => row.IsNull(0) ? null : row.Text(0), new SqlArg("$id", effectId));
                     if (childId is not null) helperCards.Observe(scope, childId);
+                    notifyActivityChanged?.Invoke();
                 });
             var registry = sessions!;
             helperCards.Start(registry.Helpers.Row);
@@ -378,15 +394,22 @@ public sealed partial class DesktopBackend : IAsyncDisposable
                     scope.Publish(SessionsFeature.RailTopic, $"machine:{machine}",
                         new SessionsFeature.RailChange($"machine:{machine}"), SessionsJson.Default.RailChange);
                 }, acceptanceEngine: engine, historySync: remoteHistorySync);
+            connections.RemoteCaughtUp = machine => notifyRemoteCaughtUp?.Invoke(machine);
+            var providerPolicies = new ProviderPolicyStore(preferences, db.Writer);
+            if (agentsFile is not null)
+                providerPolicies.MigrateFromAgentsIfNeeded(agentsFile.ToArray());
             // Follows GitHub's redirect to the release asset, which the shared client deliberately doesn't.
             releaseHttp = new HttpClient(new SocketsHttpHandler { UseCookies = false });
             var releaseFeed = new RemoteReleaseFeed(releaseHttp);
             var remoteShell = new RemoteReleaseShell();
             var updateProgress = new UpdateProgress(status);
-            remoteReleases = new RemoteReleaseJobs(new RemoteReleaseInstall(releaseFeed, remoteShell, TimeProvider.System, Assembly.Infrastructure.Socket.BackendBuild.Version,
-                UpdateSources.Checkout is { } checkout ? new CheckoutPackages(remoteShell, CheckoutBuild.For(checkout, home)) : null, updateProgress),
-                connections.SavedProfile, (name, ct) => connections.ConnectionAsync(name, true, ct), releaseFeed,
-                agentsFile is null ? null : new LocalReleaseTools(releaseFeed, new ThisMachineShell(), agentsFile.Path, Path.Combine(home, "adapters"), () => activity.Held, updateProgress: updateProgress));
+            var remoteReleaseInstall = new RemoteReleaseInstall(releaseFeed, remoteShell, TimeProvider.System, Assembly.Infrastructure.Socket.BackendBuild.Version,
+                UpdateSources.Checkout is { } checkout ? new CheckoutPackages(remoteShell, CheckoutBuild.For(checkout, home)) : null, updateProgress);
+            var localReleaseTools = agentsFile is null ? null : new LocalReleaseTools(releaseFeed, new ThisMachineShell(), agentsFile.Path, Path.Combine(home, "adapters"),
+                () => HasLocalRunOpen(), updateProgress: updateProgress, pinnedBundles: registry.PinnedAdapterPaths, wantProviders: () => providerPolicies.ReadEffectiveProvisionedCsvForMachine("local"));
+            remoteReleases = new RemoteReleaseJobs(remoteReleaseInstall,
+                connections.SavedProfile, (name, ct) => connections.ConnectionAsync(name, true, ct), releaseFeed, localReleaseTools,
+                machine => providerPolicies.ReadEffectiveProvisionedCsvForMachine(machine));
             connections.Start(savedRemote ?? (remote is null ? null : new SavedMachine(remote.Name, remote.Name)));
             // Direct test endpoints use the same owner; their callers historically expect routing ready on return.
             var startupName = savedRemote?.Name ?? remote?.Name;
@@ -436,9 +459,19 @@ public sealed partial class DesktopBackend : IAsyncDisposable
             var appBundle = AppUpdate.BundleOf(AppContext.BaseDirectory);
             IAppInstall? appInstall = givenInstall ?? (appBundle is null || UpdateSources.Checkout is not null || Assembly.Infrastructure.Socket.BackendBuild.Version is not { } appVersion ? null : new AppUpdate(new(appBundle, home, database, appVersion),
                 releaseFeed, activity.WhenIdleAsync, () => activity.Held, AppUpdate.StartHelperAsync, AppSwap.Window, status.QuitWindow, updateProgress));
-            var updates = new MachineUpdates(UpdateSources.ForHost(cliHttp, TimeProvider.System, remoteReleases, home: home, app: appInstall), status, new InstalledCalls(launcher, TimeProvider.System),
-                async (machine, ct) => connections!.ByName(machine) is { } reached ? await reached.InstalledToolsAsync(ct) : null,
-                agentsFile is null ? null : () => agentsFile.Reload(), work, log, updateProgress);
+            var updateSource = UpdateSources.ForHost(cliHttp, TimeProvider.System, remoteReleases, home: home, app: appInstall);
+            (int Runs, int Terminals) LocalCounts() => (
+                summaries.Snapshot().Count(kv => (kv.Value.RunId is not null || kv.Value.Background > 0 || kv.Value.PendingAsk) && sessionStore.Get(kv.Key) is not { Machine: not null }),
+                terminals.List().Count(t => t.ExitCode is null));
+            var lifecycle = CreateLifecycleServices(db, sessionStore, summaries, registry, machines, profiles, status, terminals, connections,
+                machineForward, engine, topics, loginEnv, agentsFile, launcher, providerPolicies, applyBarrier, updateProgress,
+                releaseFeed, remoteReleaseInstall, remoteReleases, localReleaseTools, appInstall, updateSource, work, cliHttp, log, home, owningHome, LocalCounts);
+            providerOpsStore = lifecycle.ProviderOpsStore;
+            var updates = lifecycle.Updates;
+            terminalActivitySub = lifecycle.TerminalActivitySub;
+            notifyActivityChanged = () => { var c = LocalCounts(); status.SetLocalActivity(c.Runs, c.Terminals); updates.NotifyActivityChanged(); };
+            notifyRemoteCaughtUp = lifecycle.Provisioning.OnRemoteCaughtUpAsync;
+            foreach (var (activeRemote, _) in connections.ActiveMachines()) lifecycle.Provisioning.OnRemoteCaughtUpAsync(activeRemote);
             var cliUpdates = new UpdateCalls(launcher, engine.Machine, cliHttp, TimeProvider.System, hostStop.Token,
                 (machine, ct) => connections.CliLocator(db, machine, ct), new RemoteCliClient(cliHttp, TimeProvider.System));
             branches = new SessionBranches(cutover, git, log);
@@ -477,11 +510,11 @@ public sealed partial class DesktopBackend : IAsyncDisposable
             var agentsTranscriptFeature = new Assembly.Infrastructure.Transcript.AgentsTranscriptFeature(db, engine, sessionStore, launcher, connections, topics, hub);
             agentsTranscript = agentsTranscriptFeature;
             app = ApiServer.Build(new ApiServices(hub, sessionStore, machines, attachments, token, mcp, db.Writer, topics,
-                [.. settingsFeatures.All, phone.AdminCalls, new NativeFeature(TimeProvider.System), notion, github.Feature, new Assembly.Infrastructure.Remote.SshHostsFeature(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)), cliUpdates, updates, new InstalledCalls(launcher, TimeProvider.System), new ProviderRuntimeCalls(engine.Machine, agentsFile, machineForward, providerRuntimeSubscriptions, settingsFeatures.ProviderSecrets, registry, settingsFeatures.OpenAiSessions, cliHttp, probeFolder, TimeProvider.System), new Assembly.Infrastructure.Engine.Messages.MessagesCalls(engine, db, machineForward), new EngineCalls(engine, TimeProvider.System, answers, machineForward, starts, door, workflowRecovery), new Assembly.Infrastructure.Engine.Workflows.WorkflowCalls(engine, machineForward, project => Assembly.Infrastructure.Engine.Workflows.WorkflowCalls.DefinitionRoot(new ProjectRoots(projectStore), project), projects: projectStore, connections: connections, db: db, time: TimeProvider.System, proofRoot: Path.Combine(home, "workflow-proof")), ownerMachineCalls, new SessionTitleCalls(engine, sessionStore, machineForward), new Assembly.Infrastructure.Engine.Sessions.SessionOpenCalls(db, engine, sessionStore, machines, connections), agentsTranscriptFeature, new Assembly.Infrastructure.Transcript.ProviderImportFeature(db, engine, sessionStore, launcher, TimeProvider.System, connections), new Assembly.Infrastructure.Transcript.ProviderConversationDiscoveryFeature(db, engine, launcher, connections), new Assembly.Infrastructure.SessionContext.SessionContextFeature(db, engine, store, sessionStore, attachments, new DiskPathProbe(), owningHome, Path.Combine(home, "attachments"), connections), new ProvidersFeature(challenges, localEngineMachine: engine.Machine, readRemoteChallenge: signInRelay.ReadChallengeAsync, submitRemoteCode: signInRelay.SubmitCodeAsync, acknowledgeRemoteUrl: signInRelay.AcknowledgeUrlAsync), new TerminalFeature(routedTerminals), new ProcessesFeature(db, engine, sessionStore, projectStore, terminals, TimeProvider.System, forward: machineForward, connections: connections), workflowCalls, new PreferencesFeature(db), clock, new RowsFeature(hub, store, sessionStore, machines, new DiskPathProbe(), owningHome, sessionSources, remoteHistoryStore, remoteHistorySync), new SessionsFeature(sessionStore, machines, sessionSources, projectRoots, engine.Machine, owningHome,
+                [.. settingsFeatures.All, phone.AdminCalls, new NativeFeature(TimeProvider.System), notion, github.Feature, new Assembly.Infrastructure.Remote.SshHostsFeature(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)), cliUpdates, updates, lifecycle.ProviderOpsFeature, new InstalledCalls(launcher, TimeProvider.System), new ProviderRuntimeCalls(engine.Machine, agentsFile, machineForward, providerRuntimeSubscriptions, settingsFeatures.ProviderSecrets, registry, settingsFeatures.OpenAiSessions, cliHttp, probeFolder, TimeProvider.System), new Assembly.Infrastructure.Engine.Messages.MessagesCalls(engine, db, machineForward), new EngineCalls(engine, TimeProvider.System, answers, machineForward, starts, door, workflowRecovery, applyBarrier), new Assembly.Infrastructure.Engine.Workflows.WorkflowCalls(engine, machineForward, project => Assembly.Infrastructure.Engine.Workflows.WorkflowCalls.DefinitionRoot(new ProjectRoots(projectStore), project), projects: projectStore, connections: connections, db: db, time: TimeProvider.System, proofRoot: Path.Combine(home, "workflow-proof")), ownerMachineCalls, new SessionTitleCalls(engine, sessionStore, machineForward), new Assembly.Infrastructure.Engine.Sessions.SessionOpenCalls(db, engine, sessionStore, machines, connections), agentsTranscriptFeature, new Assembly.Infrastructure.Transcript.ProviderImportFeature(db, engine, sessionStore, launcher, TimeProvider.System, connections), new Assembly.Infrastructure.Transcript.ProviderConversationDiscoveryFeature(db, engine, launcher, connections), new Assembly.Infrastructure.SessionContext.SessionContextFeature(db, engine, store, sessionStore, attachments, new DiskPathProbe(), owningHome, Path.Combine(home, "attachments"), connections), new ProvidersFeature(challenges, localEngineMachine: engine.Machine, readRemoteChallenge: signInRelay.ReadChallengeAsync, submitRemoteCode: signInRelay.SubmitCodeAsync, acknowledgeRemoteUrl: signInRelay.AcknowledgeUrlAsync), new TerminalFeature(routedTerminals), new ProcessesFeature(db, engine, sessionStore, projectStore, terminals, TimeProvider.System, forward: machineForward, connections: connections), workflowCalls, new PreferencesFeature(db), clock, new RowsFeature(hub, store, sessionStore, machines, new DiskPathProbe(), owningHome, sessionSources, remoteHistoryStore, remoteHistorySync), new SessionsFeature(sessionStore, machines, sessionSources, projectRoots, engine.Machine, owningHome,
                         (args, call) => connections.CreateSessionAsync(db, projectStore, engine.Machine, args, call),
                         (args, call) => connections.ReadCreatedSessionAsync(db, projectStore, args, call), remoteFolders: localFolders,
                         recordFirstUse: (session, ct) => connections.RecordFirstUseAsync(db, sessionStore, session, ct), mutations: railMutations),
-                    new SendFeature(sessionStore, machines, hub, door), new Assembly.Application.Features.Chat.Sessions.Drafts.DraftsFeature(door), new ConfigFeature(sessionStore, machines, door), machinesFeature,
+                    new SendFeature(sessionStore, machines, hub, door, applyBarrier), new Assembly.Application.Features.Chat.Sessions.Drafts.DraftsFeature(door), new ConfigFeature(sessionStore, machines, door), machinesFeature,
                     new AttachmentsFeature(sessionStore, machines, Path.Combine(home, "staging", "attachments"), sessionSources),
                     new BrowserMarkupFeature(sessionStore, machines, door, Path.Combine(home, "staging", "browser-markup")),
                     new FilesFeature(sessionStore, fileOwners, work, new FileRemoteRoutes(db, fileOwners, connections, work), sessionSources),
@@ -512,6 +545,8 @@ public sealed partial class DesktopBackend : IAsyncDisposable
             backend._appInstall = appInstall;
             backend._handoffGit = handoffGit;
             backend._agentsTranscript = agentsTranscript;
+            backend._providerOpsStore = providerOpsStore;
+            backend._terminalActivitySub = terminalActivitySub;
             endpoint.Listening(backend.Address);
             relay.Start();
             return backend;
@@ -520,6 +555,7 @@ public sealed partial class DesktopBackend : IAsyncDisposable
         {
             var stopping = BeginStop();
             if (phone is not null) await phone.DisposeAsync();
+            if (terminalActivitySub is not null) topics.Unsubscribe(terminalActivitySub);
             if (app is not null)
             {
                 await app.StopAsync();
@@ -548,6 +584,7 @@ public sealed partial class DesktopBackend : IAsyncDisposable
             if (helperCards is not null) await helperCards.DisposeAsync();
             if (sessions is not null) await sessions.DisposeAsync();
             if (work is not null) await work.DisposeAsync();
+            providerOpsStore?.Dispose();
             cliHttp?.Dispose();
             if (branches is not null) await branches.DisposeAsync();
             agentsTranscript?.Dispose();

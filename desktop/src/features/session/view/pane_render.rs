@@ -304,6 +304,9 @@ impl Render for SessionPane {
         {
             return self.render_initial_download(progress, cx);
         }
+        if self.session.is_none() && self.pending_open.is_none() {
+            return self.render_empty_state(cx);
+        }
         let answer = self.answer_panel(window, cx);
         self.composer
             .update(cx, |composer, _| composer.set_answer(answer));

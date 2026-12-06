@@ -3,6 +3,7 @@ using System.Text.Json;
 using Assembly.Application.Common.Calls;
 using Assembly.Application.Common.Machines;
 using Assembly.Engine;
+using Assembly.Infrastructure.Updates;
 
 namespace Assembly.Infrastructure.Remote;
 
@@ -25,4 +26,15 @@ internal sealed partial class RemoteMachine
             throw new CallFailed("CLI configuration unavailable.", "selection_changed");
         return locator;
     }
+
+    internal async Task<ReloadAgentsResult> ReloadAgentsAsync(CancellationToken ct)
+    {
+        var result = await CallAsync("updates", "reloadAgents",
+            JsonSerializer.Deserialize("{}", EngineJson.Default.JsonElement), false, ct);
+        return result.Deserialize(ReloadAgentsJson.Default.ReloadAgentsResult)
+            ?? new ReloadAgentsResult("", false);
+    }
+
+    internal Task<JsonElement> CallFeatureAsync(string feature, string method, JsonElement args, CancellationToken ct) =>
+        CallAsync(feature, method, args, false, ct);
 }

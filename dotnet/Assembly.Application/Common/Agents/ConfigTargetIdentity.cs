@@ -16,6 +16,11 @@ public sealed record ConfigTarget(string Id, string Name, string? TargetId = nul
 /// </summary>
 public static class ConfigTargetIdentity
 {
+    private static volatile Func<IReadOnlyDictionary<string, string>>? _ambientOverlay;
+
+    public static void BindAmbientEnvironment(Func<IReadOnlyDictionary<string, string>>? overlay) =>
+        _ambientOverlay = overlay;
+
     public static StringComparer EnvironmentComparer => OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
 
     public static IReadOnlyDictionary<string, string> EnvironmentOf(AgentDescriptor descriptor)
@@ -23,8 +28,36 @@ public static class ConfigTargetIdentity
         var values = new Dictionary<string, string>(EnvironmentComparer);
         foreach (DictionaryEntry entry in Environment.GetEnvironmentVariables())
             values[(string)entry.Key] = (string)entry.Value!;
+        if (_ambientOverlay?.Invoke() is { Count: > 0 } overlay)
+        {
+            foreach (var (key, value) in overlay)
+            {
+                if (string.Equals(key, "PATH", StringComparison.OrdinalIgnoreCase))
+                {
+                    var current = values.TryGetValue(key, out var existing) ? existing : "";
+                    values[key] = MergePath(value, current);
+                }
+                else if (!values.ContainsKey(key) && value is not null)
+                {
+                    values[key] = value;
+                }
+            }
+        }
         foreach (var (key, value) in descriptor.Env ?? new Dictionary<string, string>()) values[key] = value;
         return values;
+    }
+
+    private static string MergePath(string preferred, string ambient)
+    {
+        var seen = new HashSet<string>(EnvironmentComparer);
+        var parts = new List<string>();
+        foreach (var raw in (preferred + Path.PathSeparator + ambient).Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+        {
+            var trimmed = raw.Trim();
+            if (trimmed.Length > 0 && seen.Add(trimmed))
+                parts.Add(trimmed);
+        }
+        return string.Join(Path.PathSeparator, parts);
     }
 
     public static string Of(AgentDescriptor descriptor, IReadOnlyDictionary<string, string> effectiveEnvironment)

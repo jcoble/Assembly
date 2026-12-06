@@ -94,6 +94,17 @@ internal sealed partial class AppUpdate(AppLocation location, RemoteReleaseFeed 
         _staged = null;
         try
         {
+            // Verify parent folder is writable BEFORE downloading ~500 MB (catches read-only DMG / App Translocation early).
+            var writeProbe = Path.Combine(parent, $".assembly-write-probe-{Guid.NewGuid():N}");
+            try
+            {
+                await File.WriteAllBytesAsync(writeProbe, [], ct);
+                File.Delete(writeProbe);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                throw new CallFailed($"Assembly can't replace itself in {parent}, so nothing was changed. Move Assembly to a writable Applications folder to enable auto-updates ({error.Message}).", "app_update_readonly");
+            }
             // What an earlier run got ready and no one restarted into: this run fetches it again.
             // Not one a helper runs from or an install on quit still needs: those hold the old app.
             foreach (var left in Directory.EnumerateDirectories(parent, StagePrefix + "*"))

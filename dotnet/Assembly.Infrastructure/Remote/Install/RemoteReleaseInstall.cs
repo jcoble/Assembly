@@ -7,6 +7,7 @@ using Assembly.Infrastructure.Updates;
 namespace Assembly.Infrastructure.Remote.Install;
 
 internal sealed record RemoteReleaseReceipt(string Version, string Commit);
+internal sealed record StagedRemoteRelease(string Version, string Commit, string ServerSha256, string StageDirectory, AdapterArguments Adapters);
 
 /// <summary>
 /// Installs the latest signed backend on a saved machine. The desktop verifies the signed record; the remote downloads
@@ -17,10 +18,22 @@ internal sealed partial class RemoteReleaseInstall(RemoteReleaseFeed feed, Remot
     private readonly IRemotePackages _packages = packages ?? new ReleasePackages(feed, shell, version, updateProgress);
 
     /// <summary>
+    /// Strictly scoped cleanup for an explicitly confirmed unrecognized <c>~/assembly-host</c> install.
+    /// Never touches <c>~/.local/share/assembly</c>, git repos, <c>~/.ssh/config</c>, or provider CLI homes.
+    /// </summary>
+    internal const string ResetUnrecognizedCommand =
+        "set -eu; " +
+        "systemctl --user stop assembly-host.service >/dev/null 2>&1 || true; " +
+        "systemctl --user disable assembly-host.service >/dev/null 2>&1 || true; " +
+        "rm -f \"$HOME/.config/systemd/user/assembly-host.service\"; " +
+        "systemctl --user daemon-reload >/dev/null 2>&1 || true; " +
+        "rm -rf \"$HOME/assembly-host\" \"$HOME/.config/assembly-host\"";
+
+    /// <summary>
     /// Puts the backend on the machine, with its adapters unless <paramref name="keepAdapters"/> says the machine's are
     /// newer, after making sure what's there is an install of this form.
     /// </summary>
-    internal async Task<RemoteReleaseReceipt> InstallLatestAsync(SavedMachine machine, Action<string> phase, CancellationToken ct, bool keepAdapters = false)
+    internal async Task<RemoteReleaseReceipt> InstallLatestAsync(SavedMachine machine, Action<string> phase, CancellationToken ct, bool keepAdapters = false, string? wantProviders = null, bool resetUnrecognized = false)
     {
         ReceivedPackage? inspected = null;
         string? serverSha = null;
@@ -31,25 +44,97 @@ internal sealed partial class RemoteReleaseInstall(RemoteReleaseFeed feed, Remot
             {
                 var adapters = await source.InstallAdaptersAsync(target, quoted, keepAdapters, phase, ct);
                 phase("Installing and starting the backend…");
-                await shell.RunAsync(target, $"set -eu; cd {quoted}; sh install.sh {Arguments(machine, adapters)}", null, ct);
+                var wantEnv = wantProviders is null ? "" : $"ASSEMBLY_WANT_PROVIDERS={Quote(wantProviders)} ";
+                await shell.RunAsync(target, $"set -eu; cd {quoted}; {wantEnv}sh install.sh {Arguments(machine, adapters)}", null, ct);
             }, ct);
             phase("Verifying the service, database, and loopback listener…");
             serverSha = await shell.RunAsync(target, ReceiptCommand(machine.Port), null, ct);
-        }, ct);
+        }, ct, resetUnrecognized);
         if (serverSha != inspected!.ServerSha256) throw new CallFailed("Installed backend checksum does not match the package.", "install_mismatch");
         return new(inspected.Version, inspected.Commit);
+    }
+
+    /// <summary>Downloads and verifies a remote backend package into a remote staging folder without stopping or restarting the host.</summary>
+    internal async Task<StagedRemoteRelease> StageLatestAsync(SavedMachine machine, Action<string> phase, CancellationToken ct, bool keepAdapters = false)
+    {
+        StagedRemoteRelease? staged = null;
+        await WithPackageAsync(machine, phase, false, async (target, quoted, source, package) =>
+        {
+            var adapters = await source.InstallAdaptersAsync(target, quoted, keepAdapters, phase, ct);
+            var home = await shell.RunAsync(target, "printf '%s' \"$HOME\"", null, ct);
+            var stageDir = $"{home}/.cache/.assembly-staged-{package.Version}";
+            phase($"Staging backend {package.Version} on {machine.Name}…");
+            await shell.RunAsync(target, $"set -eu; find \"$HOME/.cache\" -maxdepth 1 -type d -name '.assembly-staged-*' ! -path {Quote(stageDir)} -exec rm -rf {{}} + 2>/dev/null || true; cd {quoted}; sh install.sh --stage {Quote(stageDir)}", null, ct);
+            staged = new(package.Version, package.Commit, package.ServerSha256, stageDir, adapters);
+        }, ct);
+        return staged!;
+    }
+
+    /// <summary>Applies a previously staged remote backend release atomically and verifies the service startup receipt.</summary>
+    internal async Task<RemoteReleaseReceipt> ApplyStagedAsync(SavedMachine machine, StagedRemoteRelease staged, Action<string> phase, CancellationToken ct, bool keepAdapters = false, string? wantProviders = null)
+    {
+        Validate(machine);
+        var target = machine.Ssh;
+        var quotedStage = Quote(staged.StageDirectory);
+        var adapters = keepAdapters ? staged.Adapters with { Keep = true } : staged.Adapters;
+        await WhenIdleAtAsync(target, staged.StageDirectory, phase, async () =>
+        {
+            phase("Installing and starting the staged backend…");
+            var wantEnv = wantProviders is null ? "" : $"ASSEMBLY_WANT_PROVIDERS={Quote(wantProviders)} ";
+            await shell.RunAsync(target, $"set -eu; cd {quotedStage}; {wantEnv}sh install.sh --from-stage {quotedStage} {Arguments(machine, adapters)}", null, ct);
+        }, ct);
+        phase("Verifying the service, database, and loopback listener…");
+        var serverSha = await shell.RunAsync(target, ReceiptCommand(machine.Port), null, ct);
+        if (serverSha != staged.ServerSha256) throw new CallFailed("Installed backend checksum does not match the package.", "install_mismatch");
+        return new(staged.Version, staged.Commit);
+    }
+
+    /// <summary>Cleanly removes the systemd unit and Assembly runtime from a remote host, optionally deleting remote data.</summary>
+    internal async Task UninstallRemoteHostAsync(SavedMachine machine, bool deleteData, CancellationToken ct)
+    {
+        if (!SafeTarget().IsMatch(machine.Ssh)) throw new CallFailed("The machine's SSH target is invalid.", "bad_args");
+        var deleteFlags = deleteData
+            ? "rm -rf \"$HOME/assembly-host\" \"$HOME/.config/assembly-host\" \"$HOME/.local/share/assembly\""
+            : "rm -rf \"$HOME/assembly-host/bin\" \"$HOME/assembly-host/adapters\" \"$HOME/assembly-host/runtimes\" \"$HOME/assembly-host/before-update\" \"$HOME/assembly-host/before-update.kept\" \"$HOME/assembly-host/.made-by-assembly\" \"$HOME/assembly-host/serve/backend-manifest.json\" \"$HOME/.local/bin/assembly-remote-server\" \"$HOME/.local/bin/assembly-adapters\" \"$HOME/.cache/.assembly-staged-\"* \"$HOME/.cache/.assembly-install-\"*";
+        var script =
+            "set -eu; " +
+            "systemctl --user stop assembly-host.service >/dev/null 2>&1 || true; " +
+            "systemctl --user disable assembly-host.service >/dev/null 2>&1 || true; " +
+            "systemctl --user stop assembly-remote.service >/dev/null 2>&1 || true; " +
+            "systemctl --user disable assembly-remote.service >/dev/null 2>&1 || true; " +
+            "rm -f \"$HOME/.config/systemd/user/assembly-host.service\" \"$HOME/.config/systemd/user/assembly-remote.service\"; " +
+            "systemctl --user daemon-reload >/dev/null 2>&1 || true; " +
+            deleteFlags;
+        await shell.RunAsync(machine.Ssh, script, null, ct);
+    }
+
+    /// <summary>Probes raw SSH reachability with a bounded timeout without modifying remote files.</summary>
+    internal async Task<bool> ProbeSshReachableAsync(SavedMachine machine, CancellationToken ct)
+    {
+        if (!SafeTarget().IsMatch(machine.Ssh)) return false;
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5), time);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, limit.Token);
+        try
+        {
+            await shell.RunAsync(machine.Ssh, "true", null, linked.Token);
+            return true;
+        }
+        catch (CallFailed) { return false; }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return false; }
+        catch (Exception ex) when (ex is IOException or TimeoutException) { return false; }
     }
 
     /// <summary>
     /// Updates what's behind on a machine whose backend is current, and leaves that backend's files alone. A new adapter
     /// needs the running host to restart; a CLI doesn't, since each session starts its own.
     /// </summary>
-    internal Task UpdateToolsAsync(SavedMachine machine, ToolsBehind tools, Action<string> phase, CancellationToken ct) =>
+    internal Task UpdateToolsAsync(SavedMachine machine, ToolsBehind tools, Action<string> phase, CancellationToken ct, string? wantProviders = null) =>
         WithPackageAsync(machine, phase, true, (target, quoted, source, _) => WhenIdleAsync(target, quoted, phase, async () =>
         {
             if (await source.UpdateToolsAsync(target, quoted, tools, phase, ct) is not { } adapters) return;
             phase("Installing adapters and restarting the backend…");
-            try { await shell.RunAsync(target, $"set -eu; cd {quoted}; sh install.sh --adapters {Arguments(machine, adapters)}", null, ct); }
+            var wantEnv = wantProviders is null ? "" : $"ASSEMBLY_WANT_PROVIDERS={Quote(wantProviders)} ";
+            try { await shell.RunAsync(target, $"set -eu; cd {quoted}; {wantEnv}sh install.sh --adapters {Arguments(machine, adapters)}", null, ct); }
             catch (CallFailed failed) { throw new CallFailed($"Adapters: {failed.Message}", failed.Reason); }
         }, ct), ct);
 
@@ -57,7 +142,7 @@ internal sealed partial class RemoteReleaseInstall(RemoteReleaseFeed feed, Remot
         $"{(adapters.Keep ? "--keep-adapters " : "")}{machine.Port.ToString(CultureInfo.InvariantCulture)} {Quote(adapters.Tag)} {Quote(adapters.ManifestSha256)}";
 
     // Everything that needs the signed package on the machine: the installer comes in it. The stage goes with the call.
-    private async Task WithPackageAsync(SavedMachine machine, Action<string> phase, bool toolsOnly, Func<string, string, IRemotePackage, ReceivedPackage, Task> act, CancellationToken ct)
+    private async Task WithPackageAsync(SavedMachine machine, Action<string> phase, bool toolsOnly, Func<string, string, IRemotePackage, ReceivedPackage, Task> act, CancellationToken ct, bool resetUnrecognized = false)
     {
         Validate(machine);
         phase("Finding the signed release…");
@@ -72,7 +157,16 @@ internal sealed partial class RemoteReleaseInstall(RemoteReleaseFeed feed, Remot
         if (!home.StartsWith('/') || home == "/" || home.Contains('\n') || home.Contains('\r'))
             throw new CallFailed("Remote home directory is invalid.", "remote_invalid");
         phase("Checking what's on the remote machine…");
-        RemoteMachineCheck.Require(await shell.RunAsync(target, RemoteMachineCheck.Command(machine.Port), null, ct), machine, toolsOnly);
+        var initialState = await shell.RunAsync(target, RemoteMachineCheck.Command(machine.Port), null, ct);
+        if (!toolsOnly && resetUnrecognized)
+        {
+            // Refuse before wiping if a non-Assembly process holds the requested port.
+            RemoteMachineCheck.RequirePortAvailable(initialState, machine);
+            phase("Removing unrecognized ~/assembly-host installation…");
+            await shell.RunAsync(target, ResetUnrecognizedCommand, null, ct);
+            initialState = await shell.RunAsync(target, RemoteMachineCheck.Command(machine.Port), null, ct);
+        }
+        RemoteMachineCheck.Require(initialState, machine, toolsOnly);
         if (!toolsOnly) await shell.RunAsync(target, RemoteMachineCheck.Claim, null, ct);
 
         var stage = $"{home}/.cache/.assembly-install-{Guid.NewGuid():N}";
@@ -92,7 +186,13 @@ internal sealed partial class RemoteReleaseInstall(RemoteReleaseFeed feed, Remot
     // Waits on the machine for running sessions to end, then acts. Nothing here stops one: install.sh checks again directly
     // before it stops anything and refuses, which comes back here to wait again. A cancelled wait leaves a waiter on the
     // machine that only ever waits, and ends with the sessions or when the stage is cleaned up.
-    private async Task WhenIdleAsync(string target, string quotedStage, Action<string> phase, Func<Task> act, CancellationToken ct)
+    private async Task WhenIdleAsync(string target, string quotedStage, Action<string> phase, Func<Task> act, CancellationToken ct) =>
+        await WhenIdleCoreAsync(target, quotedStage, phase, act, ct);
+
+    private Task WhenIdleAtAsync(string target, string stage, Action<string> phase, Func<Task> act, CancellationToken ct) =>
+        WhenIdleCoreAsync(target, Quote(stage), phase, act, ct);
+
+    private async Task WhenIdleCoreAsync(string target, string quotedStage, Action<string> phase, Func<Task> act, CancellationToken ct)
     {
         for (; ; )
         {
@@ -105,7 +205,7 @@ internal sealed partial class RemoteReleaseInstall(RemoteReleaseFeed feed, Remot
 
     internal const string WaitingWords = "Waiting for running sessions and open terminals to finish…";
 
-    private const string RequireToolsCommand = "set -eu; PATH=$HOME/.local/bin:$PATH; for tool in python3 sha256sum systemctl install ss awk grep bash curl tar node pidwait; do command -v \"$tool\" >/dev/null || { echo \"Missing remote install tool: $tool\" >&2; exit 1; }; done; python3 -c 'import ssl, tarfile, urllib.request, sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' || { echo 'Remote install requires Python 3.11 or newer with SSL support' >&2; exit 1; }";
+    private const string RequireToolsCommand = "set -eu; PATH=$HOME/.local/bin:$PATH; for tool in python3 sha256sum systemctl install ss awk grep bash curl tar pidwait; do command -v \"$tool\" >/dev/null || { echo \"Missing remote install tool: $tool\" >&2; exit 1; }; done; python3 -c 'import ssl, tarfile, urllib.request, sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' || { echo 'Remote install requires Python 3.11 or newer with SSL support' >&2; exit 1; }";
 
     private static string ReceiptCommand(int port)
     {

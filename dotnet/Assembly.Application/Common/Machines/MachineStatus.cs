@@ -30,10 +30,31 @@ public sealed record MachineItem(string? Name, string Kind, bool Reachable, stri
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] string? RestartNote = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] string? CantUpdate = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] int? UpdatePercent = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool UpdateCancellable = false);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool UpdateCancellable = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] AutoToolsStatus? AutoToolsStatus = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool ApplyWaitingIdle = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] int ApplyWaitingCount = 0,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] int? LocalActiveRuns = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] int? LocalOpenTerminals = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] long? BytesDownloaded = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] long? BytesTotal = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] string? ReasonCode = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] string? UpdateErrorReason = null);
+
+public sealed record AutoToolsStatus(bool Running, int DeferredCount,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] string? CurrentLabel = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] string? Summary = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] string? Error = null);
 
 /// <summary>One piece the update check looked at: <paramref name="Kind"/> is desktop, backend, adapter or cli.</summary>
-public sealed record UpdateItem(string Kind, string Name, string? Current, string? Wanted, string State)
+public sealed record UpdateItem(string Kind, string Name, string? Current, string? Wanted, string State,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] string? StageState = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] string? StagedVersion = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] string? DeferReason = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] int? ActiveCount = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] string? ManagedBy = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] long? BytesDownloaded = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] long? BytesTotal = null)
 {
     public const string Behind = "behind", Unknown = "unknown", UpToDate = "current", Newer = "newer";
 }
@@ -135,12 +156,37 @@ public sealed class MachineStatus(ITopics topics, IEnumerable<string> remotes, T
     }
 
     /// <summary>Whether the one update is running, and what it's doing or why it failed.</summary>
-    public void Updating(string? machine, bool updating, string? note) => Change(machine, item => updating
-        ? item with { Updating = true, UpdateNote = note }
-        : item with { Updating = false, UpdateNote = note, UpdatePercent = null, UpdateCancellable = false });
+    public void Updating(string? machine, bool updating, string? note, string? errorReason = null) => Change(machine, item => updating
+        ? item with { Updating = true, UpdateNote = note, UpdateErrorReason = null }
+        : item with { Updating = false, UpdateNote = note, UpdateErrorReason = errorReason, UpdatePercent = null, UpdateCancellable = false });
 
     /// <summary>The run's one figure on a machine that's part of it.</summary>
     public void UpdateFigure(string? machine, int? percent, bool cancellable) => Change(machine, item => item with { UpdatePercent = percent, UpdateCancellable = cancellable });
+
+    /// <summary>Tracks cumulative download bytes on one machine during staging or tool updates.</summary>
+    public void DownloadBytes(string? machine, long? downloaded, long? total) =>
+        Change(machine, item => item with { BytesDownloaded = downloaded, BytesTotal = total });
+
+    /// <summary>Track 1 background tool-update summary on one machine.</summary>
+    public void SetAutoToolsStatus(string? machine, AutoToolsStatus? status) =>
+        Change(machine, item => item with { AutoToolsStatus = status });
+
+    /// <summary>Track 2 apply wait state when user chooses "Wait until idle & update".</summary>
+    public void SetApplyWaiting(string? machine, bool waiting, int count) =>
+        Change(machine, item => item with { ApplyWaitingIdle = waiting, ApplyWaitingCount = count });
+
+    /// <summary>Local active runs and open terminals for safety display without polling.</summary>
+    public void SetLocalActivity(int? activeRuns, int? openTerminals) =>
+        Change(null, item => item with { LocalActiveRuns = activeRuns, LocalOpenTerminals = openTerminals });
+
+    /// <summary>Updates or annotates existing <see cref="UpdateItem"/> entries for one machine.</summary>
+    public void PatchUpdates(string? machine, Func<IReadOnlyList<UpdateItem>, IReadOnlyList<UpdateItem>> patch) =>
+        Change(machine, item =>
+        {
+            if (item.Updates is not { } current) return item;
+            var next = patch(current);
+            return current.SequenceEqual(next) ? item : item with { Updates = next };
+        });
 
     /// <summary>Which new version of the app is waiting for someone to press Restart to Update.</summary>
     public void RestartReady(string? version) => Change(null, item => item with { RestartReady = version });
@@ -170,24 +216,24 @@ public sealed class MachineStatus(ITopics topics, IEnumerable<string> remotes, T
         }
     }
 
-    public void Reachable(string machine) => Set(machine, true, null);
+    public void Reachable(string machine) => Set(machine, true, null, reasonCode: null);
 
-    public void Unreachable(string machine, string reason) => Set(machine, false, reason);
+    public void Unreachable(string machine, string reason, string? reasonCode = null) => Set(machine, false, reason, reasonCode: reasonCode);
 
     // A name it doesn't hold is ignored, and an unchanged item isn't swapped.
-    private void Set(string machine, bool reachable, string? reason, bool checkedState = true)
+    private void Set(string machine, bool reachable, string? reason, bool checkedState = true, string? reasonCode = null)
     {
         if (_parent is { } parent)
         {
             lock (parent._gate)
-                if (_active) parent.Set(machine, reachable, reason, checkedState);
+                if (_active) parent.Set(machine, reachable, reason, checkedState, reasonCode);
             return;
         }
         lock (_gate)
         {
             var items = _items;
             var index = Array.FindIndex(items, item => item.Name == machine);
-            if (index < 0 || (items[index].Checked == checkedState && items[index].Reachable == reachable && items[index].Reason == reason))
+            if (index < 0 || (items[index].Checked == checkedState && items[index].Reachable == reachable && items[index].Reason == reason && items[index].ReasonCode == reasonCode))
                 return;
             var next = (MachineItem[])items.Clone();
             next[index] = items[index] with
@@ -195,6 +241,7 @@ public sealed class MachineStatus(ITopics topics, IEnumerable<string> remotes, T
                 Reachable = reachable,
                 Checked = checkedState,
                 Reason = reason,
+                ReasonCode = reasonCode,
                 OfflineSinceMs = reachable ? null : items[index].OfflineSinceMs ?? (time ?? TimeProvider.System).GetUtcNow().ToUnixTimeMilliseconds()
             };
             _items = next;

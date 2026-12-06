@@ -31,6 +31,9 @@ internal interface IUpdateSource
     void DropAppReady() { }
     /// <summary>Puts a backend on a saved machine, from wherever this source's files come from, and connects.</summary>
     Task InstallAsync(string machine, Action<string> progress, CancellationToken ct);
+    /// <summary>Installs on a saved machine, optionally wiping an unrecognized ~/assembly-host first.</summary>
+    Task InstallAsync(string machine, Action<string> progress, CancellationToken ct, bool resetUnrecognized) =>
+        InstallAsync(machine, progress, ct);
     /// <summary>
     /// Updates everything behind, reporting what it's doing. <paramref name="automatic"/> is when no one pressed the button.
     /// Throws <see cref="CallFailed"/> with the reason when it can't.
@@ -103,6 +106,10 @@ internal static class UpdateSources
 
     internal static readonly string[] AdapterNames = ["claude-agent-acp", "codex-acp"];
     internal static string AdapterPackage(string name) => "@agentclientprotocol/" + name;
+    internal static string? ExternalAdapterPackage(string family) =>
+        AdapterNames.FirstOrDefault(n => n.StartsWith(family + "-", StringComparison.Ordinal)) is { } match
+            ? AdapterPackage(match)
+            : null;
     internal static Task<IReadOnlyDictionary<string, string?>> CliVersionsAsync(CliReleaseSource npm, CancellationToken ct) =>
         LatestAsync(CliReleaseSource.Families, CliReleaseSource.PackageOf, npm, ct);
 }
@@ -124,7 +131,10 @@ internal sealed class CheckoutUpdateSource(string root, CliReleaseSource npm, IR
     private static bool Lane(string? machine) => machine == DevRemoteSyncStatus.Machine && Environment.GetEnvironmentVariable(DevRemoteSyncStatus.Variable) is { Length: > 0 };
 
     public Task InstallAsync(string machine, Action<string> progress, CancellationToken ct) =>
-        (release ?? throw new CallFailed("This app can't install on a remote machine.", "no_release")).InstallAsync(machine, progress, ct);
+        InstallAsync(machine, progress, ct, resetUnrecognized: false);
+
+    public Task InstallAsync(string machine, Action<string> progress, CancellationToken ct, bool resetUnrecognized) =>
+        (release ?? throw new CallFailed("This app can't install on a remote machine.", "no_release")).InstallAsync(machine, progress, ct, keepAdapters: false, resetUnrecognized);
 
     public async Task UpdateAsync(IReadOnlyList<MachineBehind> machines, bool automatic, Action<string> progress, CancellationToken ct)
     {
@@ -177,6 +187,9 @@ internal interface IReleaseInstall
     Task<PublishedVersions> PublishedAsync(CancellationToken ct);
     /// <summary>The backend and its adapters, waiting for running sessions.</summary>
     Task InstallAsync(string machine, Action<string> progress, CancellationToken ct, bool keepAdapters = false);
+    /// <summary>The backend and its adapters, optionally wiping an unrecognized ~/assembly-host first.</summary>
+    Task InstallAsync(string machine, Action<string> progress, CancellationToken ct, bool keepAdapters, bool resetUnrecognized) =>
+        InstallAsync(machine, progress, ct, keepAdapters);
     /// <summary>Adapters and CLIs on a machine, this one when <paramref name="machine"/> is null, leaving a current backend in place.</summary>
     Task UpdateToolsAsync(string? machine, ToolsBehind tools, Action<string> progress, CancellationToken ct);
 }
@@ -189,7 +202,9 @@ internal sealed class ReleaseUpdateSource(CliReleaseSource npm, IReleaseInstall?
 {
     // A check runs at start and at each remote's hello, and GitHub allows an address 60 unsigned reads an hour.
     private static readonly TimeSpan PublishedLasts = TimeSpan.FromMinutes(10);
+    private readonly Lock _flightGate = new();
     private (PublishedVersions Read, DateTimeOffset At)? _published;
+    private Task<PublishedVersions>? _inFlight;
 
     public bool StartsRemoteUpdates(string machine) => true;
     public bool StartsAppUpdate(string version) => app is not null && app.FailedVersion != version;
@@ -201,7 +216,10 @@ internal sealed class ReleaseUpdateSource(CliReleaseSource npm, IReleaseInstall?
     public void DropAppReady() => app?.Unstage();
 
     public Task InstallAsync(string machine, Action<string> progress, CancellationToken ct) =>
-        (release ?? throw new CallFailed("No signed release is published yet, so there's nothing to install.", "no_release")).InstallAsync(machine, progress, ct);
+        InstallAsync(machine, progress, ct, resetUnrecognized: false);
+
+    public Task InstallAsync(string machine, Action<string> progress, CancellationToken ct, bool resetUnrecognized) =>
+        (release ?? throw new CallFailed("No signed release is published yet, so there's nothing to install.", "no_release")).InstallAsync(machine, progress, ct, keepAdapters: false, resetUnrecognized);
 
     public async Task<UpdateWanted> WantedAsync(CancellationToken ct, bool fresh = false)
     {
@@ -214,10 +232,40 @@ internal sealed class ReleaseUpdateSource(CliReleaseSource npm, IReleaseInstall?
     private async Task<PublishedVersions> PublishedAsync(CancellationToken ct, bool fresh)
     {
         if (release is null) return new(null, null, null);
-        if (!fresh && _published is { } kept && time.GetUtcNow() - kept.At < PublishedLasts) return kept.Read;
-        var read = await release.PublishedAsync(ct);
-        if (read.App is not null || read.Adapters is not null) _published = (read, time.GetUtcNow());
-        return read;
+        Task<PublishedVersions> shared;
+        lock (_flightGate)
+        {
+            if (!fresh && _published is { } kept && time.GetUtcNow() - kept.At < PublishedLasts)
+                return kept.Read;
+            if (!fresh && _inFlight is { } existing && !existing.IsCompleted)
+            {
+                shared = existing;
+            }
+            else
+            {
+                shared = FetchPublishedCoreAsync();
+                _inFlight = shared;
+            }
+        }
+        return await shared.WaitAsync(ct);
+    }
+
+    private async Task<PublishedVersions> FetchPublishedCoreAsync()
+    {
+        try
+        {
+            var read = await release!.PublishedAsync(CancellationToken.None);
+            lock (_flightGate)
+            {
+                if (read.App is not null || read.Adapters is not null)
+                    _published = (read, time.GetUtcNow());
+            }
+            return read;
+        }
+        finally
+        {
+            lock (_flightGate) _inFlight = null;
+        }
     }
 
     public async Task UpdateAsync(IReadOnlyList<MachineBehind> machines, bool automatic, Action<string> progress, CancellationToken ct)

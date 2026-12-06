@@ -26,6 +26,7 @@
   const ringOffset = $derived(
     ringCircumference * (1 - capsule.completedSteps / Math.max(1, capsule.totalSteps))
   );
+  const nextStepId = $derived(capsule.steps.find((step) => !step.done)?.id ?? null);
 
   function stepIcon(action: OnboardingStepAction) {
     switch (action) {
@@ -74,11 +75,15 @@
   <div class="flex flex-col gap-1">
     {#each capsule.steps as step (step.id)}
       {@const StepIcon = stepIcon(step.action)}
+      {@const isNext = !step.done && step.id === nextStepId}
       <button
         type="button"
-        class="hover:bg-accent/50 flex w-full items-start gap-2.5 rounded-lg px-2 py-2 text-left transition-colors {step.done
-          ? 'opacity-70'
-          : ''}"
+        class="flex w-full items-start gap-2.5 rounded-lg border px-2.5 py-2 text-left transition-colors {step.done
+          ? 'hover:bg-accent/50 border-transparent opacity-70'
+          : isNext
+            ? 'border-emerald-500/35 bg-emerald-500/[0.11] hover:bg-emerald-500/[0.16]'
+            : 'hover:bg-accent/50 border-transparent'}"
+        data-active-step={isNext ? 'true' : undefined}
         onclick={() => onRunStep(step.action)}
       >
         <span

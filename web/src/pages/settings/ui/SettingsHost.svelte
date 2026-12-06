@@ -32,7 +32,7 @@
 
   export function open(atSection: string | undefined = undefined): void {
     if (atSection) {
-      section = atSection;
+      section = atSection === 'updates' ? 'general' : atSection;
       query = '';
     }
     dialogOpen = true;

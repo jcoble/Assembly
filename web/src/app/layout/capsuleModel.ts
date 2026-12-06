@@ -1,13 +1,24 @@
 /**
  * capsuleModel.ts — Pure priority state machine for the top-left morphing capsule:
- *   • Rests cleanly as a single Orb 1 (Orb 2 glides out on hover or while latched open)
- *   • Human-readable update breakdown (never mysterious raw "3 updates" counts)
- *   • Spotify-style X/5 Getting Started progress
+ *   • Latches Orb 2 visible whenever signal !== 'calm'; collapses cleanly to single Orb 1 when calm
+ *   • Splits Track 2 (Desktop App & Remote Backends) and Track 1 (CLI & Adapter auto-updates)
+ *     into independent slices so Track 1 never hides Track 2's Update button or progress
+ *   • Tracks live provider provisioning ops (`provider_ops`) and Spotify-style X/5 Getting Started
  */
 
 import type { MachineSummary } from '@/entities/machine';
+import type { ProviderProvisionOpDto } from '@/shared/api';
+import { getLocalMachineLabel } from '../../shared/lib/localMachineLabel.ts';
 
-export type CapsuleSignal = 'downloading' | 'update_ready' | 'attention' | 'onboarding' | 'calm';
+export type CapsuleSignal =
+  | 'downloading'
+  | 'waiting_idle'
+  | 'update_ready'
+  | 'attention'
+  | 'onboarding'
+  | 'calm';
+
+export type CapsuleDotTone = 'amber' | 'emerald' | 'rose' | null;
 
 export type OnboardingStepAction =
   | 'providers'
@@ -39,6 +50,43 @@ export interface CapsuleUpdateSummary {
   actionable: boolean;
 }
 
+export interface Track2UpdateSummary {
+  downloading: boolean;
+  percent: number | null;
+  bytesDownloaded: number | null;
+  bytesTotal: number | null;
+  machineBreakdown: string | null;
+  cancellable: boolean;
+  waitingIdle: boolean;
+  waitingCount: number;
+  ready: boolean;
+  needsDownload: boolean;
+  targetVersion: string | null;
+  desktopTargets: boolean;
+  remoteTargetNames: string[];
+  targetLabels: string[];
+  primaryButtonLabel: string;
+  actionable: boolean;
+  note: string | null;
+  failedMachines: { machine: string; reason: string }[];
+}
+
+export interface Track1ToolsSummary {
+  active: boolean;
+  running: boolean;
+  waitingCount: number;
+  summaryText: string;
+  detailLabel: string | null;
+  behindCount: number;
+}
+
+export interface ProviderInstallCapsuleProgress {
+  active: boolean;
+  percent: number | null;
+  stepFraction: number;
+  count: number;
+}
+
 export interface CapsuleStateInput {
   machines: readonly MachineSummary[];
   signedInProviderCount: number;
@@ -48,11 +96,22 @@ export interface CapsuleStateInput {
   githubConnected: boolean;
   remoteMachineCount: number;
   onboardingDismissed: boolean;
+  localMachineLabel?: string;
+  activeProviderOps?: readonly ProviderProvisionOpDto[];
+  detectedCount?: number;
+  brokenProviderCount?: number;
+  hasProviderAttention?: boolean;
 }
 
 export interface CapsuleState {
   signal: CapsuleSignal;
+  latched: boolean;
+  dotTone: CapsuleDotTone;
+  orbRingFraction: number;
   update: CapsuleUpdateSummary;
+  track2: Track2UpdateSummary;
+  track1: Track1ToolsSummary;
+  providerInstall: ProviderInstallCapsuleProgress;
   steps: OnboardingStep[];
   completedSteps: number;
   totalSteps: number;
@@ -88,7 +147,202 @@ function describeBehindItems(items: readonly { kind: string; name: string }[]): 
   return parts.join(' + ') || 'update';
 }
 
-export function summarizeCapsuleUpdates(machines: readonly MachineSummary[]): CapsuleUpdateSummary {
+export function formatBytesMb(bytesDown: number | null | undefined, bytesTotal: number | null | undefined): string | null {
+  if (typeof bytesTotal !== 'number' || bytesTotal <= 0) return null;
+  const mbTotal = Math.round(bytesTotal / (1024 * 1024));
+  const mbDown = typeof bytesDown === 'number' && bytesDown >= 0 ? Math.round(bytesDown / (1024 * 1024)) : 0;
+  return `${mbDown} / ${mbTotal} MB`;
+}
+
+export function summarizeTrack2Updates(
+  machines: readonly MachineSummary[],
+  localLabel = getLocalMachineLabel()
+): Track2UpdateSummary {
+  let downloading = false;
+  let percentSum = 0;
+  let percentCount = 0;
+  let bytesDownSum = 0;
+  let bytesTotalSum = 0;
+  let cancellable = false;
+  let waitingIdle = false;
+  let waitingCount = 0;
+  let desktopTargets = false;
+  let targetVersion: string | null = null;
+  let note: string | null = null;
+  const remoteTargetNames: string[] = [];
+  const targetLabels: string[] = [];
+  const breakdownParts: string[] = [];
+  const failedMachines: { machine: string; reason: string }[] = [];
+  let stagedReady = false;
+  let needsDownload = false;
+
+  for (const machine of machines) {
+    const isLocal = Boolean(machine.local) || machine.kind === 'local' || !machine.name;
+    const label = isLocal ? localLabel : machine.name;
+
+    if (machine.applyWaitingIdle) {
+      waitingIdle = true;
+      waitingCount = Math.max(waitingCount, machine.applyWaitingCount ?? 1);
+    }
+
+    if (!machine.cantUpdate) {
+      const track2Items = (machine.updates ?? []).filter(
+        (item) => item.kind === 'desktop' || item.kind === 'backend'
+      );
+      const isItemDownloading = track2Items.some((item) => item.stageState === 'downloading');
+      const isItemStaged = track2Items.some((item) => item.stageState === 'staged');
+      const isItemBehind = track2Items.some((item) => item.state === 'behind');
+      const failedItem = track2Items.find((item) => item.stageState === 'failed');
+
+      if (failedItem) {
+        failedMachines.push({
+          machine: label,
+          reason: failedItem.deferReason || machine.updateNote || 'Update failed'
+        });
+      }
+
+      if (isItemDownloading || (machine.updating && (isItemBehind || track2Items.length === 0))) {
+        downloading = true;
+        const pct = typeof machine.updatePercent === 'number' && Number.isFinite(machine.updatePercent)
+          ? Math.max(0, Math.min(100, machine.updatePercent))
+          : null;
+        if (pct !== null) {
+          percentSum += pct;
+          percentCount += 1;
+          breakdownParts.push(`${label}: ${pct}%`);
+        }
+        if (typeof machine.bytesDownloaded === 'number' && typeof machine.bytesTotal === 'number') {
+          bytesDownSum += machine.bytesDownloaded;
+          bytesTotalSum += machine.bytesTotal;
+        }
+        if (machine.updateCancellable) cancellable = true;
+        if (!note && machine.updateNote) note = machine.updateNote;
+      }
+
+      const stagedItem = track2Items.find((item) => item.stageState === 'staged' || Boolean(item.stagedVersion));
+      const behindItem = track2Items.find((item) => item.state === 'behind');
+      if (isLocal && (machine.restartReady || isItemStaged || stagedItem)) {
+        stagedReady = true;
+        desktopTargets = true;
+        targetLabels.push(`${label} (App)`);
+        targetVersion = targetVersion ?? machine.restartReady ?? stagedItem?.stagedVersion ?? behindItem?.wanted ?? null;
+      } else if (!isLocal && (isItemStaged || stagedItem)) {
+        stagedReady = true;
+        remoteTargetNames.push(machine.name);
+        targetLabels.push(`${label} (Backend)`);
+        targetVersion = targetVersion ?? stagedItem?.stagedVersion ?? behindItem?.wanted ?? null;
+      } else if (isItemBehind && !isItemDownloading) {
+        needsDownload = true;
+        if (isLocal) {
+          desktopTargets = true;
+          targetLabels.push(`${label} (App)`);
+        } else if (machine.name) {
+          remoteTargetNames.push(machine.name);
+          targetLabels.push(`${label} (Backend)`);
+        }
+        targetVersion = targetVersion ?? behindItem?.wanted ?? null;
+      }
+    }
+    if (!note && machine.restartNote) note = machine.restartNote;
+  }
+
+  const percent = percentCount > 0 ? Math.round(percentSum / percentCount) : null;
+  const ready = stagedReady;
+  const actionable = downloading || waitingIdle || ready || needsDownload;
+
+  let primaryButtonLabel = 'Update & Restart';
+  if (!ready && needsDownload) {
+    primaryButtonLabel = 'Download update';
+  } else if (!desktopTargets && remoteTargetNames.length === 1) {
+    primaryButtonLabel = `Update ${remoteTargetNames[0]}`;
+  } else if (!desktopTargets && remoteTargetNames.length > 1) {
+    primaryButtonLabel = 'Update remotes';
+  }
+
+  return {
+    downloading,
+    percent,
+    bytesDownloaded: bytesTotalSum > 0 ? bytesDownSum : null,
+    bytesTotal: bytesTotalSum > 0 ? bytesTotalSum : null,
+    machineBreakdown: breakdownParts.length > 0 ? breakdownParts.join(' · ') : null,
+    cancellable,
+    waitingIdle,
+    waitingCount,
+    ready,
+    needsDownload,
+    targetVersion,
+    desktopTargets,
+    remoteTargetNames,
+    targetLabels,
+    primaryButtonLabel,
+    actionable,
+    note,
+    failedMachines
+  };
+}
+
+export function summarizeTrack1Tools(
+  machines: readonly MachineSummary[],
+  localLabel = getLocalMachineLabel()
+): Track1ToolsSummary {
+  let running = false;
+  let waitingCount = 0;
+  let behindCount = 0;
+  let currentLabel: string | null = null;
+  const waitingParts: string[] = [];
+
+  for (const machine of machines) {
+    const isLocal = Boolean(machine.local) || machine.kind === 'local' || !machine.name;
+    const label = isLocal ? localLabel : machine.name;
+    const auto = machine.autoToolsStatus;
+    if (auto) {
+      if (auto.running) running = true;
+      if (auto.deferredCount > 0) waitingCount += auto.deferredCount;
+      if (!currentLabel && auto.currentLabel) currentLabel = auto.currentLabel;
+      if (!currentLabel && auto.summary) currentLabel = auto.summary;
+    }
+
+    for (const item of machine.updates ?? []) {
+      if (item.kind !== 'adapter' && item.kind !== 'cli') continue;
+      if (item.stageState === 'downloading' || item.stageState === 'applying') {
+        running = true;
+        if (!currentLabel) currentLabel = `${formatToolName(item.name)} (${label})`;
+      } else if (item.stageState === 'waiting_idle') {
+        waitingCount += 1;
+        waitingParts.push(`${formatToolName(item.name)} waiting`);
+      }
+      if (item.state === 'behind' && item.stageState !== 'external_managed') {
+        behindCount += 1;
+      }
+    }
+  }
+
+  const active = running || waitingCount > 0;
+  let summaryText = currentLabel || '';
+  if (!summaryText) {
+    if (waitingParts.length > 0) {
+      summaryText = waitingParts.slice(0, 2).join(' · ');
+    } else if (waitingCount > 0) {
+      summaryText = `${waitingCount} tool update${waitingCount === 1 ? '' : 's'} waiting on active session`;
+    } else if (running) {
+      summaryText = 'Updating tools in background…';
+    }
+  }
+
+  return {
+    active,
+    running,
+    waitingCount,
+    summaryText,
+    detailLabel: currentLabel,
+    behindCount
+  };
+}
+
+export function summarizeCapsuleUpdates(
+  machines: readonly MachineSummary[],
+  localLabel = getLocalMachineLabel()
+): CapsuleUpdateSummary {
   let updating = false;
   let percentSum = 0;
   let percentCount = 0;
@@ -101,7 +355,7 @@ export function summarizeCapsuleUpdates(machines: readonly MachineSummary[]): Ca
 
   for (const machine of machines) {
     const isLocal = Boolean(machine.local) || machine.kind === 'local' || !machine.name;
-    const label = isLocal ? 'This Mac' : machine.name;
+    const label = isLocal ? localLabel : machine.name;
 
     if (machine.updating) {
       updating = true;
@@ -156,8 +410,37 @@ export function summarizeCapsuleUpdates(machines: readonly MachineSummary[]): Ca
   };
 }
 
+function summarizeProviderOps(ops: readonly ProviderProvisionOpDto[] = []): ProviderInstallCapsuleProgress {
+  const activeOps = ops.filter(
+    (op) => op.state === 'queued' || op.state === 'running' || op.state === 'verifying'
+  );
+  if (activeOps.length === 0) {
+    return { active: false, percent: null, stepFraction: 0, count: 0 };
+  }
+  const numericPercents = activeOps
+    .map((op) => op.percent)
+    .filter((p): p is number => typeof p === 'number' && Number.isFinite(p));
+  const percent =
+    numericPercents.length === activeOps.length
+      ? Math.round(numericPercents.reduce((sum, val) => sum + val, 0) / activeOps.length)
+      : null;
+  const stepFraction =
+    activeOps.reduce((sum, op) => sum + Math.max(1, op.stepIndex) / Math.max(1, op.stepCount), 0) /
+    activeOps.length;
+  return {
+    active: true,
+    percent,
+    stepFraction: Math.max(0.05, Math.min(1, stepFraction)),
+    count: activeOps.length
+  };
+}
+
 export function deriveCapsuleState(input: CapsuleStateInput): CapsuleState {
-  const update = summarizeCapsuleUpdates(input.machines);
+  const localLabel = input.localMachineLabel?.trim() || getLocalMachineLabel();
+  const update = summarizeCapsuleUpdates(input.machines, localLabel);
+  const track2 = summarizeTrack2Updates(input.machines, localLabel);
+  const track1 = summarizeTrack1Tools(input.machines, localLabel);
+  const providerInstall = summarizeProviderOps(input.activeProviderOps);
 
   const steps: OnboardingStep[] = [
     {
@@ -171,7 +454,7 @@ export function deriveCapsuleState(input: CapsuleStateInput): CapsuleState {
     {
       id: 'chat',
       index: 2,
-      title: 'Start your first thread',
+      title: 'Start your first session',
       description: 'Pick a project folder and send a prompt in Chat.',
       done: input.sessionCount > 0,
       action: 'new_chat'
@@ -208,12 +491,15 @@ export function deriveCapsuleState(input: CapsuleStateInput): CapsuleState {
   const totalSteps = steps.length;
   const showOnboarding = !input.onboardingDismissed && completedSteps < totalSteps;
 
-  const hasAttention = input.needsSignInCount > 0;
+  const brokenCount = input.brokenProviderCount ?? 0;
+  const hasAttention = input.needsSignInCount > 0 || brokenCount > 0;
 
   let signal: CapsuleSignal = 'calm';
-  if (update.updating) {
+  if (track2.downloading || update.updating || providerInstall.active) {
     signal = 'downloading';
-  } else if (update.actionable) {
+  } else if (track2.waitingIdle) {
+    signal = 'waiting_idle';
+  } else if (track2.actionable) {
     signal = 'update_ready';
   } else if (hasAttention) {
     signal = 'attention';
@@ -221,9 +507,40 @@ export function deriveCapsuleState(input: CapsuleStateInput): CapsuleState {
     signal = 'onboarding';
   }
 
+  let dotTone: CapsuleDotTone = null;
+  if (brokenCount > 0) {
+    dotTone = 'rose';
+  } else if (signal === 'waiting_idle') {
+    dotTone = 'amber';
+  } else if (signal === 'update_ready') {
+    dotTone = 'emerald';
+  } else if (signal === 'attention' || (signal === 'onboarding' && (input.detectedCount ?? 0) > 0)) {
+    dotTone = 'amber';
+  }
+
+  let orbRingFraction = 0;
+  if (signal === 'downloading') {
+    if (providerInstall.active && !track2.downloading) {
+      orbRingFraction =
+        providerInstall.percent !== null ? providerInstall.percent / 100 : providerInstall.stepFraction;
+    } else {
+      orbRingFraction = (track2.percent ?? update.percent ?? 25) / 100;
+    }
+  } else if (signal === 'waiting_idle' || signal === 'update_ready') {
+    orbRingFraction = 1;
+  } else if (signal === 'onboarding') {
+    orbRingFraction = completedSteps / Math.max(1, totalSteps);
+  }
+
   return {
     signal,
+    latched: signal !== 'calm',
+    dotTone,
+    orbRingFraction,
     update,
+    track2,
+    track1,
+    providerInstall,
     steps,
     completedSteps,
     totalSteps,

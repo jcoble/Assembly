@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using Assembly.Application.Common.Agents;
 using Assembly.Application.Common.Calls;
 using Assembly.Infrastructure.Updates;
+using Assembly.Infrastructure.Updates.Providers;
 
 namespace Assembly.Infrastructure.Remote.Install;
 
@@ -24,7 +25,9 @@ internal static class ReleaseCliUpdate
 
     private static async Task UpdateAsync(RemoteReleaseShell shell, string target, CliBehind cli, string agentsFile, CancellationToken ct)
     {
-        var now = await shell.RunAsync(target, $"set -eu; PATH=$HOME/.local/bin:/usr/local/bin:$PATH; cli=$(node -e \"{Configured}\" {agentsFile} {cli.Family}); \"$cli\" --version || true", null, ct);
+        var pathInit = "PATH=$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH";
+        var readCli = $"if command -v python3 >/dev/null 2>&1; then cli=$(python3 -I -c 'import json,sys; a=next((x for x in json.load(open(sys.argv[1])) if x.get(\"vendorFamily\")==sys.argv[2]),None); print((a or {{}}).get(\"cli\") or sys.argv[2])' {agentsFile} {cli.Family}); else cli=$(node -e \"{Configured}\" {agentsFile} {cli.Family}); fi";
+        var now = await shell.RunAsync(target, $"set -eu; {pathInit}; {readCli}; \"$cli\" --version || true", null, ct);
         if (CliCommand.ReadVersion(cli.Family, now.Split('\n')[^1].Trim()) is { } found && CliVersion.Compare(found, cli.Version) != "update_available") return;
         var said = await shell.RunAsync(target, Command(cli, agentsFile), null, ct);
         var version = CliCommand.ReadVersion(cli.Family, said.Split('\n')[^1].Trim());
@@ -35,12 +38,27 @@ internal static class ReleaseCliUpdate
     internal static string Command(CliBehind cli, string agentsFile)
     {
         if (!CliVersion.IsStable(cli.Version) || !CliCommand.Supports(cli.Family)) throw new CallFailed($"Can't update {cli.Family} to {cli.Version}.", "bad_args");
-        var update = CliCommand.UpdatesItself(cli.Family)
-            ? "\"$cli\" update >&2"
-            : $"command -v npm >/dev/null || {{ echo '{cli.Family} updates through npm, and npm is missing' >&2; exit 1; }}; " +
-              $"[ -f \"$(npm root -g)/{CliCommand.PackageOf(cli.Family)}/package.json\" ] || {{ echo '{cli.Family} was not installed with npm: update it the way it was installed' >&2; exit 1; }}; " +
-              $"npm install --global --no-audit --no-fund {CliCommand.PackageOf(cli.Family)}@{cli.Version} >&2";
-        return $"set -eu; PATH=$HOME/.local/bin:/usr/local/bin:$PATH; cli=$(node -e \"{Configured}\" {agentsFile} {cli.Family}); {update}; \"$cli\" --version";
+        var package = CliCommand.PackageOf(cli.Family);
+        var brewCask = BuiltinProviderCatalog.TryGet(cli.Family, out var recipe) && recipe.SupportsHomebrew ? recipe.HomebrewCask : null;
+        string update;
+        if (CliCommand.UpdatesItself(cli.Family))
+        {
+            update = string.IsNullOrEmpty(brewCask)
+                ? "\"$cli\" update >&2"
+                : $"resolved=$(python3 -I -c 'import os,shutil,sys; p=shutil.which(sys.argv[1]) or sys.argv[1]; print(os.path.realpath(p))' \"$cli\" 2>/dev/null || printf '%s' \"$cli\"); case \"$resolved\" in */Cellar/*|*/Caskroom/*|/opt/homebrew/*|/home/linuxbrew/*) brew upgrade --cask {brewCask} >&2 ;; *) \"$cli\" update >&2 ;; esac";
+        }
+        else
+        {
+            update = $"resolved=$(python3 -I -c 'import os,shutil,sys; p=shutil.which(sys.argv[1]) or sys.argv[1]; print(os.path.realpath(p))' \"$cli\" 2>/dev/null || printf '%s' \"$cli\"); " +
+                     $"case \"$resolved\" in " +
+                     (string.IsNullOrEmpty(brewCask) ? "" : $"*/Cellar/*|*/Caskroom/*|/opt/homebrew/*|/home/linuxbrew/*) brew upgrade --cask {brewCask} >&2 ;; ") +
+                     "*/.codex/packages/standalone/*) \"$cli\" update >&2 ;; " +
+                     $"*) command -v npm >/dev/null || {{ echo '{cli.Family} updates through npm, and npm is missing' >&2; exit 1; }}; " +
+                     $"[ -f \"$(npm root -g)/{package}/package.json\" ] || {{ echo '{cli.Family} was not installed with npm: update it the way it was installed' >&2; exit 1; }}; " +
+                     $"npm install --global --no-audit --no-fund {package}@{cli.Version} >&2 ;; esac";
+        }
+        var readCli = $"if command -v python3 >/dev/null 2>&1; then cli=$(python3 -I -c 'import json,sys; a=next((x for x in json.load(open(sys.argv[1])) if x.get(\"vendorFamily\")==sys.argv[2]),None); print((a or {{}}).get(\"cli\") or sys.argv[2])' {agentsFile} {cli.Family}); else cli=$(node -e \"{Configured}\" {agentsFile} {cli.Family}); fi";
+        return $"set -eu; PATH=$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH; {readCli}; {update}; \"$cli\" --version";
     }
 }
 
@@ -61,10 +79,10 @@ internal sealed class ThisMachineShell(string? loginShell = null) : RemoteReleas
 /// This computer's adapters and CLIs in a delivered app. Adapters come from the same signed release through the same installer
 /// a remote runs, shipped in the app beside the backend. A new bundle goes beside the one a running session uses.
 /// </summary>
-internal sealed class LocalReleaseTools(RemoteReleaseFeed feed, RemoteReleaseShell shell, string agentsFile, string adapters, Func<bool> sessionRunning, string? installer = null, UpdateProgress? updateProgress = null)
+internal sealed class LocalReleaseTools(RemoteReleaseFeed feed, RemoteReleaseShell shell, string agentsFile, string adapters, Func<bool> sessionRunning, string? installer = null, UpdateProgress? updateProgress = null, Func<IReadOnlyList<string>>? pinnedBundles = null, Func<string?>? wantProviders = null)
 {
-    private const string RequireTools = "for tool in bash curl tar node python3 sha256sum; do command -v \"$tool\" >/dev/null || { echo \"Missing tool on this computer: $tool\" >&2; exit 1; }; done; " +
-        "python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' || { echo 'Updating adapters requires Python 3.11 or newer on this computer' >&2; exit 1; }";
+    private const string RequireTools = "for tool in bash curl tar python3; do command -v \"$tool\" >/dev/null || { echo \"Missing tool on this computer: $tool\" >&2; exit 1; }; done; " +
+        "python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' || { echo 'Updating adapters requires Python 3.9 or newer on this computer' >&2; exit 1; }";
 
     internal async Task UpdateAsync(ToolsBehind tools, Action<string> progress, CancellationToken ct)
     {
@@ -72,11 +90,17 @@ internal sealed class LocalReleaseTools(RemoteReleaseFeed feed, RemoteReleaseShe
         if (tools.Adapters)
         {
             progress("Updating this computer's adapters…");
-            var script = installer ?? Path.Combine(AppContext.BaseDirectory, "agents-file.sh");
+            var script = installer ?? ProviderInstallerExecutor.ResolveAgentsScript() ?? Path.Combine(AppContext.BaseDirectory, "agents-file.sh");
             try
             {
                 var verified = await feed.AdaptersForAsync(Target(), ct);
-                await shell.RunAsync("", $"set -eu; {RequireTools}; ASSEMBLY_ADAPTER_TAG={Quote(verified.Tag)} ASSEMBLY_ADAPTER_MANIFEST_SHA256={Quote(verified.ManifestSha256)} bash {Quote(script)} {Quote(adapters)} {Quote(agentsFile)}", null, ct);
+                var pinned = pinnedBundles?.Invoke() is { Count: > 0 } pins
+                    ? $"ASSEMBLY_PINNED_BUNDLES={Quote(string.Join(Path.PathSeparator, pins))} "
+                    : "";
+                var want = wantProviders?.Invoke() is { } wanted
+                    ? $"ASSEMBLY_WANT_PROVIDERS={Quote(wanted)} "
+                    : "";
+                await shell.RunAsync("", $"set -eu; {RequireTools}; {pinned}{want}ASSEMBLY_ADAPTER_TAG={Quote(verified.Tag)} ASSEMBLY_ADAPTER_MANIFEST_SHA256={Quote(verified.ManifestSha256)} bash {Quote(script)} {Quote(adapters)} {Quote(agentsFile)}", null, ct);
             }
             catch (CallFailed failed) { throw new CallFailed($"Adapters: {failed.Message}", failed.Reason); }
             updateProgress?.Piece(UpdateProgress.ThisMachine);

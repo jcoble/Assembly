@@ -13,9 +13,14 @@ impl SessionPane {
 
     /// Follows the machines list, once the socket client has started it.
     pub(super) fn follow_machines(&mut self, cx: &mut Context<Self>) {
-        self._machines = Machines::try_global(cx)
-            .map(|machines| cx.observe(&machines, |pane, _, cx| pane.tell_offline(cx)));
+        self._machines = Machines::try_global(cx).map(|machines| {
+            cx.observe(&machines, |pane, _, cx| {
+                pane.tell_offline(cx);
+                pane.empty_on_machines_changed(cx);
+            })
+        });
         self.tell_offline(cx);
+        self.empty_on_machines_changed(cx);
     }
 
     /// The machine comes from the sessions list, which has it the moment a session opens (the header's own item
