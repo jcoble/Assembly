@@ -242,13 +242,18 @@
             return;
           }
           if (wasNew) {
+            let rolledBack = false;
             try {
               await removeMachine(savedName, { signal });
+              rolledBack = true;
             } catch {
               // Best-effort rollback of brand-new unreachable entry; bind to savedName if remove failed.
               savedMachineName = savedName;
             }
-            errorMessage = `Couldn't connect to ${validated.args.ssh}: ${res.reason || 'SSH unreachable'}. Nothing was saved — check the host or use Save only.`;
+            if (signal.aborted || generation !== sessionGeneration) return;
+            errorMessage = rolledBack
+              ? `Couldn't connect to ${validated.args.ssh}: ${res.reason || 'SSH unreachable'}. Nothing was saved — check the host or use Save only.`
+              : `Saved as ${savedName}, but couldn't connect yet: ${res.reason || 'SSH unreachable'}`;
           } else {
             errorMessage = `Saved ${savedName}, but couldn't connect yet: ${res.reason || 'Offline'}`;
           }
@@ -360,12 +365,15 @@
             onfocus={() => {
               if (!boundName && sshHosts.length > 0) dropdownOpen = true;
             }}
-            oninput={() => {
+            oninput={(event) => {
               resolveScope.next();
               resolvingHost = null;
               resolvedTarget = null;
               resolveHint = '';
               hostNotInstalled = null;
+              if (!boundName && !nameEditedManually) {
+                draft.name = event.currentTarget.value;
+              }
               if (!boundName && sshHosts.length > 0) dropdownOpen = true;
             }}
           />

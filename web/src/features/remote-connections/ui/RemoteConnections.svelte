@@ -170,8 +170,11 @@
       `install:${machineName}`,
       machineName,
       async (signal) => {
-        await installMachineUpdate(machineName, { resetUnrecognized, signal });
-        confirmingResetUnrecognized = null;
+        try {
+          await installMachineUpdate(machineName, { resetUnrecognized, signal });
+        } finally {
+          confirmingResetUnrecognized = null;
+        }
       },
       resetUnrecognized
         ? `Wiping ~/assembly-host and reinstalling Assembly on ${machineName}…`
