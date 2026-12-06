@@ -43,6 +43,7 @@ import {
 } from './sessionHistoryViewModel';
 import type {
   HistoryOwnedSession,
+  HistoryProviderSession,
   SessionHistoryScope,
   SessionLibraryRecord
 } from './sessionLibraryModel';
@@ -63,6 +64,7 @@ export const SESSION_HISTORY_SCOPE_OPTIONS: readonly {
 
 export class SessionHistoryPanelStore {
   ownedSessions = $state<HistoryOwnedSession[]>([]);
+  availableSessions = $state<HistoryProviderSession[]>([]);
   scanning = $state(false);
   actionNotice = $state<string | null>(null);
   expandedKey = $state<string | null>(null);
@@ -91,6 +93,9 @@ export class SessionHistoryPanelStore {
       getProjects: () => projectDirectoryStore.list,
       onOwnedUpdated: (sessions) => {
         if (!this.#disposed) this.ownedSessions = sessions;
+      },
+      onAvailableUpdated: (sessions) => {
+        if (!this.#disposed) this.availableSessions = sessions;
       },
       onScanningChanged: (active) => {
         if (!this.#disposed) this.scanning = active;

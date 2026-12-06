@@ -58,7 +58,9 @@
 
   const now = $derived(new Date(backendClockStore.nowMs));
   const query = $derived(sessionLibraryState.query);
-  const summaryLibrary = $derived(buildSessionLibrary(store.ownedSessions, []));
+  const summaryLibrary = $derived(
+    buildSessionLibrary(store.ownedSessions, store.availableSessions)
+  );
   const activeRecord = $derived(
     summaryLibrary.find((record) => record.ownedId === ownedId) ?? null
   );

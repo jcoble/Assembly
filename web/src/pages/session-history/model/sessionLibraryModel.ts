@@ -267,9 +267,29 @@ export function providerSessionLibraryRecord(
 }
 
 /**
+ * Deduplication identity for sessions with a provider-native session ID:
+ * `(normalizedMachine, normalizedProvider, nativeSessionId)`. Intentionally omits
+ * `canonicalCwd` so symlink/worktree path variations never produce duplicate rows for
+ * the same provider session. Returns `null` when `nativeSessionId` is absent.
+ */
+export function nativeSessionDedupKey(input: {
+  machine?: string | null;
+  provider: string | null | undefined;
+  nativeSessionId: string | null | undefined;
+}): string | null {
+  const nativeId = input.nativeSessionId?.trim() ?? '';
+  if (!nativeId) return null;
+  const machine = (input.machine ?? '').trim().toLowerCase() || 'local';
+  return [machine, canonicalProvider(input.provider), nativeId]
+    .map((part) => encodeURIComponent(part))
+    .join('|');
+}
+
+/**
  * Merge the current owned rail and provider scanner snapshots. Owned records
- * win when the same identity appears in both, and duplicate ownedIds are also
- * collapsed before compound identity matching.
+ * win when the same `(machine, provider, nativeSessionId)` appears in both,
+ * and duplicate ownedIds are collapsed before native identity matching.
+ * Sessions without a `nativeSessionId` remain distinct.
  */
 export function buildSessionLibrary(
   owned: readonly HistoryOwnedSession[],
@@ -284,34 +304,35 @@ export function buildSessionLibrary(
     if (!session || ownedIds.has(session.ownedId)) continue;
     ownedIds.add(session.ownedId);
     const record = ownedSessionLibraryRecord(session, options.includeDetails === true);
-    if (record.nativeSessionId?.trim()) {
-      const identity = sessionIdentityKey({
-        machine: record.machine,
-        provider: record.provider,
-        nativeSessionId: record.nativeSessionId,
-        cwd: record.canonicalCwd
-      });
-      if (identities.has(identity)) continue;
-      identities.set(identity, record);
+    const dedupKey = nativeSessionDedupKey({
+      machine: record.machine,
+      provider: record.provider,
+      nativeSessionId: record.nativeSessionId
+    });
+    if (dedupKey) {
+      if (identities.has(dedupKey)) continue;
+      identities.set(dedupKey, record);
     }
     records.push(record);
   }
 
   for (const session of available) {
-    if (!session || !session.id) continue;
+    if (!session || !session.id?.trim()) continue;
     const record = providerSessionLibraryRecord(session, options.includeDetails === true);
-    const identity = sessionIdentityKey({
+    const dedupKey = nativeSessionDedupKey({
       machine: record.machine,
       provider: record.provider,
-      nativeSessionId: record.nativeSessionId,
-      cwd: record.canonicalCwd
+      nativeSessionId: record.nativeSessionId
     });
-    const existing = identities.get(identity);
-    if (existing) {
-      existing.logPath ??= record.logPath;
-      continue;
+    if (dedupKey) {
+      const existing = identities.get(dedupKey);
+      if (existing) {
+        existing.logPath ??= record.logPath;
+        existing.resumeCommand ??= record.resumeCommand;
+        continue;
+      }
+      identities.set(dedupKey, record);
     }
-    identities.set(identity, record);
     records.push(record);
   }
   return records;
