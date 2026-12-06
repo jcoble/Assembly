@@ -332,7 +332,7 @@ internal sealed class TwoHosts : IAsyncDisposable
     public async Task AddMirror(string name, Host host)
     {
         _additionalHosts.Add(name, host);
-        _connections!.Start(new(name, "isolated"));
+        _connections!.Start(new(name, $"isolated-{name}"));
         await _connections.ReadyAsync(name);
         await Reached(host, host.Through);
     }
