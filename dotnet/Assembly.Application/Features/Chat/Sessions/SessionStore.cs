@@ -424,11 +424,14 @@ public sealed partial class SessionStore
                   project_id = CASE WHEN $project IS NOT NULL THEN $project WHEN $bare = 1 THEN NULL ELSE project_id END,
                   is_bare = CASE WHEN $project IS NOT NULL THEN 0 WHEN $bare = 1 THEN 1 WHEN project_id IS NULL THEN $bare ELSE 0 END,
                   checkout_root = COALESCE($checkout, checkout_root),
-                  branch = CASE WHEN $checkout IS NOT NULL THEN $branch ELSE branch END
+                  branch = CASE WHEN $checkout IS NOT NULL THEN $branch ELSE branch END,
+                  acp_session_id = COALESCE($acp, acp_session_id)
                 WHERE session_id = $id;
                 """, new SqlArg("$id", item.SessionId), new SqlArg("$title", exactTitle),
                 new SqlArg("$source", item.TitleSource ?? "prompt"), new SqlArg("$at", item.UpdatedAt),
-                new SqlArg("$project", item.ProjectId), new SqlArg("$bare", item.IsBare ? 1 : 0), new SqlArg("$checkout", item.CheckoutRoot), new SqlArg("$branch", item.Branch)));
+                new SqlArg("$project", item.ProjectId), new SqlArg("$bare", item.IsBare ? 1 : 0),
+                new SqlArg("$checkout", item.CheckoutRoot), new SqlArg("$branch", item.Branch),
+                new SqlArg("$acp", item.AcpSessionId)));
             validate?.Invoke(scope);
             if (Get(scope, item.SessionId) is { } session)
             {

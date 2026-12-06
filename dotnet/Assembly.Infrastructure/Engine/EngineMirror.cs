@@ -31,6 +31,7 @@ internal sealed class EngineMirror : IAsyncDisposable
     private long _readinessLifetime;
     private bool _stopping;
     public event Action? CaughtUp;
+    public event Action? Applied;
 
     public EngineMirror(RemoteMachine remote, IAtomicWriter writer, TimeProvider time, TextWriter log, Action<IWriteScope, string>? mirrored = null)
     {
@@ -246,7 +247,8 @@ internal sealed class EngineMirror : IAsyncDisposable
                         break;
                     }
                 }
-                // Write returned after AtomicWriter committed and published. Only now release the remote page.
+                // Write returned after AtomicWriter committed and published. Notify local waiters before ACKing the page.
+                Applied?.Invoke();
                 await _remote.SendOwnerBindingAsync(owner, $"{{\"t\":\"ack\",\"id\":{id},\"stream\":\"engine\",\"after\":{through}}}", ct);
                 if (!caughtUp && (type == "engine_snapshot" || through >= watermark))
                 {

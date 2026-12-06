@@ -104,6 +104,28 @@ export interface ProviderConversationImportRequest {
   machine: string;
 }
 
+export interface ProviderConversationDto {
+  nativeSessionId: string;
+  provider: string;
+  icon?: string | null;
+  machine?: string | null;
+  transcriptPath: string;
+  cwd: string;
+  title: string;
+  model?: string | null;
+  branchHint?: string | null;
+  updatedAtMs: number;
+  messageCount?: number | null;
+  latestTurnPreview?: string | null;
+  resumeCommand?: string | null;
+  ownedSessionId?: string | null;
+}
+
+export interface ListProviderConversationsResult {
+  sessions: ProviderConversationDto[];
+  truncated?: boolean;
+}
+
 export function subscribeSessionHistoryRail(
   listener: (event: TopicEvent<{ sessionId: string }>) => void
 ): () => void {
@@ -219,6 +241,22 @@ function resolveRemoteMachine(machine: string | null | undefined): string | unde
   const local = socketConnectionStore.localEngineMachine;
   if (!machine || machine === 'local' || machine === local) return undefined;
   return machine;
+}
+
+/** Scans local and connected remote machines for unimported external provider CLI sessions. */
+export async function fetchProviderConversations(
+  args: { limit?: number; machine?: string | null } = {},
+  options: { signal?: AbortSignal; key?: string } = {}
+): Promise<ListProviderConversationsResult> {
+  const payload: Record<string, unknown> = {};
+  if (args.limit !== undefined) payload.limit = args.limit;
+  if (args.machine?.trim()) payload.machine = args.machine.trim();
+  return await socketClient.call<ListProviderConversationsResult>(
+    'sessions',
+    'listProviderConversations',
+    payload,
+    options
+  );
 }
 
 /** Imports an external provider CLI transcript into Assembly via `.NET` `sessions/importProviderConversation`. */
