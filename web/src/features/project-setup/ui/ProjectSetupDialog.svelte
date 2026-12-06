@@ -7,7 +7,12 @@
   import CircleAlert from '@lucide/svelte/icons/circle-alert';
   import { tick, untrack } from 'svelte';
 
-  import { isMachineConnected, machineDirectoryStore } from '@/entities/machine';
+  import {
+    connectedRemoteMachineNames,
+    isMachineConnected,
+    isRemoteMachine,
+    machineDirectoryStore
+  } from '@/entities/machine';
   import {
     projectSetupRequestStore,
     type ProjectSetupCreated,
@@ -49,20 +54,16 @@
   const form = new ProjectSetupFormController();
 
   const request = $derived(projectSetupRequestStore.current);
-  const open = $derived(request !== null);
+  const requestId = $derived(projectSetupRequestStore.requestId);
+  const open = $derived(projectSetupRequestStore.isVisible);
+  let initializedRequestId = 0;
 
   let pickerRef = $state<{ focusFilter: () => Promise<void> } | null>(null);
   let tabFieldsRef = $state<{ focusActiveInput: () => void } | null>(null);
 
   const remoteOptions = $derived<SetupMachineOption[]>(
     machineDirectoryStore.list
-      .filter(
-        (entry) =>
-          !entry.local &&
-          entry.kind !== 'local' &&
-          entry.name.trim().length > 0 &&
-          entry.name !== 'local'
-      )
+      .filter(isRemoteMachine)
       .map((entry) => ({
         id: entry.name,
         name: entry.name,
@@ -94,12 +95,27 @@
 
   $effect(() => {
     const currentReq = request;
+    const currentId = requestId;
+    const visible = open;
+    const pendingMachine = projectSetupRequestStore.pendingAutoSelectMachine;
     untrack(() => {
-      if (currentReq) {
-        form.resetForRequest(currentReq);
-      } else {
+      if (!currentReq) {
+        initializedRequestId = 0;
         form.cancelPending();
         form.submitting = false;
+        return;
+      }
+      if (currentId !== initializedRequestId) {
+        initializedRequestId = currentId;
+        form.resetForRequest(currentReq);
+      } else if (!visible) {
+        form.cancelPending();
+      }
+      if (visible && pendingMachine) {
+        const autoSelect = projectSetupRequestStore.consumePendingAutoSelectMachine();
+        if (autoSelect) {
+          form.setMachine(autoSelect);
+        }
       }
     });
   });
@@ -168,6 +184,18 @@
     projectSetupRequestStore.close();
   }
 
+  function suspendForAddRemote(): void {
+    form.cancelPending();
+    projectSetupRequestStore.suspendForAddRemote(
+      connectedRemoteMachineNames(machineDirectoryStore.list)
+    );
+  }
+
+  function suspendForManageRemotes(): void {
+    form.cancelPending();
+    projectSetupRequestStore.suspendForManageRemotes();
+  }
+
   async function handlePickerConfirm(pickedPath: string): Promise<void> {
     const ok = await form.confirmPicker(pickedPath, close);
     if (ok && request?.mode === 'setup') {
@@ -179,7 +207,7 @@
 <Dialog.Root
   {open}
   onOpenChange={(next) => {
-    if (!next && !form.submitting) close();
+    if (!next && !form.submitting && !projectSetupRequestStore.isSuspended) close();
   }}
 >
   <Dialog.Content
@@ -256,13 +284,13 @@
           onChange={(nextMachine) => form.setMachine(nextMachine)}
           onAddRemote={onAddRemote
             ? () => {
-                close();
+                suspendForAddRemote();
                 onAddRemote();
               }
             : undefined}
           onManageRemotes={onManageRemotes
             ? () => {
-                close();
+                suspendForManageRemotes();
                 onManageRemotes();
               }
             : undefined}

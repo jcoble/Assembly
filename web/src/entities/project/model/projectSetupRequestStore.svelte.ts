@@ -4,46 +4,102 @@
  * can request project creation or folder picking without cross-feature FSD imports.
  */
 
-export type ProjectSetupSource = 'rail' | 'composer' | 'projects' | 'right-panel' | 'command_palette';
-export type ProjectSetupTab = 'existing' | 'new' | 'clone';
-export type ProjectSetupCreated = { id: string; machine: string; title: string; rootPath: string };
+import {
+  closeProjectSetupRequest,
+  consumeProjectSetupAutoSelectMachine,
+  createInitialProjectSetupRequestState,
+  isProjectSetupVisible,
+  openProjectSetupRequest,
+  suspendProjectSetupForAddRemote,
+  suspendProjectSetupForManageRemotes,
+  syncProjectSetupAddRemoteModal,
+  syncProjectSetupFullFrameScreen,
+  type ProjectSetupCreated,
+  type ProjectSetupRequest,
+  type ProjectSetupRequestState,
+  type ProjectSetupSource,
+  type ProjectSetupSuspendReason,
+  type ProjectSetupTab
+} from './projectSetupRequestState';
 
-export type ProjectSetupRequest =
-  | {
-      mode: 'setup';
-      source: ProjectSetupSource;
-      initialTab?: ProjectSetupTab;
-      machine?: string | null;
-      initialPath?: string | null;
-      onCreated?: (project: ProjectSetupCreated) => void;
-    }
-  | {
-      mode: 'pickFolder';
-      source: ProjectSetupSource;
-      machine: string;
-      initialPath: string;
-      title?: string;
-      confirmLabel?: string;
-      onPicked: (path: string) => void | Promise<void>;
-    };
+export type {
+  ProjectSetupCreated,
+  ProjectSetupRequest,
+  ProjectSetupSource,
+  ProjectSetupSuspendReason,
+  ProjectSetupTab
+};
 
 class ProjectSetupRequestStore {
-  #current = $state<ProjectSetupRequest | null>(null);
+  #state = $state<ProjectSetupRequestState>(createInitialProjectSetupRequestState());
 
   get current(): ProjectSetupRequest | null {
-    return this.#current;
+    return this.#state.current;
+  }
+
+  get requestId(): number {
+    return this.#state.requestId;
+  }
+
+  get isSuspended(): boolean {
+    return this.#state.suspended !== null;
+  }
+
+  get suspendedReason(): ProjectSetupSuspendReason | null {
+    return this.#state.suspended?.reason ?? null;
+  }
+
+  get isVisible(): boolean {
+    return isProjectSetupVisible(this.#state);
+  }
+
+  get pendingAutoSelectMachine(): string | null {
+    return this.#state.pendingAutoSelectMachine;
   }
 
   openSetup(request: Omit<Extract<ProjectSetupRequest, { mode: 'setup' }>, 'mode'>): void {
-    this.#current = { mode: 'setup', ...request };
+    this.#state = openProjectSetupRequest(this.#state, { mode: 'setup', ...request });
   }
 
-  openFolderPicker(request: Omit<Extract<ProjectSetupRequest, { mode: 'pickFolder' }>, 'mode'>): void {
-    this.#current = { mode: 'pickFolder', ...request };
+  openFolderPicker(
+    request: Omit<Extract<ProjectSetupRequest, { mode: 'pickFolder' }>, 'mode'>
+  ): void {
+    this.#state = openProjectSetupRequest(this.#state, { mode: 'pickFolder', ...request });
+  }
+
+  suspendForAddRemote(connectedRemoteNames: Iterable<string>): void {
+    const next = suspendProjectSetupForAddRemote(this.#state, connectedRemoteNames);
+    if (next !== this.#state) this.#state = next;
+  }
+
+  suspendForManageRemotes(): void {
+    const next = suspendProjectSetupForManageRemotes(this.#state);
+    if (next !== this.#state) this.#state = next;
+  }
+
+  syncAddRemoteModal(isAddRemoteOpen: boolean, connectedRemoteNames: Iterable<string>): void {
+    const next = syncProjectSetupAddRemoteModal(
+      this.#state,
+      isAddRemoteOpen,
+      connectedRemoteNames
+    );
+    if (next !== this.#state) this.#state = next;
+  }
+
+  syncFullFrameScreen(fullFrameScreen: string | null): void {
+    const next = syncProjectSetupFullFrameScreen(this.#state, fullFrameScreen);
+    if (next !== this.#state) this.#state = next;
+  }
+
+  consumePendingAutoSelectMachine(): string | null {
+    const { state, machine } = consumeProjectSetupAutoSelectMachine(this.#state);
+    if (state !== this.#state) this.#state = state;
+    return machine;
   }
 
   close(): void {
-    this.#current = null;
+    const next = closeProjectSetupRequest(this.#state);
+    if (next !== this.#state) this.#state = next;
   }
 }
 

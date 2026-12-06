@@ -1,8 +1,10 @@
 <script lang="ts">
   import { onDestroy, tick, untrack } from 'svelte';
   import { Check, X } from '@lucide/svelte';
+  import { connectedRemoteMachineNames, machineDirectoryStore } from '@/entities/machine';
   import {
     projectDirectoryStore,
+    projectSetupRequestStore,
     type ProjectSetupCreated,
     type ProjectSetupRequest
   } from '@/entities/project';
@@ -203,6 +205,27 @@
     if (projectAddedToast && nowMs >= projectAddedToast.expiresAtMs) {
       projectAddedToast = null;
     }
+  });
+
+  $effect(() => {
+    const isAddRemoteOpen = addMachineModalStore.isOpen;
+    const suspendedReason = projectSetupRequestStore.suspendedReason;
+    if (suspendedReason !== 'add-remote') return;
+    untrack(() => {
+      projectSetupRequestStore.syncAddRemoteModal(
+        isAddRemoteOpen,
+        connectedRemoteMachineNames(machineDirectoryStore.list)
+      );
+    });
+  });
+
+  $effect(() => {
+    const screen = workbenchNavigationStore.fullFrameScreen;
+    const suspendedReason = projectSetupRequestStore.suspendedReason;
+    if (suspendedReason !== 'manage-remotes') return;
+    untrack(() => {
+      projectSetupRequestStore.syncFullFrameScreen(screen);
+    });
   });
 
   function startSessionForProject(projectId: string): void {

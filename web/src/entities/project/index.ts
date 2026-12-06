@@ -9,5 +9,6 @@ export {
   type ProjectSetupCreated,
   type ProjectSetupRequest,
   type ProjectSetupSource,
+  type ProjectSetupSuspendReason,
   type ProjectSetupTab
 } from './model/projectSetupRequestStore.svelte';
