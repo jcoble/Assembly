@@ -47,6 +47,8 @@
   let dockDragPointerId: number | null = null;
   let syncedInitialProblemsDock = false;
 
+  const settingsOpen = $derived(workbenchNavigationStore.fullFrameScreen === 'settings');
+
   const chatVisible = $derived(
     workbenchNavigationStore.fullFrameScreen === null && !workbenchNavigationStore.secondaryExpanded
   );
@@ -183,7 +185,7 @@
   onblur={() => endDockDrag()}
 />
 
-<div class="workbench">
+<div class="workbench" inert={settingsOpen}>
   <WorkbenchTopBar />
 
   <div class="body-row">
@@ -221,15 +223,8 @@
         <section class="full-frame-card">
           <AgentMailPage onBack={() => workbenchNavigationStore.openFullFrame(null)} />
         </section>
-      {:else if workbenchNavigationStore.fullFrameScreen === 'settings'}
-        {#snippet remoteConnections()}
-          <RemoteConnections />
-        {/snippet}
-        <SettingsPage
-          initialSection={workbenchNavigationStore.settingsSection}
-          onClose={() => workbenchNavigationStore.openFullFrame(null)}
-          {remoteConnections}
-        />
+      {:else if settingsOpen}
+        <!-- SettingsPage renders as a sibling outside `.workbench` so `inert={settingsOpen}` freezes background panes without freezing Settings. -->
       {:else if workbenchNavigationStore.fullFrameScreen !== null}
         <section class="overlay-card">
           <h2>{workbenchNavigationStore.fullFrameScreen}</h2>
@@ -382,10 +377,21 @@
   {#if usageOverlayOpen}
     <UsagePage onClose={() => (usageOverlayOpen = false)} />
   {/if}
-
-  <ProviderSignInModal />
-  <AddMachineModal />
 </div>
+
+{#if settingsOpen}
+  {#snippet remoteConnections()}
+    <RemoteConnections />
+  {/snippet}
+  <SettingsPage
+    initialSection={workbenchNavigationStore.settingsSection}
+    onClose={() => workbenchNavigationStore.openFullFrame(null)}
+    {remoteConnections}
+  />
+{/if}
+
+<ProviderSignInModal />
+<AddMachineModal />
 
 <style>
   .workbench { display: flex; flex-direction: column; width: 100%; height: 100%; background: transparent; overflow: hidden; }

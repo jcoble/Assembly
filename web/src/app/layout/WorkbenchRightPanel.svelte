@@ -70,6 +70,11 @@
     (RIGHT_OVERFLOW_TABS as readonly string[]).includes(workbenchNavigationStore.activeRightTab)
   );
 
+  const panelVisible = $derived(
+    workbenchNavigationStore.rightPanelOpen &&
+      workbenchNavigationStore.fullFrameScreen !== 'settings'
+  );
+
   const isNativeFilesHost = $derived(
     workbenchNavigationStore.activeRightTab === 'file-explorer' && hasNativeHostIpc()
   );
@@ -171,16 +176,16 @@
   <div class="right-body" class:native-files-host={isNativeFilesHost}>
     {#if workbenchNavigationStore.activeRightTab === 'file-explorer'}
       <FileExplorerPage
-        visible={workbenchNavigationStore.rightPanelOpen}
+        visible={panelVisible}
         isPathDirty={isCodeEditorPathDirty}
       />
     {:else if workbenchNavigationStore.activeRightTab === 'source-control'}
-      <SourceControlPage visible={workbenchNavigationStore.rightPanelOpen} />
+      <SourceControlPage visible={panelVisible} />
     {:else if workbenchNavigationStore.activeRightTab === 'notion-tasks'}
       <NotionTasksPage />
     {:else if workbenchNavigationStore.activeRightTab === 'agents'}
       <AgentsPage
-        visible={workbenchNavigationStore.rightPanelOpen}
+        visible={panelVisible}
         {inboxWaitingStepCount}
         onShowRunMessages={showRunMessages}
         onOpenWorkflows={() => workbenchNavigationStore.openFullFrame('workflows')}
@@ -208,9 +213,9 @@
     {:else if workbenchNavigationStore.activeRightTab === 'project-actions'}
       <ProjectActionsPage />
     {:else if workbenchNavigationStore.activeRightTab === 'session-context'}
-      <SessionContextPage visible={workbenchNavigationStore.rightPanelOpen} />
+      <SessionContextPage visible={panelVisible} />
     {:else if workbenchNavigationStore.activeRightTab === 'session-history'}
-      <SessionHistoryPage visible={workbenchNavigationStore.rightPanelOpen} />
+      <SessionHistoryPage visible={panelVisible} />
     {:else}
       <div class="empty-hint">
         <strong>{workbenchNavigationStore.activeRightTab}</strong>

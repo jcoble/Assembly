@@ -451,6 +451,7 @@
     position: fixed;
     inset: 0;
     z-index: 200;
+    pointer-events: auto;
     display: flex;
     flex-direction: column;
     background: var(--color-bg);

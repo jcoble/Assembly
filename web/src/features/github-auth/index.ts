@@ -2,14 +2,16 @@ export { githubAuthStore } from './model/githubAuthStore.svelte';
 export {
   GITHUB_NOT_SIGNED_IN_CODE,
   abortGitHubOAuth,
-  finishGitHubOAuth,
+  copyGitHubUserCode,
   formatGitHubError,
   isGitHubConnected,
   isGitHubNotSignedInError,
   openExternalGitHubUrl,
+  reconcileGitHubSettings,
+  shouldActivateAttempt,
   startGitHubOAuth,
-  subscribeGitHubOAuthCallback,
   type ActiveGitHubOAuthAttempt,
-  type GitHubOAuthCallbackPayload
+  type GitHubAccountSnapshot,
+  type GitHubAuthViewState
 } from './model/githubOAuthModel';
 export { default as GitHubSignInCard } from './ui/GitHubSignInCard.svelte';

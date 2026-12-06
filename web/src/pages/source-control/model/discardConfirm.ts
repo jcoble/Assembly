@@ -21,6 +21,22 @@ export interface DiscardQuestion {
 
 export const DISCARD_NAMES_SHOWN = 5;
 
+export interface DiscardGuardInput {
+  visible: boolean;
+  canChange: boolean;
+  busy: boolean;
+}
+
+/** Discard confirmation prompts may only open while Source Control is actively visible. */
+export function canRequestDiscard(input: DiscardGuardInput): boolean {
+  return input.visible && input.canChange && !input.busy;
+}
+
+/** Clears any pending discard confirmation whenever Source Control becomes hidden or covered. */
+export function reconcilePendingDiscard<T>(pending: T | null, visible: boolean): T | null {
+  return visible ? pending : null;
+}
+
 function count(value: number, singular: string): string {
   return value === 1 ? `1 ${singular}` : `${value} ${singular}s`;
 }

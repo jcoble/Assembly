@@ -14,18 +14,15 @@ export interface GitHubSettingsViewDto {
   generation: number;
   state: string;
   error: string | null;
+  pendingAttemptId?: string | null;
 }
 
 export interface GitHubOAuthStartDto {
   operationId: string;
   authorizationUrl: string;
   state: string;
-}
-
-export interface GitHubClaimDto {
-  operationId: string;
-  state: string;
-  claimCode: string;
+  userCode?: string | null;
+  intervalSeconds?: number;
 }
 
 export async function fetchGitHubSettings(
@@ -38,22 +35,6 @@ export async function beginGitHubOAuth(
   options: SocketCallOptions = {}
 ): Promise<GitHubOAuthStartDto> {
   return await socketClient.call<GitHubOAuthStartDto>('github', 'oauthBegin', {}, options);
-}
-
-export async function claimGitHubOAuth(
-  args: GitHubClaimDto,
-  options: SocketCallOptions = {}
-): Promise<GitHubSettingsViewDto> {
-  return await socketClient.call<GitHubSettingsViewDto>(
-    'github',
-    'oauthClaim',
-    {
-      operationId: args.operationId,
-      state: args.state,
-      claimCode: args.claimCode
-    },
-    options
-  );
 }
 
 export async function cancelGitHubOAuth(
