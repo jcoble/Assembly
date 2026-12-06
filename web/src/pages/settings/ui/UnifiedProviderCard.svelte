@@ -58,7 +58,7 @@
   let copiedCommand = $state(false);
   let proxyFocusMachine = $state<string | null>(null);
 
-  function openProxyForMachine(machineName?: string | null): void {
+  function openProxyForMachine(machineName: string | null = null): void {
     const candidate =
       (machineName && entry.hosts.find((h) => h.machineName === machineName && !h.isLocal)) ??
       entry.hosts.find((h) => !h.isLocal && h.state === 'region_blocked') ??
