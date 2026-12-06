@@ -1,4 +1,4 @@
-//! Linux X11 WebKitGTK host for `PassthroughSurface` (`ASSEMBLY_HYBRID_SHELL=1`) and embedded browser child WebViews.
+//! Linux X11 WebKitGTK host for `PassthroughSurface` (`HybridFrame`) and embedded browser child WebViews.
 //!
 //! Called by `passthrough_surface.rs`, `shared_webview.rs`, and `browser_view.rs` on Linux.
 //! Bridges GPUI's `XcbWindowHandle` to `lb-wry`'s `XlibWindowHandle`, initializes GTK once, raises the shell X11

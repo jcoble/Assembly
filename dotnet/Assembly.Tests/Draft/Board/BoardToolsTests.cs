@@ -23,6 +23,8 @@ using Assembly.Engine.Mcp.Tools;
 using Assembly.Engine.Sessions;
 using Assembly.Infrastructure.Engine;
 
+using Assembly.Tests.Support;
+
 namespace Assembly.Tests.Draft.Board;
 
 public sealed class BoardToolsTests

@@ -13,7 +13,6 @@ using Assembly.Domain.Rows;
 using Assembly.Infrastructure.Chat;
 using Assembly.Infrastructure.Engine.Sessions;
 using Assembly.Infrastructure.Socket;
-using Assembly.Tests.Draft.Base.Chat;
 using Assembly.Tests.Engine;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -23,6 +22,8 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using TopicSet = Assembly.Infrastructure.Topics.Topics;
+
+using Assembly.Tests.Support;
 
 namespace Assembly.Tests.Features.Chat.Rows;
 
@@ -41,10 +42,13 @@ public sealed class SessionTokensTests
     [InlineData("""{"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn","usage":{"inputTokens":2,"outputTokens":715,"cachedReadTokens":12932,"cachedWriteTokens":19460,"totalTokens":33109}}""", 33109)]
     public void A_recorded_turn_total_reaches_the_stats_row(string end, long total)
     {
+        var normalizer = new Assembly.Application.Common.Acp.AcpTranscriptNormalizer();
+        using var init = JsonDocument.Parse("""{"protocolVersion":2,"info":{"name":"@agentclientprotocol/codex-acp","version":"2.5.0"},"capabilities":{}}""");
+        normalizer.ObserveInitialize(init.RootElement);
         var reader = new UpdateReader();
         var events = new List<AgentEvent> { new TurnStarted(0, "run-1", "hi") };
         events.AddRange(reader.Read(Update("""{"sessionUpdate":"state_update","state":"running"}"""), 10));
-        events.AddRange(reader.Read(Update(end), 20));
+        events.AddRange(reader.Read(normalizer.NormalizeUpdate(Update(end))!, 20));
 
         var stats = Converted.From(events).Last(RowKind.Stats);
 

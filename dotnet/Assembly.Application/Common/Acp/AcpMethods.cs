@@ -13,8 +13,12 @@ public static class AcpMethods
     public const string Initialize = "initialize";
     public const string SessionNew = "session/new";
     public const string SessionResume = "session/resume";
+    /// <summary>Version 1 history-replaying session attach; version 2 uses <see cref="SessionResume"/> with <c>replayFrom</c>.</summary>
+    public const string SessionLoad = "session/load";
     public const string SessionClose = "session/close";
     public const string SessionSetConfigOption = "session/set_config_option";
+    /// <summary>Version 1 dedicated session mode setter; version 2 uses <see cref="SessionSetConfigOption"/>.</summary>
+    public const string SessionSetMode = "session/set_mode";
     public const string SessionPrompt = "session/prompt";
     public const string SessionCancel = "session/cancel";
     public const string SessionSteering = "_session/steering";

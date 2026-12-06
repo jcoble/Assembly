@@ -20,6 +20,7 @@ public static class TranscriptReplay
         string? promptSession = null;
         var turns = 0;
         var readers = new Dictionary<string, UpdateReader>();
+        var normalizer = new AcpTranscriptNormalizer();
         foreach (var line in File.ReadLines(path))
         {
             using var entry = JsonDocument.Parse(line);
@@ -27,8 +28,12 @@ public static class TranscriptReplay
             var direction = entry.RootElement.GetProperty("dir").GetString();
             var message = entry.RootElement.GetProperty("line");
             if (direction == "in" && message.TryGetProperty("result", out var initialized)
-                && initialized.TryGetProperty("protocolVersion", out var version) && version.GetInt32() != AcpProtocol.Version)
-                throw new InvalidDataException("Transcript replay requires ACP v2; re-record this v1 fixture.");
+                && initialized.TryGetProperty("protocolVersion", out var version))
+            {
+                if (version.GetInt32() != AcpProtocol.Version)
+                    throw new InvalidDataException("Transcript replay requires ACP v2; re-record this v1 fixture.");
+                normalizer.ObserveInitialize(initialized);
+            }
             switch (direction)
             {
                 case "in" when message.TryGetProperty("result", out var created)
@@ -45,7 +50,8 @@ public static class TranscriptReplay
                     events.Add(new TurnStarted(at, $"run-{++turns}", text, FromSessionId: Application.Features.Chat.Helpers.MessageFrame.SenderOf(text)));
                     break;
                 case "in" when MethodOf(message) == AcpMethods.SessionUpdate:
-                    var update = message.GetProperty("params").Deserialize(AcpJsonContext.Default.SessionNotification)!;
+                    var rawUpdate = message.GetProperty("params").Deserialize(AcpJsonContext.Default.SessionNotification)!;
+                    if (normalizer.NormalizeUpdate(rawUpdate) is not { } update) break;
                     if (!readers.TryGetValue(update.SessionId, out var reader))
                         readers[update.SessionId] = reader = new UpdateReader();
                     var observed = reader.Read(update, at);

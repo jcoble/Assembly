@@ -66,6 +66,10 @@
       });
       return;
     }
+    if (event.type === 'openNeed') {
+      workbenchNavigationStore.openFullFrame('build-board');
+      return;
+    }
     sessionSelectionStore.syncFromNative(event);
     if (event.type === 'openFile') {
       const target = resolveHostFileTarget(

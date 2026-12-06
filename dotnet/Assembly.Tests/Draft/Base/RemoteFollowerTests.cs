@@ -6,6 +6,8 @@ using Assembly.Infrastructure.Persistence;
 using Assembly.Infrastructure.Remote;
 using TopicSet = Assembly.Infrastructure.Topics.Topics;
 
+using Assembly.Tests.Support;
+
 namespace Assembly.Tests.Draft.Base;
 
 /// <summary>
@@ -17,7 +19,7 @@ public sealed class RemoteFollowerTests : IAsyncLifetime
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(10);
 
     private readonly TempDatabase _file = new();
-    private readonly MachinesSocketTests.StubRemote _stub = new();
+    private readonly StubRemote _stub = new();
     private readonly HeldLog _log = new();
     private AppDatabase _db = null!;
     private LiveHub _hub = null!;
@@ -104,9 +106,12 @@ public sealed class RemoteFollowerTests : IAsyncLifetime
         _stub.DropVersion = true;
 
         _box.WatchRunning(["s1"], []);
-        await Until(() => _stub.VersionHits == 1);
-        await Task.Delay(1500);
+        await _log.Reached.Task.WaitAsync(Wait);
+        using var deadline = new CancellationTokenSource(Wait);
+        await _box.WaitFollowersIdleAsync(deadline.Token);
+        await _stub.SettledAsync().WaitAsync(Wait);
 
+        Assert.Equal(0, _box.ActiveFollowers);
         Assert.Equal(1, _stub.VersionHits);
         Assert.Equal(0, _stub.LiveHits);
     }

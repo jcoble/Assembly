@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using Assembly.Application.Common.Calls;
 using Assembly.Application.Common.Machines;
 
@@ -88,7 +89,9 @@ internal sealed class MachinesFeature : IFeature, IAsyncDisposable
         {
             // An empty name is this machine, as GET /agents?machine= takes it.
             var machine = _machines.Named(args.Machine is { Length: > 0 } name ? name : null) ?? throw new CallFailed("unknown machine");
-            return new AgentList([.. (await machine.AgentsAsync(call.Cancellation)).Select(agent => new Agent(agent.Id, agent.Name, agent.TargetId, agent.AccountContext, agent.ProviderTargetId, agent.Icon))]);
+            return new AgentList([.. (await machine.AgentsAsync(call.Cancellation)).Select(agent => new Agent(
+                agent.Id, agent.Name, agent.TargetId, agent.AccountContext, agent.ProviderTargetId, agent.Icon,
+                agent.Origin, agent.IsApiKey, agent.HasKey, agent.AcpVersion, agent.Api))]);
         });
         // A read: it writes nothing here, so its up to 10 seconds hold up none of the socket's writes.
         calls.Read(Feature, "connect", SessionsJson.Default.ConnectArgs, SessionsJson.Default.MachineItem, async (args, call) =>
@@ -226,7 +229,12 @@ internal sealed class MachinesFeature : IFeature, IAsyncDisposable
     internal sealed record ConnectArgs(string Machine);
 
     internal sealed record Agent(string Id, string Name, string? TargetId = null,
-        string? AccountContext = null, string? ProviderTargetId = null, string? Icon = null);
+        string? AccountContext = null, string? ProviderTargetId = null, string? Icon = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Origin = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? IsApiKey = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? HasKey = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? AcpVersion = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Assembly.Application.Common.Agents.OpenAiCompatibleConfig? Api = null);
 
     internal sealed record AgentList(IReadOnlyList<Agent> Agents);
 }

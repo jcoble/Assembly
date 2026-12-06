@@ -139,6 +139,8 @@ pub enum HybridIpcMessage {
         #[serde(default)]
         session_id: Option<String>,
     },
+    /// Sent by SvelteKit when providers are added, edited, removed, or re-keyed so an open GPUI draft reloads its agent list.
+    ProvidersChanged,
     /// Drives the native embedded browser host (`BrowserHost`) and receives a matching `browserResponse` reply.
     BrowserCommand {
         request_id: u64,

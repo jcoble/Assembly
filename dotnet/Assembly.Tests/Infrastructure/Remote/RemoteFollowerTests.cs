@@ -11,6 +11,8 @@ using Assembly.Application.Common.Machines;
 using Assembly.Application.Features.Chat.Sessions;
 using TopicSet = Assembly.Infrastructure.Topics.Topics;
 
+using Assembly.Tests.Support;
+
 namespace Assembly.Tests.Infrastructure.Remote;
 
 /// <summary>
@@ -27,7 +29,7 @@ public sealed class RemoteFollowerTests : IAsyncDisposable
     private readonly TopicSet _topics = new();
     private readonly LiveHub _hub;
     private readonly CountingTime _time = new(DateTimeOffset.UtcNow);
-    private readonly Assembly.Tests.Draft.Base.MachinesSocketTests.StubRemote _remote = new();
+    private readonly StubRemote _remote = new();
     private RemoteMachine? _machine;
 
     public RemoteFollowerTests()

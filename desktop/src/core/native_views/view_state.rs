@@ -18,7 +18,8 @@ impl ViewState {
         self.bounds = Some(bounds);
     }
 
-    /// The dock's layout changed: the view hides unless its host lays out again in the next frame.
+    /// The layout changed: the view hides unless its host lays out again in the next frame.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn forget(&mut self) {
         self.bounds = None;
     }

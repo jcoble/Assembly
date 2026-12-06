@@ -587,7 +587,3 @@ mod board_rows;
 #[cfg(test)]
 #[path = "board_panel_tests.rs"]
 mod tests;
-
-#[cfg(test)]
-#[path = "board_top_bar_tests.rs"]
-mod top_bar_tests;

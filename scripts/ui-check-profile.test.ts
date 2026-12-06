@@ -51,7 +51,7 @@ function setupUiCheckFixture() {
     writeFileSync(
       binPath,
       `#!/usr/bin/env bash
-printf '%s\\n' "kind=${kind}" "hybrid=\${ASSEMBLY_HYBRID_SHELL:-}" "webview=\${ASSEMBLY_WEBVIEW_URL:-}" "hybrid_url=\${ASSEMBLY_HYBRID_URL:-}" "themes=\${ASSEMBLY_THEMES_DIR:-}" > "$TEST_CAPTURE_DIR/launch.txt"
+printf '%s\\n' "kind=${kind}" "webview=\${ASSEMBLY_WEBVIEW_URL:-}" "hybrid_url=\${ASSEMBLY_HYBRID_URL:-}" "themes=\${ASSEMBLY_THEMES_DIR:-}" > "$TEST_CAPTURE_DIR/launch.txt"
 sleep 30 &
 wait
 `,
@@ -82,7 +82,6 @@ wait
     TEST_CAPTURE_DIR: captureDir,
     ASSEMBLY_LOCAL_ADAPTERS: '/unused-stub',
   };
-  delete env.ASSEMBLY_HYBRID_SHELL;
   delete env.ASSEMBLY_WEBVIEW_URL;
   delete env.ASSEMBLY_HYBRID_URL;
   delete env.ASSEMBLY_HYBRID_PORT;
@@ -183,13 +182,12 @@ test('ui-check.sh --release launches release binary without Vite HMR or ASSEMBLY
     const seeded = profileFor(f.worktree, f.home).home;
     mkdirSync(seeded, { recursive: true });
 
-    // --release + ASSEMBLY_HYBRID_SHELL=1 must NOT start Vite and must unset ASSEMBLY_WEBVIEW_URL.
+    // --release must NOT start Vite and must unset ASSEMBLY_WEBVIEW_URL and ASSEMBLY_HYBRID_URL.
     const rel = spawnSync('bash', ['scripts/ui-check.sh', 'start', '--ready', '--release'], {
       cwd: f.worktree,
       encoding: 'utf8',
       env: {
         ...f.env,
-        ASSEMBLY_HYBRID_SHELL: '1',
         ASSEMBLY_WEBVIEW_URL: 'http://stale.invalid/',
         ASSEMBLY_HYBRID_URL: 'http://stale-hybrid.invalid/',
       },
@@ -197,22 +195,20 @@ test('ui-check.sh --release launches release binary without Vite HMR or ASSEMBLY
     assert.equal(rel.status, 0, rel.stderr);
     const relLaunch = readFileSync(join(f.captureDir, 'launch.txt'), 'utf8');
     assert.match(relLaunch, /^kind=release$/m);
-    assert.match(relLaunch, /^hybrid=1$/m);
     assert.match(relLaunch, /^webview=$/m);
     assert.match(relLaunch, /^hybrid_url=$/m);
     assert.equal(existsSync(join(f.captureDir, 'pnpm.log')), false, '--release must not start Vite dev server');
     assert.equal(spawnSync('bash', ['scripts/ui-check.sh', 'stop'], { cwd: f.worktree, env: f.env }).status, 0);
 
-    // Debug + ASSEMBLY_HYBRID_SHELL=1 must start Vite and export ASSEMBLY_WEBVIEW_URL.
+    // Debug must start Vite and export ASSEMBLY_WEBVIEW_URL.
     const dbg = spawnSync('bash', ['scripts/ui-check.sh', 'start', '--ready'], {
       cwd: f.worktree,
       encoding: 'utf8',
-      env: { ...f.env, ASSEMBLY_HYBRID_SHELL: '1' },
+      env: f.env,
     });
     assert.equal(dbg.status, 0, dbg.stderr);
     const dbgLaunch = readFileSync(join(f.captureDir, 'launch.txt'), 'utf8');
     assert.match(dbgLaunch, /^kind=debug$/m);
-    assert.match(dbgLaunch, /^hybrid=1$/m);
     assert.match(dbgLaunch, /^webview=http:\/\/127\.0\.0\.1:5187\/$/m);
     assert.equal(existsSync(join(f.captureDir, 'pnpm.log')), true, 'debug hybrid must start Vite dev server');
     assert.equal(spawnSync('bash', ['scripts/ui-check.sh', 'stop'], { cwd: f.worktree, env: f.env }).status, 0);
@@ -221,14 +217,14 @@ test('ui-check.sh --release launches release binary without Vite HMR or ASSEMBLY
   }
 });
 
-test('ui-check.sh defaults to hybrid shell enabled unless explicitly set to 0 or false', () => {
+test('ui-check.sh always runs the hybrid shell in debug (Vite HMR + clean stop) and release (no Vite)', () => {
   const f = setupUiCheckFixture();
   try {
     const seeded = profileFor(f.worktree, f.home).home;
     mkdirSync(seeded, { recursive: true });
 
-    // 1. Default debug start --ready (ASSEMBLY_HYBRID_SHELL unset): exports ASSEMBLY_HYBRID_SHELL=1,
-    // starts Vite on 5180 + LANE_NUMBER, sets ASSEMBLY_WEBVIEW_URL, and stop terminates Vite's process group.
+    // 1. Default debug start --ready: starts Vite on 5180 + LANE_NUMBER, sets ASSEMBLY_WEBVIEW_URL,
+    // and stop terminates Vite's process group.
     const dbg = spawnSync('bash', ['scripts/ui-check.sh', 'start', '--ready'], {
       cwd: f.worktree,
       encoding: 'utf8',
@@ -237,7 +233,6 @@ test('ui-check.sh defaults to hybrid shell enabled unless explicitly set to 0 or
     assert.equal(dbg.status, 0, dbg.stderr);
     const dbgLaunch = readFileSync(join(f.captureDir, 'launch.txt'), 'utf8');
     assert.match(dbgLaunch, /^kind=debug$/m);
-    assert.match(dbgLaunch, /^hybrid=1$/m);
     assert.match(dbgLaunch, /^webview=http:\/\/127\.0\.0\.1:5187\/$/m);
     assert.match(dbgLaunch, /^hybrid_url=$/m);
     assert.equal(existsSync(join(f.captureDir, 'pnpm.log')), true, 'default debug start must launch Vite dev server');
@@ -252,8 +247,7 @@ test('ui-check.sh defaults to hybrid shell enabled unless explicitly set to 0 or
     rmSync(join(f.captureDir, 'pnpm.log'));
     rmSync(join(f.captureDir, 'vite-child.pid'));
 
-    // 2. Default --release start --ready (ASSEMBLY_HYBRID_SHELL unset): exports ASSEMBLY_HYBRID_SHELL=1,
-    // skips Vite, and unsets ASSEMBLY_WEBVIEW_URL / ASSEMBLY_HYBRID_URL.
+    // 2. Default --release start --ready: skips Vite and unsets ASSEMBLY_WEBVIEW_URL / ASSEMBLY_HYBRID_URL.
     const rel = spawnSync('bash', ['scripts/ui-check.sh', 'start', '--ready', '--release'], {
       cwd: f.worktree,
       encoding: 'utf8',
@@ -266,33 +260,10 @@ test('ui-check.sh defaults to hybrid shell enabled unless explicitly set to 0 or
     assert.equal(rel.status, 0, rel.stderr);
     const relLaunch = readFileSync(join(f.captureDir, 'launch.txt'), 'utf8');
     assert.match(relLaunch, /^kind=release$/m);
-    assert.match(relLaunch, /^hybrid=1$/m);
     assert.match(relLaunch, /^webview=$/m);
     assert.match(relLaunch, /^hybrid_url=$/m);
     assert.equal(existsSync(join(f.captureDir, 'pnpm.log')), false, 'default --release must not start Vite dev server');
     assert.equal(spawnSync('bash', ['scripts/ui-check.sh', 'stop'], { cwd: f.worktree, env: f.env }).status, 0);
-
-    // 3. Explicit ASSEMBLY_HYBRID_SHELL=0 and =false opt out of hybrid shell and skip Vite.
-    for (const optOut of ['0', 'false']) {
-      const legacy = spawnSync('bash', ['scripts/ui-check.sh', 'start', '--ready'], {
-        cwd: f.worktree,
-        encoding: 'utf8',
-        env: {
-          ...f.env,
-          ASSEMBLY_HYBRID_SHELL: optOut,
-          ASSEMBLY_WEBVIEW_URL: 'http://stale.invalid/',
-          ASSEMBLY_HYBRID_URL: 'http://stale-hybrid.invalid/',
-        },
-      });
-      assert.equal(legacy.status, 0, legacy.stderr);
-      const legacyLaunch = readFileSync(join(f.captureDir, 'launch.txt'), 'utf8');
-      assert.match(legacyLaunch, /^kind=debug$/m);
-      assert.match(legacyLaunch, new RegExp(`^hybrid=${optOut}$`, 'm'));
-      assert.match(legacyLaunch, /^webview=$/m);
-      assert.match(legacyLaunch, /^hybrid_url=$/m);
-      assert.equal(existsSync(join(f.captureDir, 'pnpm.log')), false, `ASSEMBLY_HYBRID_SHELL=${optOut} must not start Vite`);
-      assert.equal(spawnSync('bash', ['scripts/ui-check.sh', 'stop'], { cwd: f.worktree, env: f.env }).status, 0);
-    }
   } finally {
     f.cleanup();
   }

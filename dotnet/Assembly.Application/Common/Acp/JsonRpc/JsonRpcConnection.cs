@@ -17,6 +17,7 @@ public sealed class JsonRpcConnection : IAsyncDisposable
     private readonly Stream _output;
     private readonly IJsonRpcTarget _target;
     private readonly TranscriptLog _transcript;
+    private readonly Func<JsonElement, JsonRpcException?>? _formatError;
     private readonly SemaphoreSlim _writeGate = new(1, 1);
     // Each request's reply, and what to run on the reader thread as a success reply arrives (see RequestAsync).
     private readonly record struct Pending(TaskCompletionSource<JsonElement> Reply, Action<JsonElement>? OnReply, Action? OnSettled);
@@ -30,12 +31,14 @@ public sealed class JsonRpcConnection : IAsyncDisposable
     private long _lastId;
     private readonly string _connectionId = Guid.NewGuid().ToString("N");
 
-    public JsonRpcConnection(Stream input, Stream output, IJsonRpcTarget target, TranscriptLog transcript)
+    public JsonRpcConnection(Stream input, Stream output, IJsonRpcTarget target, TranscriptLog transcript,
+        Func<JsonElement, JsonRpcException?>? formatError = null)
     {
         _input = input;
         _output = output;
         _target = target;
         _transcript = transcript;
+        _formatError = formatError;
         Completion = Task.Run(ReadLoopAsync);
     }
 
@@ -189,10 +192,10 @@ public sealed class JsonRpcConnection : IAsyncDisposable
         }
     }
 
-    private static void Settle(TaskCompletionSource<JsonElement> reply, JsonElement response)
+    private void Settle(TaskCompletionSource<JsonElement> reply, JsonElement response)
     {
         if (response.TryGetProperty("error", out var error))
-            reply.TrySetException(JsonRpcException.FromError(error));
+            reply.TrySetException(_formatError?.Invoke(error) ?? JsonRpcException.FromError(error));
         else
             reply.TrySetResult(response.TryGetProperty("result", out var result) ? result.Clone() : default);
     }

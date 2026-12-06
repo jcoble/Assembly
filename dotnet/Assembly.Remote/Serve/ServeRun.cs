@@ -25,8 +25,11 @@ using Microsoft.Extensions.Hosting;
 using Assembly.Infrastructure.Workflows;
 using Assembly.Infrastructure.Persistence;
 using Assembly.Application.Common;
+using Assembly.Application.Common.Acp;
 using Assembly.Application.Common.Agents;
 using Assembly.Infrastructure.Agents;
+using Assembly.Infrastructure.Agents.OpenAi;
+using Assembly.Infrastructure.Security;
 using Assembly.Infrastructure.Http;
 using Assembly.Infrastructure.Mcp;
 using Assembly.Application.Features.Chat.Attachments;
@@ -105,8 +108,19 @@ public static class ServeRun
         AdapterLauncher.MoveOldCheckouts(options.Home, options.Checkouts, Console.Out);
         var proxyRegistry = new RuntimeProxyRegistry();
         launcher ??= new AdapterLauncher(agents!, options.Checkouts, new UnclaimedPermissions(), proxyRegistry);
+        using var providerSecrets = new OsSecretStore(
+            Path.Combine(options.Home, "secrets", "provider-keys.json"),
+            TimeProvider.System,
+            OsSecretStore.ShouldUseOsKeyring(options.Home));
+        using var providerHttp = OpenAiEndpointClient.CreateSafeHttpClient();
+        var openAiSessions = new OpenAiSessionStore(options.Home);
+        var boundLauncher = launcher as AdapterLauncher;
+        boundLauncher?.BindOpenAiRuntime(providerSecrets, options.Home, providerHttp, TimeProvider.System);
+        Func<AgentDescriptor, string, IPermissionPolicy, IAgentLink> startUtility = boundLauncher is not null
+            ? (descriptor, temp, policy) => boundLauncher.CreateLink(descriptor, temp, policy)
+            : (descriptor, temp, policy) => AgentConnection.Start(descriptor.ToCommand(temp), policy, TranscriptLog.Discard());
         var preferences = new PreferenceStore(db);
-        var utility = new AcpUtilityModel(agents is not null ? agents : launcher.Agents, () => preferences.Read("utilityModel"), TimeProvider.System, Console.Out);
+        var utility = new AcpUtilityModel(agents is not null ? agents : launcher.Agents, () => preferences.Read("utilityModel"), TimeProvider.System, Console.Out, startUtility);
         await using var work = new BackgroundWork(TimeProvider.System, Console.Out);
         var accountShell = await (loginShell is null ? AccountLoginShell.ReadAsync(cancellationToken) : loginShell(cancellationToken));
         await using var terminals = new TerminalHost(new UnixPtyStarter(), topics, TimeProvider.System, accountShell,
@@ -277,7 +291,7 @@ public static class ServeRun
             using var agentsTranscript = new Assembly.Infrastructure.Transcript.AgentsTranscriptFeature(db, engine, sessionStore, launcher, connections: null, topics: topics, hub: hub);
             app = ApiServer.Build(new ApiServices(hub, sessionStore, machines, attachments, token, mcp, db.Writer, topics,
                 [new Assembly.Infrastructure.Engine.Messages.MessagesCalls(engine, db), new EngineCalls(engine, TimeProvider.System, answers, door, workflowRecovery), new Assembly.Infrastructure.Engine.Workflows.WorkflowCalls(engine, resolveProject: project => Assembly.Infrastructure.Engine.Workflows.WorkflowCalls.DefinitionRoot(new ProjectRoots(projectStore), project), projects: projectStore, db: db, time: TimeProvider.System, proofRoot: Path.Combine(options.Home, "workflow-proof")), new SessionTitleCalls(engine, sessionStore), new Assembly.Infrastructure.Engine.Sessions.SessionOpenCalls(db, engine, sessionStore, machines), agentsTranscript, new Assembly.Infrastructure.Transcript.ProviderImportFeature(db, engine, sessionStore, launcher, TimeProvider.System), new Assembly.Infrastructure.SessionContext.SessionContextFeature(db, engine, store, sessionStore, attachments, new DiskPathProbe(), owningHome, options.Attachments), ownerMachineCalls,
-                    sourceIntelligence, phone.AdminCalls, resourcesFeature, usageFeature, assistanceFeature, new ProvidersFeature(challenges, localEngineMachine: engine.Machine), new ProviderRuntimeCalls(engine.Machine, agents), new ProviderProxyCalls(registry: proxyRegistry), new InstalledCalls(launcher, TimeProvider.System), new RemoteCliLocatorCalls(() => cliLocator!), new TerminalFeature(terminals), new ProcessesFeature(db, engine, sessionStore, projectStore, terminals, TimeProvider.System, trustedRemoteHost: true), workflowCalls,
+                    sourceIntelligence, phone.AdminCalls, resourcesFeature, usageFeature, assistanceFeature, new ProvidersFeature(challenges, localEngineMachine: engine.Machine), new ProviderRuntimeCalls(engine.Machine, agents, secrets: providerSecrets, adapters: registry, openAiSessions: openAiSessions, openAiHttp: providerHttp, probeFolder: probeFolder, time: TimeProvider.System), new ProviderProxyCalls(registry: proxyRegistry), new InstalledCalls(launcher, TimeProvider.System), new RemoteCliLocatorCalls(() => cliLocator!), new TerminalFeature(terminals), new ProcessesFeature(db, engine, sessionStore, projectStore, terminals, TimeProvider.System, trustedRemoteHost: true), workflowCalls,
                     new RowsFeature(hub, store, sessionStore, machines, new DiskPathProbe(), owningHome, sessionSources), new SessionsFeature(sessionStore, machines, sessionSources, projectRoots, engine.Machine, owningHome, remoteFolders: localFolders, mutations: railMutations),
                     new SendFeature(sessionStore, machines, hub, door), new Assembly.Application.Features.Chat.Sessions.Drafts.DraftsFeature(door), new ConfigFeature(sessionStore, machines, door), machinesFeature,
                     new AttachmentsFeature(sessionStore, machines, Path.Combine(options.Home, "staging", "attachments"), sessionSources),

@@ -15,19 +15,16 @@ public sealed record InitializeResponse(
     public IReadOnlyList<AuthMethod> AuthMethods { get; init; } = AuthMethods ?? [];
 
     /// <summary>
-    /// How a message reaches a running turn: <c>_session/steering</c> when <c>_meta.steering.supported</c>, else a
-    /// <c>session/prompt</c> sent mid-turn when <c>capabilities._meta.claudeCode.promptQueueing</c> or when the
-    /// stock ACP v2 <c>@agentclientprotocol/claude-agent-acp</c> adapter (0.110+) omits that legacy flag, else not at all.
+    /// How a message reaches a running turn, from canonical <c>_meta.steering</c>:
+    /// <c>supported: true</c> with <c>route: "promptQueue"</c> queues a mid-turn <c>session/prompt</c>;
+    /// <c>supported: true</c> otherwise uses <c>_session/steering</c>; else not supported.
     /// </summary>
     [JsonIgnore]
     public SteerRoute Steering =>
-        IsTrue(Meta, "steering", "supported") ? SteerRoute.SteeringCall
-        : IsTrue(Capabilities, "_meta", "claudeCode", "promptQueueing") ? SteerRoute.PromptQueue
-        : ProtocolVersion >= 2
-          && string.Equals(Info?.Name, "@agentclientprotocol/claude-agent-acp", StringComparison.Ordinal)
-          && !IsFalse(Capabilities, "_meta", "claudeCode", "promptQueueing")
+        !IsTrue(Meta, "steering", "supported") ? SteerRoute.None
+        : string.Equals(FindString(Meta, "steering", "route"), "promptQueue", StringComparison.Ordinal)
             ? SteerRoute.PromptQueue
-        : SteerRoute.None;
+        : SteerRoute.SteeringCall;
 
     [JsonIgnore]
     public bool CanSteer => Steering != SteerRoute.None;
@@ -52,19 +49,14 @@ public sealed record InitializeResponse(
         return node;
     }
 
+    private static string? FindString(JsonElement? root, params string[] path) =>
+        root is { } node && Find(node, path) is { ValueKind: JsonValueKind.String } value ? value.GetString() : null;
+
     private static bool IsTrue(JsonElement? root, params string[] path)
     {
         if (root is not { } node) return false;
         foreach (var name in path)
             if (node.ValueKind != JsonValueKind.Object || !node.TryGetProperty(name, out node)) return false;
         return node.ValueKind == JsonValueKind.True;
-    }
-
-    private static bool IsFalse(JsonElement? root, params string[] path)
-    {
-        if (root is not { } node) return false;
-        foreach (var name in path)
-            if (node.ValueKind != JsonValueKind.Object || !node.TryGetProperty(name, out node)) return false;
-        return node.ValueKind == JsonValueKind.False;
     }
 }

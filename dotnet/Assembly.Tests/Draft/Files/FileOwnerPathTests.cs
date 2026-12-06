@@ -6,6 +6,8 @@ using Assembly.Application.Features.Chat.Sessions;
 using Assembly.Infrastructure.Chat.Files;
 using Assembly.Tests.Engine;
 
+using Assembly.Tests.Support;
+
 namespace Assembly.Tests.Draft.Files;
 
 [CollectionDefinition("home", DisableParallelization = true)]

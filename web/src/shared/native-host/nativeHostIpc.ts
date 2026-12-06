@@ -3,7 +3,7 @@
  * (desktop/src/core/native_views/passthrough_surface.rs::HybridIpcMessage).
  */
 
-import { createPendingRequestBridge } from '../api/socket/socketChannel';
+import { createPendingRequestBridge } from '../api/socket/socketChannel.ts';
 
 export function hasNativeHostIpc(): boolean {
   return typeof window !== 'undefined' && Boolean(window.ipc?.postMessage);
@@ -105,6 +105,10 @@ export function retryRegionBlockedPrompt(sessionId?: string | null): void {
     t: 'retry_region_blocked_prompt',
     session_id: sessionId ?? null
   });
+}
+
+export function notifyProvidersChanged(): void {
+  postHybridIpc({ t: 'providers_changed' });
 }
 
 /**
@@ -221,6 +225,11 @@ export type HybridHostEvent =
       machineLabel: string;
       isRemote: boolean;
       provider: string;
+    }
+  | {
+      type: 'openNeed';
+      machine: string;
+      id: string;
     };
 
 export type NativeBrowserHostEvent =
@@ -289,7 +298,7 @@ function dispatchBrowserSyncIfMatched(raw: unknown): boolean {
   return false;
 }
 
-function parseHybridHostEvent(raw: unknown): HybridHostEvent | null {
+export function parseHybridHostEvent(raw: unknown): HybridHostEvent | null {
   if (!raw || typeof raw !== 'object') return null;
   const candidate = raw as Record<string, unknown>;
   if (candidate.type === 'sessionCommitted' && typeof candidate.id === 'string') {
@@ -440,6 +449,19 @@ function parseHybridHostEvent(raw: unknown): HybridHostEvent | null {
           : 'This computer',
       isRemote: Boolean(candidate.isRemote),
       provider: candidate.provider
+    };
+  }
+  if (
+    candidate.type === 'openNeed' &&
+    typeof candidate.machine === 'string' &&
+    candidate.machine.length > 0 &&
+    typeof candidate.id === 'string' &&
+    candidate.id.length > 0
+  ) {
+    return {
+      type: 'openNeed',
+      machine: candidate.machine,
+      id: candidate.id
     };
   }
   return null;

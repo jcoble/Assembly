@@ -11,6 +11,8 @@ using Assembly.Infrastructure.Git;
 using Assembly.Infrastructure.Projects;
 using Assembly.Tests.Infrastructure.Remote;
 
+using Assembly.Tests.Support;
+
 namespace Assembly.Tests.Draft.SourceControl;
 
 public sealed partial class NewProjectTests
@@ -103,7 +105,7 @@ public sealed partial class NewProjectTests
                     var projectPrReads = new ProjectPullRequestReads(h.Hosts.Remote.Fixture.Db,
                         new ProjectRoots(new ProjectStore(h.Hosts.Remote.Fixture.Db, TimeProvider.System)),
                         new Assembly.Infrastructure.Engine.Sessions.SessionRowSources(h.Hosts.Remote.Fixture.Db, h.Hosts.Remote.Sessions,
-                            new Assembly.Application.Common.Machines.MachineSet(new Assembly.Tests.Draft.Base.Chat.FakeMachine(null, h.Hosts.Remote.Sessions))),
+                            new Assembly.Application.Common.Machines.MachineSet(new Assembly.Tests.Support.FakeMachine(null, h.Hosts.Remote.Sessions))),
                         h.Hosts.Remote.Fixture.Machine, remotePrReader, null, null);
                     new PullRequestsFeature(h.Hosts.Remote.Sessions, remotePrReader, routes, projectPrReads, remoteGit, remoteWrites).Register(calls);
                     new GitProjectOperations(h.RemoteOperations, new(remoteFolders, remoteWriter, remoteWrites, h.RemoteOperations), sessionOperations, routes,
@@ -121,7 +123,7 @@ public sealed partial class NewProjectTests
                 new SourceControlWrites(h.Hosts.Mac.Sessions, localGit, localWrites, TimeProvider.System, routes).Register(localCalls!);
                 var projectPrReadsLocal = new ProjectPullRequestReads(h.Hosts.Mac.Fixture.Db, new ProjectRoots(h.Store),
                     new Assembly.Infrastructure.Engine.Sessions.SessionRowSources(h.Hosts.Mac.Fixture.Db, h.Hosts.Mac.Sessions,
-                        new Assembly.Application.Common.Machines.MachineSet(new Assembly.Tests.Draft.Base.Chat.FakeMachine(null, h.Hosts.Mac.Sessions)), h.Hosts.Connections),
+                        new Assembly.Application.Common.Machines.MachineSet(new Assembly.Tests.Support.FakeMachine(null, h.Hosts.Mac.Sessions)), h.Hosts.Connections),
                     h.Hosts.Mac.Fixture.Machine, localPrReader, h.Hosts.Mac.Forwarder, h.Hosts.Connections);
                 new GitProjectOperations(h.LocalOperations, new(localFolders, localWriter, localWrites, h.LocalOperations), localSessionOperations, routes,
                     new(projectPrReadsLocal, h.LocalOperations, localSessionOperations, h.Hosts.Mac.Forwarder), coordinator).Register(localCalls!);

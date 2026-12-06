@@ -1,11 +1,11 @@
-//! `HybridFrame` is the opt-in (`ASSEMBLY_HYBRID_SHELL=1`) spike root view proving the inverted hybrid stack:
-//! - Layer 1 (back, GPUI Metal): the real native GPUIKit `SessionPane` (Chat), sized to SvelteKit's transparent
-//!   `#native-chat-slot` rectangle.
-//! - Layer 2 (middle, transparent `PassthroughSurface` `WKWebView`): the full-window SvelteKit workbench (chrome,
+//! `HybridFrame` is Assembly's window root view implementing the inverted hybrid stack:
+//! - Layer 1 (back, GPUI Metal): the real native GPUIKit `SessionPane` (Chat) and `HybridFilesPane` (Files),
+//!   sized to SvelteKit's transparent `#native-chat-slot` and `#native-files-slot` rectangles.
+//! - Layer 2 (middle, transparent `PassthroughSurface` WebView): the full-window SvelteKit workbench (chrome,
 //!   Sessions sidebar, Editor, Git, right drawer, AND floating SvelteKit popups/dropdowns/modals right over live Chat).
 //! - Layer 3 (front, `gpui-fast` `GPUIOverlayView`): GPUI's own popovers/dropdowns inside `SessionPane` (model picker).
 //!
-//! Normal Assembly (`Frame`) is completely untouched when `ASSEMBLY_HYBRID_SHELL` is unset.
+//! Opened by `desktop/src/main.rs` via `window_options()` and `HybridFrame::new`.
 
 use std::rc::Rc;
 
@@ -24,6 +24,8 @@ use crate::core::native_views::views::NativeViews;
 use crate::core::state::preferences::Preferences;
 use crate::core::state::selected_session::SelectedSession;
 use crate::core::theme::look::Look;
+use crate::core::theme::metrics::TOP_BAR_HEIGHT;
+use crate::features::board::owner_notify::{OpenNeed, OwnerNotify};
 use crate::features::files::hybrid::{FilesTarget, HybridFilesPane};
 use crate::features::projects::projects::Projects;
 use crate::features::session::client::socket_session_client::SocketSessionClient;
@@ -34,20 +36,32 @@ use crate::features::sessions::new_session_form::{Created, DraftEvent, NewSessio
 mod links;
 pub(crate) use links::push_open_provider_proxy_prompt;
 use links::{
-    dispatch_open_external_url, push_open_diff, push_open_file, push_open_url,
+    dispatch_open_external_url, push_open_diff, push_open_file, push_open_need, push_open_url,
     push_selected_session,
 };
 
-/// True when the user launched Assembly with `ASSEMBLY_HYBRID_SHELL=1` to test the full-window transparent
-/// SvelteKit shell over native GPUIKit Chat.
-pub fn enabled() -> bool {
-    std::env::var("ASSEMBLY_HYBRID_SHELL")
-        .ok()
-        .is_some_and(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes"))
-}
-
+/// From the window's left edge to the macOS traffic-light buttons.
+const LEFT_PADDING: Pixels = px(18.);
+/// The height AppKit gives a window button; the buttons are centred in the top bar from it.
+const LIGHT_HEIGHT: Pixels = px(14.);
 const TOP_BAR_DRAG_HEIGHT: Pixels = px(56.0);
 const CARD_CORNER_RADIUS: Pixels = px(10.0);
+
+/// The window's options: on macOS a transparent title bar whose buttons sit inside the top bar, with the app moving
+/// the window itself (see `titlebar_drag_strip`). Elsewhere the system draws its own title bar above the row.
+pub fn window_options() -> WindowOptions {
+    let macos = cfg!(target_os = "macos");
+    WindowOptions {
+        titlebar: Some(TitlebarOptions {
+            title: Some("Assembly".into()),
+            appears_transparent: macos,
+            traffic_light_position: macos
+                .then(|| point(LEFT_PADDING, (TOP_BAR_HEIGHT - LIGHT_HEIGHT) / 2.)),
+        }),
+        app_owns_titlebar_drag: macos,
+        ..Default::default()
+    }
+}
 
 /// Weak global handle to the single live `SessionPane` while `HybridFrame` is mounted so actions
 /// (`OpenSession`, `NewSessionForm` first-send handoff, deep links) find Chat without a GPUI `DockArea`.
@@ -63,7 +77,7 @@ pub fn chat_pane(cx: &App) -> Option<Entity<SessionPane>> {
         .and_then(WeakEntity::upgrade)
 }
 
-/// True only while a live `HybridFrame` owns the window's `SessionPane` (false in legacy dock mode and unit tests).
+/// True only while a live `HybridFrame` owns the window's `SessionPane` (false in unit tests).
 pub fn is_mounted(cx: &App) -> bool {
     chat_pane(cx).is_some()
 }
@@ -99,6 +113,8 @@ pub struct HybridFrame {
     _open_results: Subscription,
     /// Forwards committed GPUI selection changes (new sessions, deep links, live reconnect upgrades) to SvelteKit.
     _selected: Subscription,
+    /// Forwards OS notification clicks for owner questions (`OwnerNotify` `OpenNeed`) to SvelteKit's Build Board.
+    _owner_notifications: Option<Subscription>,
 }
 
 impl HybridFrame {
@@ -132,6 +148,11 @@ impl HybridFrame {
             });
         let _selected = cx.observe(&selected_entity, |_, selected, cx| {
             push_selected_session(selected.read(cx), cx);
+        });
+        let _owner_notifications = OwnerNotify::try_global(cx).map(|notify| {
+            cx.subscribe(&notify, |_, _, OpenNeed(key): &OpenNeed, cx| {
+                push_open_need(key, cx);
+            })
         });
         let _release = cx.on_release(|frame, cx| {
             frame.files.update(cx, |pane, cx| pane.shutdown(cx));
@@ -261,6 +282,12 @@ impl HybridFrame {
                             pane.retry_latest_failed_prompt(session_id.as_deref(), window, cx);
                         });
                     }
+                    HybridIpcMessage::ProvidersChanged => {
+                        // Reload the open draft's agent list so added, edited, or removed providers appear without restarting.
+                        if let Some((form, _)) = &frame.creating {
+                            form.update(cx, |form, cx| form.refresh_agents(cx));
+                        }
+                    }
                     HybridIpcMessage::BrowserCommand {
                         request_id,
                         command,
@@ -307,6 +334,7 @@ impl HybridFrame {
             _release,
             _open_results,
             _selected,
+            _owner_notifications,
         }
     }
 

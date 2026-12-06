@@ -166,7 +166,7 @@ public sealed partial class SessionHost
                 }
 
                 // A tool call still running as the turn ends may be work the agent moved to the background
-                // and tells us of only after its answer (Codex's async_task_spawned can follow the prompt's result).
+                // and tells us of only after its answer (a background task notice can follow the prompt's result).
                 toolsOpen = _converter.HasOpenTools;
                 var ended = end(Now());
                 if (!lost && !_shuttingDown)

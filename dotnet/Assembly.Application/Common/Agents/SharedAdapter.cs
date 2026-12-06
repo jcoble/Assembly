@@ -18,7 +18,8 @@ internal sealed record RunningAdapter(IAgentLink Link, InitializeResponse Init, 
 /// retired process to exit, so two processes never have the same ACP session open (Claude Code doesn't guard against
 /// it; Codex refuses the second writer).
 /// </summary>
-public sealed partial class SharedAdapter(IAgentLauncher launcher, string agentId, TimeProvider time, TextWriter log) : IAsyncDisposable
+public sealed partial class SharedAdapter(IAgentLauncher launcher, string agentId, TimeProvider time, TextWriter log,
+    bool reconnectV1ClientCapabilities = false) : IAsyncDisposable
 {
     /// <summary>How long an adapter with no open session stays up.</summary>
     public static readonly TimeSpan IdleGrace = TimeSpan.FromSeconds(60);
@@ -44,6 +45,8 @@ public sealed partial class SharedAdapter(IAgentLauncher launcher, string agentI
     private readonly Dictionary<string, Task> _closing = [];
     // Retired adapters being stopped, so disposing this waits for them too.
     private readonly List<Task> _stopping = [];
+    // Targets that negotiated V1 and opted into V1 clientCapabilities reconnect.
+    private readonly HashSet<string> _preferV1Initialize = new(StringComparer.Ordinal);
 
     /// <summary>The running adapter, started if need be, for one more session; <see cref="ReleaseAsync"/> gives it back.</summary>
     internal Task<RunningAdapter> GetAsync(StageTimes stages, CancellationToken cancellationToken) =>
@@ -87,18 +90,35 @@ public sealed partial class SharedAdapter(IAgentLauncher launcher, string agentI
                     if (_running is not { } running)
                     {
                         // Never re-look up by id after checking a descriptor: launch exactly the captured target.
-                        var link = await launcher.LaunchConfiguredAsync(captured.Descriptor, captured.Environment, stages, cancellationToken);
+                        IAgentLink? link = await launcher.LaunchConfiguredAsync(captured.Descriptor, captured.Environment, stages, cancellationToken);
                         try
                         {
                             observeLink?.Invoke(link);
                             InitializeResponse init;
-                            try { init = await link.Client.InitializeAsync(ClientInfo, launcher.CanRunTerminalAuthentication, cancellationToken); }
+                            var preferV1 = _preferV1Initialize.Contains(captured.TargetId);
+                            try
+                            {
+                                init = preferV1
+                                    ? await link.Client.InitializeV1Async(ClientInfo, launcher.CanRunTerminalAuthentication, captured.Descriptor.VendorFamily, cancellationToken)
+                                    : await link.Client.InitializeAsync(ClientInfo, launcher.CanRunTerminalAuthentication, captured.Descriptor.VendorFamily, cancellationToken);
+                            }
                             catch (JsonRpcException error) when (error.Code == -32000) { initializeAuthRequired?.Invoke(); throw; }
+                            if (!preferV1 && reconnectV1ClientCapabilities && link.Client.DetectedProtocolVersion == 1)
+                            {
+                                _preferV1Initialize.Add(captured.TargetId);
+                                var previous = link;
+                                link = null;
+                                await previous.DisposeAsync();
+                                link = await launcher.LaunchConfiguredAsync(captured.Descriptor, captured.Environment, stages, cancellationToken);
+                                observeLink?.Invoke(link);
+                                try { init = await link.Client.InitializeV1Async(ClientInfo, launcher.CanRunTerminalAuthentication, captured.Descriptor.VendorFamily, cancellationToken); }
+                                catch (JsonRpcException error) when (error.Code == -32000) { initializeAuthRequired?.Invoke(); throw; }
+                            }
                             ConfigTargetIdentity.Validate(launcher, captured.Descriptor, captured.Environment);
                             stages.Mark("initialize");
                             running = _running = new RunningAdapter(link, init, new UpdateRouter(link.Client), captured.TargetId, runtimeTag);
                         }
-                        catch { await link.DisposeAsync(); throw; }
+                        catch { if (link is not null) await link.DisposeAsync(); throw; }
                     }
                     else observeLink?.Invoke(running.Link);
                     _sessions++;
@@ -150,6 +170,23 @@ public sealed partial class SharedAdapter(IAgentLauncher launcher, string agentI
         if (idle is not null) await idle;
         if (stopping is not null) await stopping;
         return stopping is not null;
+    }
+
+    /// <summary>Retires the current adapter instance (if any) when a provider's configuration changes or is removed.</summary>
+    internal async Task RetireCurrentAsync(CancellationToken ct)
+    {
+        Task? stopping;
+        Task? idle;
+        await _gate.WaitAsync(ct);
+        try
+        {
+            if (_disposed || _running is not { } running) return;
+            idle = _idleTask;
+            stopping = RetireLocked(running);
+        }
+        finally { _gate.Release(); }
+        if (idle is not null) await idle.WaitAsync(ct);
+        if (stopping is not null) await stopping.WaitAsync(ct);
     }
 
     internal async Task ReleaseWarmAsync(RunningAdapter expected, string? nativeId)

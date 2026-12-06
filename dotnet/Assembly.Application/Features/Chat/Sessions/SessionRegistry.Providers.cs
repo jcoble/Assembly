@@ -20,6 +20,13 @@ public sealed partial class SessionRegistry : IProviderAdapters
 
     void IProviderAdapters.InvalidateComposerCatalogue(string provider) => _discovery.Invalidate(provider);
 
+    async Task IProviderAdapters.InvalidateAndStopAsync(string provider, CancellationToken ct)
+    {
+        _discovery.Invalidate(provider);
+        if (_adapters.TryGetValue(provider, out var adapter))
+            await adapter.RetireCurrentAsync(ct);
+    }
+
     async Task IProviderAdapters.RetireAsync(ProviderAdapterCapture capture, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();

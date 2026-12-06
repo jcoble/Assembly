@@ -8,12 +8,12 @@ namespace Assembly.Infrastructure.Remote.Install;
 
 /// <summary>
 /// Checks a base64-wrapped Minisign release signature produced by <c>scripts/sign-release.ts</c>: a base64 envelope
-/// around Minisign text, with the BLAKE2b prehash and the signed trusted comment both required. The old app's key, so
-/// the same secret signs for this one.
+/// around Minisign text, with the BLAKE2b prehash and the signed trusted comment both required. Pinned to Assembly's
+/// dedicated Minisign release key (<c>ASSEMBLY_SIGNING_PRIVATE_KEY</c> in the GitHub <c>release</c> environment).
 /// </summary>
 internal static class RemoteReleaseTrust
 {
-    internal const string SigningPublicKey = "RWQZvQJuc5RPnp9xO8+V9ppE3cCiodEFHPYqJpIMMVRhAnaxo0udp8xh";
+    internal const string SigningPublicKey = "RWR+4RekB7W3ux0RJUwO+YQYYYZ72guBDJEdPwfLHUmFdTTeXqFuhoHT";
     private const int KeyIdLength = 8, KeyLength = 32, SignatureLength = 64;
 
     internal static void Verify(ReadOnlySpan<byte> data, ReadOnlySpan<byte> signatureFile, string publicKey = SigningPublicKey)

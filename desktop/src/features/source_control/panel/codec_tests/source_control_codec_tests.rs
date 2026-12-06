@@ -13,11 +13,12 @@ use crate::core::state::selected_session::SelectedSession;
 use crate::core::state::session_read::Shown;
 use crate::core::state::workspace_panes::{WorkspaceKey, WorkspacePanes};
 use crate::core::ui::center_panes::CenterPanes;
-use crate::features::shell::{default_layout::default_state, placeholder_pane::PlaceholderPane};
 use crate::features::source_control::git_status::Section;
 use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use gpui::{TestAppContext, VisualTestContext};
-use gpui_kit::component::dock::{BasePanel as _, DockArea};
+use gpui_kit::component::dock::{
+    BasePanel as _, DockArea, DockAreaState, DockPlacement, DockState, PanelInfo, PanelState,
+};
 use gpui_kit::{AppContext as _, EmptyView, Entity, Subscription, px, size};
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -425,7 +426,6 @@ fn a_workspace_round_trips_through_the_registry_and_only_under_its_own_key(
     cx.update(|cx| {
         gpui_kit::init(cx);
         SelectedSession::init(cx);
-        PlaceholderPane::register_all(cx);
         SourceControlPane::register(cx);
         SourceControlPane::register_workspace(cx).unwrap();
     });
@@ -433,9 +433,23 @@ fn a_workspace_round_trips_through_the_registry_and_only_under_its_own_key(
     cx.update(|window, cx| {
         let dock = cx.new(|cx| DockArea::new("workspace-source-control", Some(2), window, cx));
         CenterPanes::init(&dock, cx);
-        dock.update(cx, |dock, cx| {
-            dock.load(default_state(), window, cx).unwrap()
-        });
+        let tabs = |panes: &[&str]| PanelState {
+            panel_name: "TabPanel".into(),
+            children: panes.iter().map(|&pane| PanelState::new(pane)).collect(),
+            info: PanelInfo::tabs(0),
+        };
+        let state = DockAreaState {
+            version: Some(2),
+            center: tabs(&["Chat"]),
+            right_dock: Some(DockState::new(
+                tabs(&["Source control"]),
+                DockPlacement::Right,
+                px(340.),
+                false,
+            )),
+            ..Default::default()
+        };
+        dock.update(cx, |dock, cx| dock.load(state, window, cx).unwrap());
         let saved = json!({"openSections":["Staged","Untracked"],"scrollTop":40.0});
         WorkspacePanes::set_key(key(ONE), cx);
         WorkspacePanes::restore(&json!({"version":1,"sourceControl":saved}), window, cx).unwrap();

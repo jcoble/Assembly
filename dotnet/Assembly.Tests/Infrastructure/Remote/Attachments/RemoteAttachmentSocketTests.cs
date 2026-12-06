@@ -10,7 +10,6 @@ using Assembly.Infrastructure.Chat.Attachments;
 using Assembly.Infrastructure.Engine;
 using Assembly.Infrastructure.Remote;
 using Assembly.Infrastructure.Socket;
-using Assembly.Tests.Draft.Base.Chat;
 using Assembly.Tests.Engine;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -19,6 +18,8 @@ using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Topics = Assembly.Infrastructure.Topics.Topics;
+
+using Assembly.Tests.Support;
 
 namespace Assembly.Tests.Infrastructure.Remote.Attachments;
 

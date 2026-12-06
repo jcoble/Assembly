@@ -13,9 +13,10 @@ using Assembly.Engine.Hosting;
 using Assembly.Engine.Sessions;
 using Assembly.Infrastructure.Engine;
 using Assembly.Infrastructure.Engine.Sessions;
-using Assembly.Tests.Draft.Base.Chat;
 using Assembly.Tests.Features.Chat.Sessions;
 using Assembly.Tests.Infrastructure.Http;
+
+using Assembly.Tests.Support;
 
 namespace Assembly.Tests.Infrastructure.Remote;
 

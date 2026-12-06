@@ -7,7 +7,8 @@ use gpui_kit::AppContext as _;
 #[gpui::test]
 async fn the_real_dock_restores_the_remote_terminal_when_reopened(cx: &mut TestAppContext) {
     use gpui_kit::component::dock::{
-        DockArea, DockPlacement, DockState, PanelInfo, PanelState, panel_handle, register_panel,
+        DockArea, DockAreaState, DockPlacement, DockState, PanelInfo, PanelState, panel_handle,
+        register_panel,
     };
     let mut open = open(cx, Terminals::default(), true).await;
     open.until("a's shell", |_, pane| following(pane)).await;
@@ -18,20 +19,27 @@ async fn the_real_dock_restores_the_remote_terminal_when_reopened(cx: &mut TestA
     .await;
     let pane = open.pane.clone();
     let dock = open.cx.update(|window, cx| {
-        crate::features::shell::placeholder_pane::PlaceholderPane::register_all(cx);
         register_panel(cx, "Terminal", move |_, _, _| panel_handle(pane.clone()));
         let dock = cx.new(|cx| DockArea::new("terminal-reopen", None, window, cx));
-        let mut state = crate::features::shell::default_layout::default_state();
-        state.bottom_dock = Some(DockState::new(
-            PanelState {
+        let state = DockAreaState {
+            version: Some(2),
+            center: PanelState {
                 panel_name: "TabPanel".into(),
-                children: vec![PanelState::new("Terminal")],
+                children: vec![PanelState::new("Chat")],
                 info: PanelInfo::tabs(0),
             },
-            DockPlacement::Bottom,
-            px(300.),
-            true,
-        ));
+            bottom_dock: Some(DockState::new(
+                PanelState {
+                    panel_name: "TabPanel".into(),
+                    children: vec![PanelState::new("Terminal")],
+                    info: PanelInfo::tabs(0),
+                },
+                DockPlacement::Bottom,
+                px(300.),
+                true,
+            )),
+            ..Default::default()
+        };
         dock.update(cx, |dock, cx| {
             dock.load(state, window, cx).unwrap();
         });

@@ -18,6 +18,7 @@ pub mod folder_browser;
 #[allow(clippy::module_inception)]
 pub mod projects;
 
+#[allow(dead_code)]
 pub mod projects_view;
 
 pub mod project_chooser;

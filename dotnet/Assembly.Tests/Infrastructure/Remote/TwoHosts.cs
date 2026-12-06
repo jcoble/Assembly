@@ -9,7 +9,6 @@ using Assembly.Application.Features.Chat.Sessions;
 using Assembly.Engine.Contracts;
 using Assembly.Engine.Sessions;
 using Assembly.Engine.Effects;
-using Assembly.Tests.Draft.Base.Chat;
 using Assembly.Engine.Persistence;
 using Assembly.Infrastructure.Engine;
 using Assembly.Infrastructure.Remote;
@@ -27,6 +26,8 @@ using Assembly.Infrastructure.Engine.Needs;
 using Assembly.Application.Common;
 using Assembly.Engine.Mcp;
 using TopicSet = Assembly.Infrastructure.Topics.Topics;
+
+using Assembly.Tests.Support;
 
 namespace Assembly.Tests.Infrastructure.Remote;
 

@@ -2,6 +2,8 @@ using System.Text;
 using System.Text.Json;
 using Assembly.Infrastructure.Chat.Files;
 
+using Assembly.Tests.Support;
+
 namespace Assembly.Tests.Draft.Files;
 
 /// <summary>The files calls over the socket with a path target, for a file outside every session's folder.</summary>

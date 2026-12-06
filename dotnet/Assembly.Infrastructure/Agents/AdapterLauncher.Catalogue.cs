@@ -8,6 +8,21 @@ public sealed partial class AdapterLauncher
 {
     public string? CatalogueRevision(AgentDescriptor descriptor, IReadOnlyDictionary<string, string> environment, string cwd)
     {
+        if (descriptor.Api is { } api)
+        {
+            using var apiBytes = new MemoryStream();
+            using var apiWriter = new BinaryWriter(apiBytes, Encoding.UTF8, leaveOpen: true);
+            apiWriter.Write("composer-catalogue-openai-v1");
+            apiWriter.Write(descriptor.Id);
+            apiWriter.Write(api.BaseUrl);
+            apiWriter.Write(api.DefaultModel ?? "");
+            apiWriter.Write(api.RequiresKey);
+            apiWriter.Write(descriptor.KeyRevision ?? "");
+            apiWriter.Write(api.Models.Count);
+            foreach (var model in api.Models) apiWriter.Write(model);
+            apiWriter.Flush();
+            return Convert.ToHexStringLower(SHA256.HashData(apiBytes.ToArray()));
+        }
         var context = NativeLaunchContext.Capture(descriptor, environment, "", "", cwd);
         if (context is null) return null;
         var home = context.ProviderHome;

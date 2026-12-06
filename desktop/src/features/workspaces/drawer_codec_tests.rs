@@ -1,13 +1,42 @@
 use super::{CenterPanes, DrawerCodec, WorkspaceKey, WorkspacePanes};
-use crate::features::shell::{default_layout::default_state, placeholder_pane::PlaceholderPane};
 use gpui::TestAppContext;
-use gpui_kit::component::dock::{DockArea, DockPlacement};
-use gpui_kit::{AppContext as _, Context, IntoElement, Render, Window, div};
+use gpui_kit::component::dock::{
+    BasePanel, DockArea, DockPlacement, Panel, PanelEvent, panel_handle, register_panel,
+};
+use gpui_kit::{
+    App, AppContext as _, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement as _,
+    IntoElement, Render, Window, div,
+};
 use serde_json::json;
 struct Host;
 impl Render for Host {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
+    }
+}
+struct StubPane {
+    name: &'static str,
+    focus: FocusHandle,
+}
+impl EventEmitter<PanelEvent> for StubPane {}
+impl Focusable for StubPane {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+impl BasePanel for StubPane {
+    fn panel_name(&self) -> &'static str {
+        self.name
+    }
+}
+impl Panel for StubPane {
+    fn title(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.name
+    }
+}
+impl Render for StubPane {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().track_focus(&self.focus)
     }
 }
 #[gpui::test]
@@ -16,7 +45,14 @@ fn drawer_selection_restores_existing_identity_without_opening_device_local_draw
 ) {
     cx.update(|cx| {
         gpui_kit::init(cx);
-        PlaceholderPane::register_all(cx);
+        for name in ["Chat", "Source control", "Run"] {
+            register_panel(cx, name, move |_, _, cx| {
+                panel_handle(cx.new(|cx| StubPane {
+                    name,
+                    focus: cx.focus_handle(),
+                }))
+            });
+        }
         WorkspacePanes::register(Box::new(DrawerCodec), cx).unwrap();
     });
     let (_, cx) = cx.add_window_view(|_, _| Host);
@@ -24,7 +60,8 @@ fn drawer_selection_restores_existing_identity_without_opening_device_local_draw
         let dock = cx.new(|cx| DockArea::new("workspace-drawer", Some(2), window, cx));
         CenterPanes::init(&dock, cx);
         dock.update(cx, |dock, cx| {
-            dock.load(default_state(), window, cx).unwrap()
+            dock.load(super::super::test_dock_state(), window, cx)
+                .unwrap()
         });
         WorkspacePanes::set_key(
             WorkspaceKey {

@@ -4,16 +4,20 @@
 use crate::core::socket::client::SocketClient;
 use crate::core::state::machine::{Machine, UpdateItem};
 use crate::core::state::machines::Machines;
+#[cfg_attr(not(test), allow(dead_code))]
 use gpui_kit::component::WindowExt as _;
+#[cfg_attr(not(test), allow(dead_code))]
 use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
 use serde_json::{Value, json};
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn machine_name(machine: &Machine) -> &str {
     machine.name.as_deref().unwrap_or("This machine")
 }
 
 /// What's ahead of what this app wants, which nothing here downgrades.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn newer_words(item: &UpdateItem) -> Option<String> {
     let (current, wanted) = (item.current.as_ref()?, item.wanted.as_ref()?);
     (item.state == "newer").then(|| {
@@ -27,11 +31,13 @@ pub(crate) fn newer_words(item: &UpdateItem) -> Option<String> {
 }
 
 /// The card's update button: for what's behind or running, and also while a new app waits to restart, whose tools still update.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn update_offered(machine: &Machine) -> bool {
     machine.offered().next().is_some() || machine.updating
 }
 
 /// What the one Update button says, or `None` when it says its usual words.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn update_figure(machine: &Machine) -> Option<String> {
     (machine.update_percent)
         .filter(|_| machine.updating)
@@ -39,6 +45,7 @@ pub(crate) fn update_figure(machine: &Machine) -> Option<String> {
 }
 
 /// One sentence for the notice at app start, or `None` when nothing is behind.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn behind_words<'a>(machines: impl Iterator<Item = &'a Machine>) -> Option<String> {
     let found: Vec<String> = machines
         .filter(|machine| machine.offered().next().is_some())
@@ -52,6 +59,7 @@ pub fn behind_words<'a>(machines: impl Iterator<Item = &'a Machine>) -> Option<S
 
 /// What a check with nothing behind found. "Nothing is behind" is only said when every piece was read: one that wasn't
 /// isn't known to be current. No check yet says nothing.
+#[cfg_attr(not(test), allow(dead_code))]
 fn checked_words(machine: &Machine) -> Option<String> {
     if machine.updates.is_empty() {
         return None;
@@ -68,6 +76,7 @@ fn checked_words(machine: &Machine) -> Option<String> {
 }
 
 /// Where the machine is, how it answered, then its backend and what's behind, all as information.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn row_status(machine: &Machine, reached: &str, status: &str) -> String {
     let mut parts = vec![reached.to_string(), status.to_string()];
     // What a machine that isn't answering last said about its versions may no longer be true.
@@ -114,11 +123,13 @@ pub(crate) fn row_status(machine: &Machine, reached: &str, status: &str) -> Stri
 }
 
 /// The notice's whole text, naming the button every app has: its card in Settings.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn behind_notice(words: &str) -> String {
     format!("{words} Use Update everything in Settings to update them.")
 }
 
 /// What the notice says now, or `None` when there's nothing to say.
+#[cfg_attr(not(test), allow(dead_code))]
 fn notice_words<'a>(machines: impl Iterator<Item = &'a Machine>) -> Option<String> {
     let machines: Vec<&Machine> = machines.collect();
     let ready = (machines.iter())
@@ -132,8 +143,82 @@ fn notice_words<'a>(machines: impl Iterator<Item = &'a Machine>) -> Option<Strin
     }
 }
 
+/// Starts the one-shot `updates/appStarted` RPC once a window is open and the socket client is running, returning
+/// the owned task so the caller holds it without detaching.
+fn start_app_started_call(cx: &mut App) -> Option<Task<()>> {
+    if cx.windows().is_empty() {
+        return None;
+    }
+    let socket = SocketClient::try_global(cx)?;
+    let call = socket
+        .read(cx)
+        .call::<Value>("updates", "appStarted", json!({}), None);
+    Some(cx.background_spawn(async move {
+        _ = call.await;
+    }))
+}
+
+/// Observes `Machines` for backend-driven app quit (`machine.quit`) and once-only `updates/appStarted`
+/// acknowledgment when a window is open, without pushing legacy GPUI notification toasts.
+pub fn watch_app_lifecycle(cx: &mut App) {
+    let Some(machines) = Machines::try_global(cx) else {
+        return;
+    };
+    let heard = cx.observe(&machines, move |machines, cx| {
+        if machines.read(cx).machines().any(|machine| machine.quit) {
+            #[cfg(test)]
+            {
+                cx.global_mut::<AppLifecycle>().quit_requested = true;
+            }
+            cx.quit();
+            return;
+        }
+        acknowledge_app_started(cx);
+    });
+    cx.set_global(AppLifecycle {
+        _heard: heard,
+        said_started: None,
+        #[cfg(test)]
+        quit_requested: false,
+    });
+}
+
+#[cfg(test)]
+pub(super) fn quit_requested(cx: &App) -> bool {
+    cx.try_global::<AppLifecycle>()
+        .is_some_and(|state| state.quit_requested)
+}
+
+/// Sends `updates/appStarted` once a window is open and the socket client + lifecycle watcher are active, regardless
+/// of whether the window opened before or after the first `machines` snapshot arrived.
+pub fn acknowledge_app_started(cx: &mut App) {
+    let Some(already_sent) = cx
+        .try_global::<AppLifecycle>()
+        .map(|state| state.said_started.is_some())
+    else {
+        return;
+    };
+    if already_sent {
+        return;
+    }
+    if let Some(task) = start_app_started_call(cx) {
+        cx.global_mut::<AppLifecycle>().said_started = Some(task);
+    }
+}
+
+/// Holds the app-lifecycle subscription and the one-shot `updates/appStarted` call for as long as the app runs.
+struct AppLifecycle {
+    _heard: Subscription,
+    said_started: Option<Task<()>>,
+    #[cfg(test)]
+    quit_requested: bool,
+}
+
+impl Global for AppLifecycle {}
+
 /// Says once what's behind or ready each time that changes, in the place a person sees when the app starts. Each notice
 /// replaces the one before, so an update that's ready doesn't sit beside the toast that said it was behind.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn tell_when_behind(cx: &mut App) {
     let Some(machines) = Machines::try_global(cx) else {
         return;
@@ -147,16 +232,8 @@ pub fn tell_when_behind(cx: &mut App) {
             return;
         }
         // An update that just replaced this app is waiting to hear its window came up.
-        if said_started.is_none() && !cx.windows().is_empty() {
-            let call = SocketClient::global(cx).read(cx).call::<Value>(
-                "updates",
-                "appStarted",
-                json!({}),
-                None,
-            );
-            said_started = Some(cx.background_spawn(async move {
-                _ = call.await;
-            }));
+        if said_started.is_none() {
+            said_started = start_app_started_call(cx);
         }
         let words = notice_words(machines.read(cx).machines());
         if words == last {
@@ -176,6 +253,7 @@ pub fn tell_when_behind(cx: &mut App) {
 }
 
 /// Holds the notice's subscription for as long as the app runs.
+#[cfg_attr(not(test), allow(dead_code))]
 struct BehindNotice {
     _heard: Subscription,
 }

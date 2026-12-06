@@ -19,5 +19,6 @@ public interface IProviderAdapters
         string probeFolder, CancellationToken ct);
     Task<ProviderAdapterCapture?> CaptureAsync(string provider, string configurationTargetId, CancellationToken ct);
     void InvalidateComposerCatalogue(string provider) { }
+    Task InvalidateAndStopAsync(string provider, CancellationToken ct) => Task.CompletedTask;
     Task RetireAsync(ProviderAdapterCapture capture, CancellationToken ct);
 }

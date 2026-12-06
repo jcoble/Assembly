@@ -238,9 +238,10 @@ internal sealed partial class ResourceSampleService
         long totalRss = 0;
         foreach (var (pid, owner) in claimed.OrderBy(pair => pair.Key))
         {
-            if (!byPid.TryGetValue(pid, out var p)) continue;
+            if (!byPid.TryGetValue(pid, out var raw)) continue;
+            var p = MeasureFootprint(raw);
             var ports = listeningPorts.TryGetValue(pid, out var found) ? found : [];
-            var rssOrFootprint = OperatingSystem.IsMacOS() ? p.PhysicalFootprintBytes : p.RssBytes;
+            var rssOrFootprint = p.PhysicalFootprintBytes;
             totalCpu += p.CpuPercent;
             totalRss += rssOrFootprint;
             rows.Add(new ResourceProcessDto(
@@ -288,6 +289,7 @@ internal sealed partial class ResourceSampleService
     private HashSet<int> CollectProtectedPids(Dictionary<int, LiveProcessInfo> byPid, int appRootPid)
     {
         var set = new HashSet<int> { 0, 1, _system.OwnPid, appRootPid };
+        if (_system.FindAttributedXvfbPid(byPid) is { } xvfbPid) set.Add(xvfbPid);
         var cursor = _system.OwnPid;
         for (var hops = 0; hops < 128 && cursor > 1; hops++)
         {

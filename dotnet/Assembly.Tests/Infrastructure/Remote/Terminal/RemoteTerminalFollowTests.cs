@@ -8,7 +8,8 @@ using Assembly.Application.Features.Chat.Rows;
 using Assembly.Application.Features.Terminal;
 using Assembly.Infrastructure.Machines;
 using Assembly.Infrastructure.Remote;
-using Assembly.Tests.Draft.Terminal;
+
+using Assembly.Tests.Support;
 
 namespace Assembly.Tests.Infrastructure.Remote;
 

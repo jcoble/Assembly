@@ -5,7 +5,7 @@ namespace Assembly.Application.Common.Acp.Messages;
 
 /// <summary>
 /// <c>elicitation/create</c> in form mode: the agent asks the user to fill <c>RequestedSchema</c>, a flat JSON Schema
-/// object (strings, <c>oneOf</c> choices, arrays of <c>anyOf</c> choices). Claude Code's AskUserQuestion comes this way.
+/// object (strings, <c>oneOf</c> choices, arrays of <c>anyOf</c> choices). Structured user-question prompts come this way.
 /// </summary>
 public sealed record ElicitationRequest(string? SessionId, string Mode, string? Message, JsonElement RequestedSchema,
     string? ToolCallId, JsonElement? RequestId = null, string? Url = null, string? ElicitationId = null);

@@ -70,15 +70,13 @@ public sealed class BrowserMarkupFeatureTests : IAsyncLifetime
         var limits = new SessionLimits(() => 5, () => 10);
         _workQueue = new BackgroundWork(TimeProvider.System, TextWriter.Null);
         _attachments = new AttachmentStore(Path.Combine(_work, "attachments"));
+        // Keep queued prompts in 'queued' state for OwnerPrompts inspection instead of starting an un-driven
+        // background AdapterEffects loop against FakeLauncher (which races OwnerPrompts by failing the send).
         _engine = EngineRuntime.Start(_database, _topics, TimeProvider.System, limits,
-            cutover: new SessionCutover(_database, _sessionStore, _launcher, "checkouts", TimeProvider.System, owningHome: _work),
-            effectsFactory: runtime =>
-            {
-                _sessions = new SessionRegistry(_hub, _sessionStore, _launcher, TimeProvider.System, TextWriter.Null, _workQueue,
-                    feed: new EngineFeed(runtime, TextWriter.Null, TimeProvider.System),
-                    images: _attachments);
-                return new AdapterEffects(_database, _sessions, _sessionStore, store);
-            });
+            cutover: new SessionCutover(_database, _sessionStore, _launcher, "checkouts", TimeProvider.System, owningHome: _work));
+        _sessions = new SessionRegistry(_hub, _sessionStore, _launcher, TimeProvider.System, TextWriter.Null, _workQueue,
+            feed: new EngineFeed(_engine, TextWriter.Null, TimeProvider.System),
+            images: _attachments);
         _answers = new NeedAnswers(new McpGate(_engine, limits, TimeProvider.System), _engine, _sessions, TimeProvider.System);
         var machines = new MachineSet(new LocalMachine(_hub, _sessionStore, _sessions, _attachments));
         var door = new EngineDoor(_engine, _sessionStore, machines, _attachments, TimeProvider.System, _answers, _hub);

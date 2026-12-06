@@ -20,7 +20,7 @@ public sealed class AcpClientV2Tests
     private const string Running = """{"sessionUpdate":"state_update","state":"running"}""";
     private const string End = """{"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn"}""";
     private const string SteeringCall = """{"protocolVersion":2,"capabilities":{},"_meta":{"steering":{"supported":true}}}""";
-    private const string PromptQueue = """{"protocolVersion":2,"capabilities":{"_meta":{"claudeCode":{"promptQueueing":true}}}}""";
+    private const string PromptQueue = """{"protocolVersion":2,"info":{"name":"@agentclientprotocol/claude-agent-acp","version":"0.110.1"},"capabilities":{"_meta":{"claudeCode":{"promptQueueing":true}}}}""";
     private static async Task Initialize(FakeAgent agent, AcpClient client, string response)
     {
         var call = client.InitializeAsync(new("fixture", "1"), default);

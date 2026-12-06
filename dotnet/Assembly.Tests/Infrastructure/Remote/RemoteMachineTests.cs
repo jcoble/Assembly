@@ -1,5 +1,4 @@
 using System.Net;
-using Assembly.Tests.Draft.Base;
 using System.Net.Http.Headers;
 using System.Net.WebSockets;
 using System.Text;
@@ -15,6 +14,8 @@ using Assembly.Tests.Infrastructure.Http;
 using Assembly.Tests.Features.Chat.Sessions;
 
 using Assembly.Tests.Features.Diagnostics;
+using Assembly.Tests.Support;
+
 namespace Assembly.Tests.Infrastructure.Remote;
 
 /// <summary>A desktop backend with a remote machine: a second backend on the same engine stands in for Workbox Test.</summary>
@@ -157,7 +158,7 @@ public sealed partial class RemoteMachineTests : IAsyncLifetime
     [Fact]
     public async Task A_remote_that_writes_another_row_format_is_refused()
     {
-        await using var other = new MachinesSocketTests.StubRemote { Format = 99 };
+        await using var other = new StubRemote { Format = 99 };
         await other.StartAsync();
         var address = other.Address;
         await using var desktop = await DesktopBackend.StartAsync(Directory.CreateTempSubdirectory("assembly-desktop-").FullName, DesktopToken, 0, _desktopLauncher, _log,
@@ -435,7 +436,7 @@ public sealed partial class RemoteMachineTests : IAsyncLifetime
         return Encoding.UTF8.GetString(buffer, 0, received.Count);
     }
 
-    private Task<DesktopBackend> DesktopOnAsync(MachinesSocketTests.StubRemote remote, string home) =>
+    private Task<DesktopBackend> DesktopOnAsync(StubRemote remote, string home) =>
         DesktopBackend.StartAsync(home, DesktopToken, 0, _desktopLauncher, _log, new RemoteConfig(Box, remote.Address, BoxToken));
 
     private static async Task<string> ToolErrorAsync(DesktopBackend backend, string sessionToken, string tool, object arguments)

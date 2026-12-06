@@ -59,7 +59,9 @@ pub struct NeedItem {
     #[allow(dead_code)]
     pub answered_ms: Option<i64>,
     pub answered_origin: Option<CommandOrigin>,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub created_ms: Option<i64>,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub updated_ms: Option<i64>,
 }
 #[derive(Deserialize)]
@@ -202,10 +204,15 @@ pub struct SessionItem {
     pub epoch: i64,
     /// The agent reported it can take a message mid-turn. An older owner that never said reads as no.
     pub can_steer: bool,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub task_url: Option<String>,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub project_id: Option<String>,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub branch: Option<String>,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub created_ms: Option<i64>,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub updated_ms: Option<i64>,
 }
 #[derive(Deserialize)]
@@ -270,6 +277,7 @@ impl SessionItem {
 }
 
 /// A pull request the engine recorded for a run. The observed state wins over what an agent reported.
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Debug, PartialEq)]
 pub struct PrItem {
     pub key: EngineKey,
@@ -283,6 +291,7 @@ pub struct PrItem {
     pub observed_head: Option<String>,
     pub url: Option<String>,
 }
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PrFields {
@@ -295,6 +304,7 @@ struct PrFields {
     observed_head: Option<String>,
     url: Option<String>,
 }
+#[cfg_attr(not(test), allow(dead_code))]
 impl PrItem {
     pub fn of(item: &EngineItem) -> Option<Self> {
         if item.key.kind != "pr"

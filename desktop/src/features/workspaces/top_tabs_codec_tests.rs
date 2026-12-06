@@ -1,11 +1,10 @@
+use super::super::test_dock_state;
 use super::{
     CenterPanes, ChangesPane, DockArea, HistoryPane, PrPane, TopTabsCodec, WorkspaceKey,
     WorkspacePanes, center_ids,
 };
 use crate::core::state::{preferences::Preferences, selected_session::SelectedSession};
-use crate::features::{
-    session::view::session_pane::SessionPane, shell::default_layout::default_state,
-};
+use crate::features::session::view::session_pane::SessionPane;
 use gpui::TestAppContext;
 use gpui_kit::{AppContext as _, Context, IntoElement, Render, Window, div};
 use serde_json::Value;
@@ -49,7 +48,7 @@ fn actual_registered_factories_restore_order_and_active_pane_while_retaining_the
         let dock = cx.new(|cx| DockArea::new("workspace-top-tabs", Some(2), window, cx));
         CenterPanes::init(&dock, cx);
         dock.update(cx, |dock, cx| {
-            dock.load(default_state(), window, cx).unwrap()
+            dock.load(test_dock_state(), window, cx).unwrap()
         });
         let chat = center_ids(&dock, cx)
             .into_iter()
@@ -98,7 +97,7 @@ fn a_real_history_tab_with_a_checkout_hint_saves_it_and_comes_back_from_what_it_
         let dock = cx.new(|cx| DockArea::new("workspace-history-hint", Some(2), window, cx));
         CenterPanes::init(&dock, cx);
         dock.update(cx, |dock, cx| {
-            dock.load(default_state(), window, cx).unwrap()
+            dock.load(test_dock_state(), window, cx).unwrap()
         });
         WorkspacePanes::set_key(key(), cx);
         WorkspacePanes::restore(&saved, window, cx).unwrap();
@@ -132,7 +131,7 @@ fn a_real_split_layout_is_refused_before_restore_or_rootless_teardown_changes_it
     cx.update(|window, cx| {
         let dock = cx.new(|cx| DockArea::new("workspace-split", Some(2), window, cx));
         CenterPanes::init(&dock, cx);
-        let mut state = default_state();
+        let mut state = test_dock_state();
         let chat = state.center.clone();
         let mut changes = chat.clone();
         changes.children = vec![PanelState {

@@ -14,10 +14,9 @@ using Assembly.Infrastructure.Engine.Sessions;
 using Assembly.Infrastructure.Git;
 using Assembly.Infrastructure.GitHub;
 using Assembly.Infrastructure.Projects;
-using Assembly.Tests.Draft.Base.Chat;
-using Assembly.Tests.Draft.SourceControl;
 using Assembly.Tests.Infrastructure.Http;
 using Assembly.Tests.Infrastructure.Remote;
+using Assembly.Tests.Support;
 using Microsoft.Extensions.Time.Testing;
 using TopicSet = Assembly.Infrastructure.Topics.Topics;
 

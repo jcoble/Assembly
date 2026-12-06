@@ -340,3 +340,123 @@ fn the_button_shows_the_runs_one_figure_only_while_updating() {
     );
     assert_eq!(update_figure(&done), None);
 }
+
+#[gpui::test]
+async fn watch_app_lifecycle_acknowledges_startup_once_quits_on_request_and_pushes_no_legacy_toast(
+    cx: &mut gpui::TestAppContext,
+) {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    cx.executor().allow_parking();
+    let app_started_calls = Arc::new(AtomicUsize::new(0));
+    let started_counter = app_started_calls.clone();
+    let mut sub = Value::Null;
+    let backend = FakeBackend::start(move |frame| {
+        if let Some(replies) = hello(frame) {
+            return replies;
+        }
+        let id = frame["id"].clone();
+        let local = |quit: bool, ready: Value| {
+            json!({"name":null,"kind":"local","reachable":true,"reason":null,"checked":true,"quit":quit,"restartReady":ready,
+            "updates":[{"kind":"desktop","name":"Desktop","current":"1.0.0","wanted":"2.0.0","state":"behind"}]})
+        };
+        match (
+            frame["t"].as_str(),
+            frame["feature"].as_str(),
+            frame["method"].as_str(),
+        ) {
+            (Some("sub"), _, _) => {
+                sub = id.clone();
+                vec![Reply::Frame(json!({"t":"state","sub":id,"items":[
+                    {"key":"local","item":local(false, Value::Null)}]}))]
+            }
+            (Some("call"), Some("updates"), Some("appStarted")) => {
+                started_counter.fetch_add(1, Ordering::SeqCst);
+                vec![Reply::Frame(json!({"t":"result","id":id,"result":{}}))]
+            }
+            (Some("call"), Some("updates"), Some("secondUpdate")) => vec![
+                Reply::Frame(
+                    json!({"t":"change","sub":sub,"key":"local","item":local(false, json!("2.0.0"))}),
+                ),
+                Reply::Frame(json!({"t":"result","id":id,"result":{}})),
+            ],
+            (Some("call"), Some("updates"), Some("requestQuit")) => vec![
+                Reply::Frame(
+                    json!({"t":"change","sub":sub,"key":"local","item":local(true, json!("2.0.0"))}),
+                ),
+                Reply::Frame(json!({"t":"result","id":id,"result":{}})),
+            ],
+            _ => Vec::new(),
+        }
+    });
+
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        gpui_kit::init(cx);
+        SocketClient::start(
+            Endpoint {
+                port: backend.port,
+                token: "secret".into(),
+            },
+            cx,
+        );
+        Machines::start(cx);
+        super::watch_app_lifecycle(cx);
+        let page = cx.new(|_| EmptyView);
+        gpui_kit::base::Root::new(page, window, cx)
+    });
+
+    let (changed, mut changes) = unbounded();
+    let machines = cx.update(|_, cx| Machines::try_global(cx).expect("the machines list"));
+    let tell = changed.clone();
+    let _heard = cx.update(|_, cx| cx.observe(&machines, move |_, _| _ = tell.unbounded_send(())));
+
+    until("updates/appStarted sent", &mut changes, &changed, || {
+        app_started_calls.load(Ordering::SeqCst) == 1
+    })
+    .await;
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        assert!(
+            window.notifications(cx).is_empty(),
+            "hybrid lifecycle watcher must not push legacy GPUI toasts"
+        );
+        assert!(!super::quit_requested(cx));
+    });
+
+    // A second machines update must not send updates/appStarted again.
+    let second = cx.update(|_, cx| {
+        SocketClient::global(cx)
+            .read(cx)
+            .call::<Value>("updates", "secondUpdate", json!({}), None)
+    });
+    _ = second.await;
+    until("second machines update", &mut changes, &changed, || {
+        cx.update(|_, cx| {
+            machines
+                .read(cx)
+                .machines()
+                .any(|m| m.restart_ready.is_some())
+        })
+    })
+    .await;
+    cx.run_until_parked();
+    assert_eq!(app_started_calls.load(Ordering::SeqCst), 1);
+    cx.update(|window, cx| {
+        assert!(window.notifications(cx).is_empty());
+        assert!(!super::quit_requested(cx));
+    });
+
+    // A machine.quit signal must trigger cx.quit().
+    let quit_call = cx.update(|_, cx| {
+        SocketClient::global(cx)
+            .read(cx)
+            .call::<Value>("updates", "requestQuit", json!({}), None)
+    });
+    _ = quit_call.await;
+    until("app quit requested", &mut changes, &changed, || {
+        cx.update(|_, cx| super::quit_requested(cx))
+    })
+    .await;
+    cx.update(|_, cx| assert!(super::quit_requested(cx)));
+}

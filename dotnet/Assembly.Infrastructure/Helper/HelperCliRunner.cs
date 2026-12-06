@@ -15,21 +15,28 @@ internal sealed class HelperCliRunner
     private readonly IReadOnlyList<AgentDescriptor> _agents;
     private readonly TimeProvider _time;
     private readonly TextWriter _log;
-    private readonly Func<AgentCommand, IPermissionPolicy, IAgentLink> _start;
+    private readonly Func<AgentDescriptor, string, IPermissionPolicy, IAgentLink> _startDescriptor;
 
     internal HelperCliRunner(IReadOnlyList<AgentDescriptor> agents, TimeProvider time, TextWriter log)
-        : this(agents, time, log, (command, policy) => AgentConnection.Start(command, policy, TranscriptLog.Discard())) { }
+        : this(agents, time, log, (descriptor, temp, policy) => AgentConnection.Start(descriptor.ToCommand(temp), policy, TranscriptLog.Discard())) { }
 
     internal HelperCliRunner(
         IReadOnlyList<AgentDescriptor> agents,
         TimeProvider time,
         TextWriter log,
         Func<AgentCommand, IPermissionPolicy, IAgentLink> start)
+        : this(agents, time, log, (descriptor, temp, policy) => start(descriptor.ToCommand(temp), policy)) { }
+
+    internal HelperCliRunner(
+        IReadOnlyList<AgentDescriptor> agents,
+        TimeProvider time,
+        TextWriter log,
+        Func<AgentDescriptor, string, IPermissionPolicy, IAgentLink> startDescriptor)
     {
         _agents = agents;
         _time = time;
         _log = log;
-        _start = start;
+        _startDescriptor = startDescriptor;
     }
 
     internal async Task<UtilityResult> RunAsync(string agentId, string? model, string prompt, CancellationToken cancellationToken)
@@ -52,9 +59,9 @@ internal sealed class HelperCliRunner
         try
         {
             var permissions = new UtilityPermissions();
-            link = _start(descriptor.ToCommand(temp), permissions);
+            link = _startDescriptor(descriptor, temp, permissions);
             disposed = false;
-            await link.Client.InitializeAsync(new("Assembly utility", "1"), lifetime.Token);
+            await link.Client.InitializeAsync(new("Assembly utility", "1"), false, descriptor.VendorFamily, lifetime.Token);
             var created = await link.Client.NewSessionAsync(new(temp, []), lifetime.Token);
             session = created.SessionId;
             if (string.IsNullOrWhiteSpace(session)) throw new InvalidDataException("No utility session id.");

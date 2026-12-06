@@ -1,21 +1,26 @@
 <!--
   UnifiedProviderCard.svelte — Tactile 64px "Subscription Deck" card for one AI provider
-  across This Mac + all remotes. Default surface is 100% jargon-free (one switch + 1-click Sign in);
-  clicking the disclosure chevron opens the Power Drawer (models, per-machine status, runtime paths).
+  across This Mac + all remotes. Default surface is 100% jargon-free (one switch + 1-click Sign in
+  or Set API key); clicking the disclosure chevron opens the Power Drawer (models, per-machine
+  status, custom Edit/Remove controls, or managed runtime paths & updates for built-ins).
 -->
 <script lang="ts">
   import { untrack } from 'svelte';
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
+  import KeyRound from '@lucide/svelte/icons/key-round';
   import Laptop from '@lucide/svelte/icons/laptop';
   import LogIn from '@lucide/svelte/icons/log-in';
+  import Pencil from '@lucide/svelte/icons/pencil';
   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import Server from '@lucide/svelte/icons/server';
+  import Trash2 from '@lucide/svelte/icons/trash-2';
   import { providerDirectoryStore } from '@/entities/provider';
   import { providerSignInModalStore } from '@/features/provider-auth';
   import { ProviderCliUpdateControl, ProviderUpdateControl } from '@/features/provider-updates';
   import { connectMachine, isSocketAbort } from '@/shared/api';
   import { createAbortScope, presentError } from '@/shared/lib';
+  import { notifyProviderSignedIn } from '@/shared/native-host';
   import { Button } from '@/shared/ui/button';
   import { Chip } from '@/shared/ui/chip';
   import { ProviderIcon } from '@/shared/ui/provider-icon';
@@ -27,9 +32,11 @@
 
   interface Props {
     entry: UnifiedProviderEntry;
+    onEditCustom?: (entry: UnifiedProviderEntry, host: UnifiedProviderHost, focusKey: boolean) => void;
+    onRemoveCustom?: (entry: UnifiedProviderEntry, host: UnifiedProviderHost) => void;
   }
 
-  let { entry }: Props = $props();
+  let { entry, onEditCustom, onRemoveCustom }: Props = $props();
 
   const scope = createAbortScope();
   $effect(() => untrack(() => () => scope.dispose()));
@@ -48,10 +55,14 @@
       null
   );
 
+  const showApiKeyCta = $derived(
+    entry.enabled && entry.isApiKey && Boolean(entry.needsApiKeyHost)
+  );
+
   const showSignInCta = $derived.by(() => {
-    if (!entry.enabled) return false;
+    if (!entry.enabled || entry.isApiKey || !entry.supportsSignIn) return false;
     if (entry.needsSignInHost) return true;
-    const local = entry.hosts.find((host) => host.isLocal);
+    const local = entry.hosts.find((host) => host.isLocal && host.supportsSignIn);
     if (local && local.state !== 'signed_in' && local.engineMachine && local.entityId) {
       return true;
     }
@@ -64,6 +75,12 @@
     if (!signInCtaTarget) return 'Sign in';
     if (!signInCtaTarget.isLocal) return `Sign in on ${signInCtaTarget.label}`;
     return 'Sign in';
+  });
+
+  const customBadgeLabel = $derived.by(() => {
+    if (entry.isApiKey) return 'API key';
+    if (!entry.isCustom) return null;
+    return entry.acpVersion ? `Custom ACP v${entry.acpVersion}` : 'Custom ACP';
   });
 
   function toneDotClass(tone: UnifiedProviderEntry['summaryTone']): string {
@@ -140,6 +157,7 @@
         expectedVersion: host.record?.version ?? 0,
         signal
       });
+      if (!signal.aborted) notifyProviderSignedIn();
     } catch (error) {
       if (!signal.aborted && !isSocketAbort(error)) {
         actionError = presentError(error).summary;
@@ -185,6 +203,11 @@
       <div class="flex min-w-0 flex-1 flex-col gap-0.5">
         <div class="flex items-center gap-2">
           <span class="truncate text-[14px] font-semibold">{entry.name}</span>
+          {#if customBadgeLabel}
+            <Chip tone="neutral" class="text-[10.5px]" data-testid={`provider-origin-badge-${entry.id}`}>
+              {customBadgeLabel}
+            </Chip>
+          {/if}
           <span
             class="size-2 shrink-0 rounded-full {toneDotClass(entry.summaryTone)}"
             aria-hidden="true"
@@ -197,7 +220,17 @@
     </button>
 
     <div class="flex shrink-0 items-center gap-2.5">
-      {#if showSignInCta && signInCtaTarget}
+      {#if showApiKeyCta && entry.needsApiKeyHost && onEditCustom}
+        <Button
+          variant="default"
+          size="sm"
+          onclick={() => onEditCustom(entry, entry.needsApiKeyHost!, true)}
+          data-testid={`set-api-key-cta-${entry.id}`}
+        >
+          <KeyRound class="size-3.5" aria-hidden="true" />
+          Set API key
+        </Button>
+      {:else if showSignInCta && signInCtaTarget}
         <Button
           variant={entry.needsSignInHost ? 'default' : 'secondary'}
           size="sm"
@@ -252,7 +285,7 @@
         </div>
       {/if}
 
-      <!-- Per-machine status & sign-in -->
+      <!-- Per-machine status & actions -->
       <div class="flex flex-col gap-1.5">
         <span class="text-[11px] font-semibold tracking-wide text-[var(--color-text-3)] uppercase">
           Machines
@@ -268,7 +301,11 @@
                 {/if}
                 <span class="text-[12.5px] font-medium">{host.label}</span>
                 <Chip tone={hostChipTone(host.state)} class="text-[11px]">{host.stateLabel}</Chip>
-                {#if host.adapterLabel}
+                {#if host.isApiKey && host.api?.baseUrl}
+                  <span class="hidden max-w-[220px] truncate font-mono text-[11px] text-[var(--color-text-3)] sm:inline">
+                    {host.api.baseUrl}
+                  </span>
+                {:else if host.adapterLabel}
                   <span class="hidden font-mono text-[11px] text-[var(--color-text-3)] sm:inline">
                     {host.adapterLabel}
                   </span>
@@ -302,14 +339,46 @@
                       <RefreshCw class="size-3" aria-hidden="true" />Re-check
                     {/if}
                   </Button>
-                  <Button
-                    variant={host.state === 'needs_sign_in' ? 'default' : 'secondary'}
-                    size="xs"
-                    onclick={() => openSignIn(host)}
-                  >
-                    <LogIn class="size-3" aria-hidden="true" />
-                    {host.state === 'signed_in' ? 'Sign in again' : 'Sign in'}
-                  </Button>
+                  {#if host.isApiKey && onEditCustom}
+                    <Button
+                      variant={host.state === 'needs_sign_in' ? 'default' : 'secondary'}
+                      size="xs"
+                      onclick={() => onEditCustom(entry, host, true)}
+                    >
+                      <KeyRound class="size-3" aria-hidden="true" />
+                      {host.hasKey ? 'Update key' : 'Set API key'}
+                    </Button>
+                  {:else if host.supportsSignIn}
+                    <Button
+                      variant={host.state === 'needs_sign_in' ? 'default' : 'secondary'}
+                      size="xs"
+                      onclick={() => openSignIn(host)}
+                    >
+                      <LogIn class="size-3" aria-hidden="true" />
+                      {host.state === 'signed_in' ? 'Sign in again' : 'Sign in'}
+                    </Button>
+                  {/if}
+                  {#if host.isCustom && onEditCustom}
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      onclick={() => onEditCustom(entry, host, false)}
+                      data-testid={`edit-provider-${entry.id}-${host.machineName}`}
+                    >
+                      <Pencil class="size-3" aria-hidden="true" />Edit
+                    </Button>
+                  {/if}
+                  {#if host.isCustom && onRemoveCustom}
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      class="text-rose-400 hover:text-rose-300"
+                      onclick={() => onRemoveCustom(entry, host)}
+                      data-testid={`remove-provider-${entry.id}-${host.machineName}`}
+                    >
+                      <Trash2 class="size-3" aria-hidden="true" />Remove
+                    </Button>
+                  {/if}
                 {/if}
               </div>
             </div>
@@ -317,8 +386,8 @@
         </div>
       </div>
 
-      <!-- Advanced runtime paths & updates (with machine switcher when >1 connected host) -->
-      {#if selectedRuntimeHost?.engineMachine}
+      <!-- Managed built-in runtime paths & updates (hidden for custom/API providers) -->
+      {#if !entry.isCustom && selectedRuntimeHost?.engineMachine}
         <div class="flex flex-col gap-3">
           {#if connectedEngineHosts.length > 1}
             <div class="flex flex-wrap items-center gap-1.5">

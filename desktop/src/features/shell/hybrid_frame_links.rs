@@ -4,6 +4,7 @@
 
 use gpui_kit::*;
 
+use crate::core::engine::EngineKey;
 use crate::core::intents::open_file::{OpenFile, OpenFileDiff};
 use crate::core::intents::open_url::{OpenInBrowser, is_mail_link, is_web_page};
 use crate::core::native_views::passthrough_surface::is_allowed_external_url;
@@ -130,6 +131,19 @@ pub(super) fn push_open_url(address: &str, cx: &mut App) {
     if is_mail_link(address) {
         cx.open_url(address);
     }
+}
+
+/// Routes an OS notification click for an owner question (`OwnerNotify` `OpenNeed`) to SvelteKit's Build Board.
+pub(super) fn push_open_need(key: &EngineKey, cx: &App) {
+    SharedWebView::push_hybrid_event(
+        &serde_json::json!({
+            "type": "openNeed",
+            "machine": key.machine,
+            "id": key.id,
+        }),
+        cx,
+    );
+    SharedWebView::focus_webview(cx);
 }
 
 /// Dispatches an `OpenInBrowser` action for validated `http://`/`https://` URLs received over hybrid IPC (such as
