@@ -2,7 +2,7 @@ import { subscribeSessions } from '@/shared/api';
 import { normalizeSessionSummary, type SessionSummary } from './sessionSummary';
 
 class SessionDirectoryStore {
-  #byId = $state<Map<string, SessionSummary>>(new Map());
+  #byId = $state.raw<Map<string, SessionSummary>>(new Map());
   error = $state<string | null>(null);
   #refCount = 0;
   #unsub: (() => void) | null = null;

@@ -30,9 +30,14 @@ export interface CodeMirrorLifecycleHost<TView extends DestroyableEditorView, TS
   destroy(): void;
 }
 
+const DEFAULT_RETAINED_STATE_LIMIT = 8;
+
 export function createCodeMirrorLifecycleHost<TView extends DestroyableEditorView, TState>(
-  retainedStateLimit = 24
+  retainedStateLimit = DEFAULT_RETAINED_STATE_LIMIT
 ): CodeMirrorLifecycleHost<TView, TState> {
+  const maxRetainedStates = Number.isFinite(retainedStateLimit)
+    ? Math.max(0, Math.trunc(retainedStateLimit))
+    : DEFAULT_RETAINED_STATE_LIMIT;
   let activeView: TView | null = null;
   let isDestroyed = false;
   const states = new Map<string, TState>();
@@ -59,10 +64,16 @@ export function createCodeMirrorLifecycleHost<TView extends DestroyableEditorVie
       activeView = view;
     },
     retainState(path: string, state: TState, currentPath: string): string[] {
+      if (maxRetainedStates === 0) {
+        const evicted = [...states.keys()];
+        states.clear();
+        viewStates.clear();
+        return evicted;
+      }
       states.delete(path);
       states.set(path, state);
       const evicted: string[] = [];
-      while (states.size > retainedStateLimit) {
+      while (states.size > maxRetainedStates) {
         let oldest: string | null = null;
         for (const candidate of states.keys()) {
           if (candidate === currentPath) continue;
@@ -82,8 +93,17 @@ export function createCodeMirrorLifecycleHost<TView extends DestroyableEditorVie
       return existing;
     },
     rememberViewState(path: string, viewState: StoredEditorViewState): void {
+      if (maxRetainedStates === 0) {
+        viewStates.clear();
+        return;
+      }
       viewStates.delete(path);
       viewStates.set(path, viewState);
+      while (viewStates.size > maxRetainedStates) {
+        const oldest = viewStates.keys().next().value;
+        if (oldest === undefined) break;
+        viewStates.delete(oldest);
+      }
     },
     getViewState(path: string): StoredEditorViewState | undefined {
       return viewStates.get(path);
@@ -93,8 +113,9 @@ export function createCodeMirrorLifecycleHost<TView extends DestroyableEditorVie
       return Object.fromEntries([...viewStates].filter(([path]) => allowed.has(path)));
     },
     disposeTab(path: string): boolean {
-      states.delete(path);
-      return viewStates.delete(path);
+      const removedState = states.delete(path);
+      const removedViewState = viewStates.delete(path);
+      return removedState || removedViewState;
     },
     disposeAllTabs(): void {
       states.clear();

@@ -2,8 +2,8 @@ import { isSocketAbort, resolveSessionSource, subscribeMachines } from '@/shared
 import { isMachineConnected, type MachineSummary } from './machineSummary';
 
 class MachineDirectoryStore {
-  #byName = $state<Map<string, MachineSummary>>(new Map());
-  #engineByName = $state<Record<string, string>>({});
+  #byName = $state.raw<Map<string, MachineSummary>>(new Map());
+  #engineByName = $state.raw<Record<string, string>>({});
   error = $state<string | null>(null);
   #refCount = 0;
   #unsub: (() => void) | null = null;
