@@ -108,6 +108,11 @@ internal sealed partial class LspConnection : IAsyncDisposable
     internal string ServerName => _server.Spec.ServerName;
     internal IReadOnlyList<string> SemanticTokenTypes => _semanticTokenTypes;
 
+    internal int OpenDocumentCount
+    {
+        get { lock (_stateGate) return _documents.Count; }
+    }
+
     internal static async Task<LspConnection> StartAsync(
         ResolvedLspServer server,
         string root,

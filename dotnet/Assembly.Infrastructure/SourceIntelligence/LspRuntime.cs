@@ -13,6 +13,8 @@ internal sealed partial class LspRuntime : ILanguageServerRuntime, IAsyncDisposa
 {
     internal const string LspStatusTopic = "sourceIntelligence-lspStatus";
     internal const string DiagnosticsTopic = "sourceIntelligence-diagnostics";
+    internal static readonly TimeSpan DefaultIdleTimeout = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan MaxIdleTimeout = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
     private const int MaxPushedDiagnosticsPerRoot = 500;
 
     internal static string LspStatusKey(string? machine, string languageId, string root) =>
@@ -25,25 +27,38 @@ internal sealed partial class LspRuntime : ILanguageServerRuntime, IAsyncDisposa
     private readonly ITopics? _topics;
     private readonly Func<string, string?, ResolvedLspServer?> _resolveServer;
     private readonly TextWriter _log;
+    private readonly TimeProvider _time;
+    private readonly TimeSpan _idleTimeout;
 
     private readonly Lock _gate = new();
-    private readonly Dictionary<(string ServerBucket, string Root), LspConnection> _connections = [];
+    private readonly Dictionary<(string ServerBucket, string Root), ConnectionEntry> _connections = [];
+    private readonly HashSet<IdleRun> _idleRuns = [];
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _languageGates = new(StringComparer.Ordinal);
     private readonly HashSet<string> _disabledRoots = new(StringComparer.Ordinal);
     private readonly Dictionary<(string LanguageId, string Root), SourceLspStatusChangeDto> _statuses = [];
+    private readonly Dictionary<string, long> _stopLanguageGenerations = new(StringComparer.Ordinal);
     private readonly CancellationTokenSource _shutdown = new();
+    private long _stopAllGeneration;
     private int _disposed;
 
     public LspRuntime(
         Func<string, bool> isLanguageAllowed,
         ITopics? topics = null,
         Func<string, string?, ResolvedLspServer?>? serverResolver = null,
-        TextWriter? log = null)
+        TextWriter? log = null,
+        TimeProvider? timeProvider = null,
+        TimeSpan? idleTimeout = null)
     {
+        var timeout = idleTimeout ?? DefaultIdleTimeout;
+        if (timeout != Timeout.InfiniteTimeSpan && (timeout < TimeSpan.Zero || timeout > MaxIdleTimeout))
+            throw new ArgumentOutOfRangeException(nameof(idleTimeout), timeout, "Idle timeout must be Timeout.InfiniteTimeSpan or between 0 and uint.MaxValue - 1 milliseconds.");
+
         _isLanguageAllowed = isLanguageAllowed;
         _topics = topics;
         _resolveServer = serverResolver ?? LspServerDiscovery.Resolve;
         _log = log ?? TextWriter.Null;
+        _time = timeProvider ?? TimeProvider.System;
+        _idleTimeout = timeout;
     }
 
     internal int RunningCount
@@ -148,9 +163,9 @@ internal sealed partial class LspRuntime : ILanguageServerRuntime, IAsyncDisposa
         foreach (var lang in candidates)
         {
             ct.ThrowIfCancellationRequested();
-            var conn = await EnsureConnectionAsync(normalizedRoot, lang, ct);
-            if (conn is not null)
-                startedLanguages.Add(conn.ServerBucket);
+            var entry = await EnsureConnectionAsync(normalizedRoot, lang, pinActive: false, ct);
+            if (entry is not null)
+                startedLanguages.Add(entry.Connection.ServerBucket);
         }
         return new WarmLspResultDto(normalizedRoot, startedLanguages.Count, startedLanguages);
     }
@@ -160,6 +175,8 @@ internal sealed partial class LspRuntime : ILanguageServerRuntime, IAsyncDisposa
     {
         var keyRoot = LspServerDiscovery.KeyRoot(root);
         List<LspConnection> toStop = [];
+        List<Task> drainTasks = [];
+        List<IdleRun> evictingRuns = [];
         lock (_gate)
         {
             if (enabled)
@@ -172,21 +189,24 @@ internal sealed partial class LspRuntime : ILanguageServerRuntime, IAsyncDisposa
                 foreach (var kv in _connections.Where(k => k.Key.Root == keyRoot).ToArray())
                 {
                     _connections.Remove(kv.Key);
-                    toStop.Add(kv.Value);
+                    CancelIdleLocked(kv.Value);
+                    toStop.Add(kv.Value.Connection);
                 }
+                CollectAndCancelIdleRunsLocked(run => run.Root == keyRoot, drainTasks, evictingRuns);
             }
         }
 
-        foreach (var conn in toStop)
+        if (!enabled)
         {
-            await conn.DisposeAsync();
-            PublishStatus(keyRoot, conn.LanguageId, "disabled", "Language intelligence is off for this workspace.");
+            await DisposeAndDrainStoppedAsync(
+                toStop,
+                drainTasks,
+                evictingRuns,
+                static _ => "Language intelligence is off for this workspace.");
         }
-        if (toStop.Count > 0)
-            PublishDiagnostics(keyRoot);
 
         if (enabled && !string.IsNullOrWhiteSpace(language))
-            await EnsureConnectionAsync(keyRoot, language, ct);
+            await EnsureConnectionAsync(keyRoot, language, pinActive: false, ct);
 
         var pids = PidsForRoot(keyRoot);
         var message = enabled
@@ -215,7 +235,8 @@ internal sealed partial class LspRuntime : ILanguageServerRuntime, IAsyncDisposa
             return new CsharpLanguageServerDto(keyRoot, status.Available, false, hasMarkers, status.ServerName, status.State, detail, null);
         }
 
-        var conn = await EnsureConnectionAsync(keyRoot, "csharp", ct);
+        var entry = await EnsureConnectionAsync(keyRoot, "csharp", pinActive: false, ct);
+        var conn = entry?.Connection;
         var updated = ReadStatus(keyRoot, "csharp");
         return new CsharpLanguageServerDto(
             keyRoot,
@@ -231,41 +252,51 @@ internal sealed partial class LspRuntime : ILanguageServerRuntime, IAsyncDisposa
     public async Task<int> StopAllAsync(CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        List<LspConnection> stopping;
+        List<LspConnection> stopping = [];
+        List<Task> drainTasks = [];
+        List<IdleRun> evictingRuns = [];
         lock (_gate)
         {
-            stopping = [.. _connections.Values];
+            _stopAllGeneration++;
+            foreach (var entry in _connections.Values)
+            {
+                CancelIdleLocked(entry);
+                stopping.Add(entry.Connection);
+            }
             _connections.Clear();
+            CollectAndCancelIdleRunsLocked(_ => true, drainTasks, evictingRuns);
         }
-        var roots = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var conn in stopping)
-        {
-            roots.Add(conn.Root);
-            await conn.DisposeAsync();
-            PublishStatus(conn.Root, conn.LanguageId, "disabled", "Language servers are switched off in Settings.");
-        }
-        foreach (var root in roots) PublishDiagnostics(root);
+        await DisposeAndDrainStoppedAsync(
+            stopping,
+            drainTasks,
+            evictingRuns,
+            static _ => "Language servers are switched off in Settings.");
         return stopping.Count;
     }
 
     public async Task<int> StopLanguageAsync(string canonicalLanguage, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        List<LspConnection> stopping;
+        List<LspConnection> stopping = [];
+        List<Task> drainTasks = [];
+        List<IdleRun> evictingRuns = [];
         lock (_gate)
         {
-            var matched = _connections.Where(kv => kv.Value.CanonicalLanguage == canonicalLanguage).ToArray();
-            stopping = matched.Select(kv => kv.Value).ToList();
-            foreach (var kv in matched) _connections.Remove(kv.Key);
+            IncrementStopLanguageGenerationLocked(canonicalLanguage);
+            var matched = _connections.Where(kv => kv.Value.Connection.CanonicalLanguage == canonicalLanguage).ToArray();
+            foreach (var kv in matched)
+            {
+                _connections.Remove(kv.Key);
+                CancelIdleLocked(kv.Value);
+                stopping.Add(kv.Value.Connection);
+            }
+            CollectAndCancelIdleRunsLocked(run => run.CanonicalLanguage == canonicalLanguage, drainTasks, evictingRuns);
         }
-        var roots = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var conn in stopping)
-        {
-            roots.Add(conn.Root);
-            await conn.DisposeAsync();
-            PublishStatus(conn.Root, conn.LanguageId, "disabled", $"The {conn.ServerName} language server is switched off in Settings.");
-        }
-        foreach (var root in roots) PublishDiagnostics(root);
+        await DisposeAndDrainStoppedAsync(
+            stopping,
+            drainTasks,
+            evictingRuns,
+            static serverName => $"The {serverName} language server is switched off in Settings.");
         return stopping.Count;
     }
 
@@ -273,20 +304,29 @@ internal sealed partial class LspRuntime : ILanguageServerRuntime, IAsyncDisposa
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         _shutdown.Cancel();
-        List<LspConnection> stopping;
+        List<LspConnection> stopping = [];
+        List<Task> drainTasks = [];
         lock (_gate)
         {
-            stopping = [.. _connections.Values];
+            _stopAllGeneration++;
+            foreach (var entry in _connections.Values)
+            {
+                CancelIdleLocked(entry);
+                stopping.Add(entry.Connection);
+            }
             _connections.Clear();
+            CollectAndCancelIdleRunsLocked(_ => true, drainTasks, evictingRuns: null);
         }
         foreach (var conn in stopping)
             await conn.DisposeAsync();
+        if (drainTasks.Count > 0)
+            await Task.WhenAll(drainTasks);
         // Do not dispose SemaphoreSlim instances while concurrent EnsureConnectionAsync callers may
         // still be unwinding their finally { langGate.Release(); }; they hold no OS wait handles.
         _languageGates.Clear();
     }
 
-    private async Task<LspConnection?> EnsureConnectionAsync(string root, string language, CancellationToken ct)
+    private async Task<ConnectionEntry?> EnsureConnectionAsync(string root, string language, bool pinActive, CancellationToken ct)
     {
         if (Volatile.Read(ref _disposed) != 0) return null;
         var spec = LspServerDiscovery.SpecForLanguage(language);
@@ -298,8 +338,13 @@ internal sealed partial class LspRuntime : ILanguageServerRuntime, IAsyncDisposa
         var key = (spec.ServerBucket, normalizedRoot);
         lock (_gate)
         {
-            if (_connections.TryGetValue(key, out var existing) && existing.IsAlive)
+            if (Volatile.Read(ref _disposed) != 0 || !_isLanguageAllowed(spec.CanonicalLanguage) || _disabledRoots.Contains(normalizedRoot))
+                return null;
+            if (_connections.TryGetValue(key, out var existing) && existing.Connection.IsAlive)
+            {
+                AcquireOrRefreshLocked(key, existing, pinActive);
                 return existing;
+            }
         }
 
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _shutdown.Token);
@@ -315,21 +360,59 @@ internal sealed partial class LspRuntime : ILanguageServerRuntime, IAsyncDisposa
 
         try
         {
-            if (Volatile.Read(ref _disposed) != 0 || !_isLanguageAllowed(spec.CanonicalLanguage) || IsWorkspaceDisabled(normalizedRoot))
-                return null;
-
             LspConnection? deadExisting = null;
+            List<Task> bucketDrainTasks = [];
+            long stopAllGen;
+            long stopLangGen;
             lock (_gate)
             {
+                if (Volatile.Read(ref _disposed) != 0 || !_isLanguageAllowed(spec.CanonicalLanguage) || _disabledRoots.Contains(normalizedRoot))
+                    return null;
+
                 if (_connections.TryGetValue(key, out var existing))
                 {
-                    if (existing.IsAlive) return existing;
+                    if (existing.Connection.IsAlive)
+                    {
+                        AcquireOrRefreshLocked(key, existing, pinActive);
+                        return existing;
+                    }
                     _connections.Remove(key);
-                    deadExisting = existing;
+                    CancelIdleLocked(existing);
+                    deadExisting = existing.Connection;
+                }
+
+                stopAllGen = _stopAllGeneration;
+                stopLangGen = GetStopLanguageGenerationLocked(spec.CanonicalLanguage);
+                foreach (var run in _idleRuns)
+                {
+                    if (run.ServerBucket == spec.ServerBucket && (run.IsEvicting || run.Cts.IsCancellationRequested))
+                        bucketDrainTasks.Add(run.Task);
                 }
             }
+
             if (deadExisting is not null)
                 await deadExisting.DisposeAsync();
+            if (bucketDrainTasks.Count > 0)
+            {
+                try
+                {
+                    await Task.WhenAll(bucketDrainTasks).WaitAsync(linked.Token);
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    return null;
+                }
+            }
+
+            lock (_gate)
+            {
+                if (Volatile.Read(ref _disposed) != 0 ||
+                    !_isLanguageAllowed(spec.CanonicalLanguage) ||
+                    _disabledRoots.Contains(normalizedRoot) ||
+                    _stopAllGeneration != stopAllGen ||
+                    GetStopLanguageGenerationLocked(spec.CanonicalLanguage) != stopLangGen)
+                    return null;
+            }
 
             var resolved = _resolveServer(language, normalizedRoot);
             if (resolved is null) return null;
@@ -351,30 +434,81 @@ internal sealed partial class LspRuntime : ILanguageServerRuntime, IAsyncDisposa
                 return null;
             }
 
-            var keep = Volatile.Read(ref _disposed) == 0 && _isLanguageAllowed(spec.CanonicalLanguage) && !IsWorkspaceDisabled(normalizedRoot);
-            if (!keep)
+            ConnectionEntry? entry = null;
+            List<LspConnection> evicted = [];
+            List<Task> evictedIdleTasks = [];
+            string? disabledDetail = null;
+            lock (_gate)
+            {
+                var disposed = Volatile.Read(ref _disposed) != 0;
+                var disallowed = !_isLanguageAllowed(spec.CanonicalLanguage);
+                var workspaceDisabled = _disabledRoots.Contains(normalizedRoot);
+                var stopAllChanged = _stopAllGeneration != stopAllGen;
+                var stopLangChanged = GetStopLanguageGenerationLocked(spec.CanonicalLanguage) != stopLangGen;
+
+                if (disposed || disallowed || workspaceDisabled || stopAllChanged || stopLangChanged)
+                {
+                    if (!disposed)
+                    {
+                        disabledDetail = workspaceDisabled
+                            ? "Language intelligence is off for this workspace."
+                            : stopAllChanged
+                                ? "Language servers are switched off in Settings."
+                                : $"The {started.ServerName} language server is switched off in Settings.";
+                    }
+                }
+                else
+                {
+                    var evictedRoots = new HashSet<string>(StringComparer.Ordinal);
+                    foreach (var old in _connections.Where(kv => kv.Key.ServerBucket == spec.ServerBucket && kv.Key.Root != normalizedRoot).ToArray())
+                    {
+                        _connections.Remove(old.Key);
+                        CancelIdleLocked(old.Value);
+                        evictedRoots.Add(old.Key.Root);
+                        evicted.Add(old.Value.Connection);
+                    }
+                    if (evictedRoots.Count > 0)
+                        CollectAndCancelIdleRunsLocked(run => run.ServerBucket == spec.ServerBucket && evictedRoots.Contains(run.Root), evictedIdleTasks, evictingRuns: null);
+
+                    entry = new ConnectionEntry(started) { ActiveOperations = pinActive ? 1 : 0 };
+                    _connections[key] = entry;
+                    if (!pinActive)
+                        RefreshIdleLocked(key, entry);
+                }
+            }
+
+            if (entry is null)
             {
                 await started.DisposeAsync();
+                if (disabledDetail is not null && Volatile.Read(ref _disposed) == 0)
+                {
+                    PublishStatus(normalizedRoot, started.LanguageId, "disabled", disabledDetail);
+                    PublishDiagnostics(normalizedRoot);
+                }
                 return null;
             }
 
-            List<LspConnection> evicted = [];
-            lock (_gate)
+            try
             {
-                foreach (var old in _connections.Where(kv => kv.Key.ServerBucket == spec.ServerBucket && kv.Key.Root != normalizedRoot).ToArray())
+                if (evictedIdleTasks.Count > 0)
+                    await Task.WhenAll(evictedIdleTasks);
+                foreach (var old in evicted)
                 {
-                    _connections.Remove(old.Key);
-                    evicted.Add(old.Value);
+                    await old.DisposeAsync();
+                    if (Volatile.Read(ref _disposed) == 0)
+                    {
+                        PublishStatus(old.Root, old.LanguageId, "not-running", "Released when switching to another workspace.");
+                        PublishDiagnostics(old.Root);
+                    }
                 }
-                _connections[key] = started;
+                return entry;
             }
-            foreach (var old in evicted)
+            catch
             {
-                await old.DisposeAsync();
-                PublishStatus(old.Root, old.LanguageId, "not-running", "Released when switching to another workspace.");
-                PublishDiagnostics(old.Root);
+                if (pinActive)
+                    ReleaseActiveOperation(key, entry);
+                throw;
             }
-            return started;
         }
         finally
         {
@@ -414,7 +548,7 @@ internal sealed partial class LspRuntime : ILanguageServerRuntime, IAsyncDisposa
     {
         lock (_gate)
             return _connections.Where(kv => kv.Key.Root == keyRoot)
-                .Select(kv => kv.Value.ProcessId)
+                .Select(kv => kv.Value.Connection.ProcessId)
                 .Where(pid => pid is > 0)
                 .Select(pid => pid!.Value)
                 .ToArray();

@@ -11,24 +11,22 @@ internal sealed partial class LspRuntime
         return result is { } el ? LspResponseParsers.ParseDefinitions(el, args.Preview, args.Root, args.Line, args.Column, args.Limit ?? 20) : [];
     }
 
-    internal async Task<IReadOnlyList<SourceReferenceTargetDto>> FindReferencesAsync(SourceLspLookupArgs args, CancellationToken ct)
-    {
-        var ready = await EnsureConnectionForPreviewAsync(args.Root, args.Preview, ct);
-        if (ready is null) return [];
-        var (conn, safePreview) = ready.Value;
-        var uri = await conn.EnsureDocumentOpenAsync(safePreview, ct);
-        var result = await conn.SendRequestAsync("textDocument/references", w =>
+    internal Task<IReadOnlyList<SourceReferenceTargetDto>> FindReferencesAsync(SourceLspLookupArgs args, CancellationToken ct) =>
+        WithPreviewConnectionAsync<IReadOnlyList<SourceReferenceTargetDto>>(args.Root, args.Preview, [], async (conn, safePreview) =>
         {
-            w.WriteStartObject();
-            WriteTextDocumentPosition(w, uri, args.Line, args.Column);
-            w.WritePropertyName("context");
-            w.WriteStartObject();
-            w.WriteBoolean("includeDeclaration", true);
-            w.WriteEndObject();
-            w.WriteEndObject();
+            var uri = await conn.EnsureDocumentOpenAsync(safePreview, ct);
+            var result = await conn.SendRequestAsync("textDocument/references", w =>
+            {
+                w.WriteStartObject();
+                WriteTextDocumentPosition(w, uri, args.Line, args.Column);
+                w.WritePropertyName("context");
+                w.WriteStartObject();
+                w.WriteBoolean("includeDeclaration", true);
+                w.WriteEndObject();
+                w.WriteEndObject();
+            }, ct);
+            return result is { } el ? LspResponseParsers.ParseReferences(el, safePreview, conn.Root, args.Line, args.Column, args.Limit ?? 50) : [];
         }, ct);
-        return result is { } el ? LspResponseParsers.ParseReferences(el, safePreview, conn.Root, args.Line, args.Column, args.Limit ?? 50) : [];
-    }
 
     internal async Task<SourceLspHoverDto?> FindHoverAsync(SourceLspLookupArgs args, CancellationToken ct)
     {
@@ -42,100 +40,94 @@ internal sealed partial class LspRuntime
         return result is { } el ? LspResponseParsers.ParseCompletions(el, args.Limit ?? 50) : [];
     }
 
-    internal async Task<IReadOnlyList<SourceCodeActionDto>> FindCodeActionsAsync(SourceLspCodeActionsArgs args, CancellationToken ct)
-    {
-        var ready = await EnsureConnectionForPreviewAsync(args.Root, args.Preview, ct);
-        if (ready is null) return [];
-        var (conn, safePreview) = ready.Value;
-        var uri = await conn.EnsureDocumentOpenAsync(safePreview, ct);
-        var result = await conn.SendRequestAsync("textDocument/codeAction", w =>
+    internal Task<IReadOnlyList<SourceCodeActionDto>> FindCodeActionsAsync(SourceLspCodeActionsArgs args, CancellationToken ct) =>
+        WithPreviewConnectionAsync<IReadOnlyList<SourceCodeActionDto>>(args.Root, args.Preview, [], async (conn, safePreview) =>
         {
-            w.WriteStartObject();
-            w.WritePropertyName("textDocument");
-            w.WriteStartObject();
-            w.WriteString("uri", uri);
-            w.WriteEndObject();
-            WriteRange(w, args.StartLine, args.StartColumn, args.EndLine, args.EndColumn);
-            w.WritePropertyName("context");
-            w.WriteStartObject();
-            w.WritePropertyName("diagnostics");
-            w.WriteStartArray();
-            if (args.Diagnostics is not null)
+            var uri = await conn.EnsureDocumentOpenAsync(safePreview, ct);
+            var result = await conn.SendRequestAsync("textDocument/codeAction", w =>
             {
-                foreach (var d in args.Diagnostics)
+                w.WriteStartObject();
+                w.WritePropertyName("textDocument");
+                w.WriteStartObject();
+                w.WriteString("uri", uri);
+                w.WriteEndObject();
+                WriteRange(w, args.StartLine, args.StartColumn, args.EndLine, args.EndColumn);
+                w.WritePropertyName("context");
+                w.WriteStartObject();
+                w.WritePropertyName("diagnostics");
+                w.WriteStartArray();
+                if (args.Diagnostics is not null)
                 {
-                    w.WriteStartObject();
-                    WriteRange(w, d.StartLine, d.StartColumn, d.EndLine, d.EndColumn);
-                    w.WriteNumber("severity", d.Severity switch { "error" => 1, "warning" => 2, "hint" => 4, _ => 3 });
-                    w.WriteString("message", d.Message);
-                    if (d.Source is not null) w.WriteString("source", d.Source);
-                    w.WriteEndObject();
+                    foreach (var d in args.Diagnostics)
+                    {
+                        w.WriteStartObject();
+                        WriteRange(w, d.StartLine, d.StartColumn, d.EndLine, d.EndColumn);
+                        w.WriteNumber("severity", d.Severity switch { "error" => 1, "warning" => 2, "hint" => 4, _ => 3 });
+                        w.WriteString("message", d.Message);
+                        if (d.Source is not null) w.WriteString("source", d.Source);
+                        w.WriteEndObject();
+                    }
                 }
-            }
-            w.WriteEndArray();
-            w.WriteEndObject();
-            w.WriteEndObject();
+                w.WriteEndArray();
+                w.WriteEndObject();
+                w.WriteEndObject();
+            }, ct);
+            return result is { } el ? LspResponseParsers.ParseCodeActions(el, conn.Root, args.Limit ?? 50) : [];
         }, ct);
-        return result is { } el ? LspResponseParsers.ParseCodeActions(el, conn.Root, args.Limit ?? 50) : [];
-    }
 
-    internal async Task<IReadOnlyList<SourceInlayHintDto>> FindInlayHintsAsync(SourceLspInlayHintsArgs args, CancellationToken ct)
-    {
-        var ready = await EnsureConnectionForPreviewAsync(args.Root, args.Preview, ct);
-        if (ready is null) return [];
-        var (conn, safePreview) = ready.Value;
-        var uri = await conn.EnsureDocumentOpenAsync(safePreview, ct);
-        var endLine = args.EndLine > 0 ? args.EndLine : Math.Max(1, safePreview.LineCount);
-        var endCol = args.EndColumn > 0 ? args.EndColumn : 1;
-        var result = await conn.SendRequestAsync("textDocument/inlayHint", w =>
+    internal Task<IReadOnlyList<SourceInlayHintDto>> FindInlayHintsAsync(SourceLspInlayHintsArgs args, CancellationToken ct) =>
+        WithPreviewConnectionAsync<IReadOnlyList<SourceInlayHintDto>>(args.Root, args.Preview, [], async (conn, safePreview) =>
         {
-            w.WriteStartObject();
-            w.WritePropertyName("textDocument");
-            w.WriteStartObject();
-            w.WriteString("uri", uri);
-            w.WriteEndObject();
-            WriteRange(w, Math.Max(1, args.StartLine), Math.Max(1, args.StartColumn), endLine, endCol);
-            w.WriteEndObject();
+            var uri = await conn.EnsureDocumentOpenAsync(safePreview, ct);
+            var endLine = args.EndLine > 0 ? args.EndLine : Math.Max(1, safePreview.LineCount);
+            var endCol = args.EndColumn > 0 ? args.EndColumn : 1;
+            var result = await conn.SendRequestAsync("textDocument/inlayHint", w =>
+            {
+                w.WriteStartObject();
+                w.WritePropertyName("textDocument");
+                w.WriteStartObject();
+                w.WriteString("uri", uri);
+                w.WriteEndObject();
+                WriteRange(w, Math.Max(1, args.StartLine), Math.Max(1, args.StartColumn), endLine, endCol);
+                w.WriteEndObject();
+            }, ct);
+            return result is { } el ? LspResponseParsers.ParseInlayHints(el, args.Limit ?? 200) : [];
         }, ct);
-        return result is { } el ? LspResponseParsers.ParseInlayHints(el, args.Limit ?? 200) : [];
-    }
 
-    internal async Task<IReadOnlyList<SourceSemanticTokenDto>> FindSemanticTokensAsync(SourceLspLookupArgs args, CancellationToken ct)
-    {
-        var ready = await EnsureConnectionForPreviewAsync(args.Root, args.Preview, ct);
-        if (ready is null) return [];
-        var (conn, safePreview) = ready.Value;
-        var uri = await conn.EnsureDocumentOpenAsync(safePreview, ct);
-        var result = await conn.SendRequestAsync("textDocument/semanticTokens/full", w =>
+    internal Task<IReadOnlyList<SourceSemanticTokenDto>> FindSemanticTokensAsync(SourceLspLookupArgs args, CancellationToken ct) =>
+        WithPreviewConnectionAsync<IReadOnlyList<SourceSemanticTokenDto>>(args.Root, args.Preview, [], async (conn, safePreview) =>
         {
-            w.WriteStartObject();
-            w.WritePropertyName("textDocument");
-            w.WriteStartObject();
-            w.WriteString("uri", uri);
-            w.WriteEndObject();
-            w.WriteEndObject();
+            var uri = await conn.EnsureDocumentOpenAsync(safePreview, ct);
+            var result = await conn.SendRequestAsync("textDocument/semanticTokens/full", w =>
+            {
+                w.WriteStartObject();
+                w.WritePropertyName("textDocument");
+                w.WriteStartObject();
+                w.WriteString("uri", uri);
+                w.WriteEndObject();
+                w.WriteEndObject();
+            }, ct);
+            return result is { } el ? LspResponseParsers.ParseSemanticTokens(el, conn.SemanticTokenTypes, args.Limit ?? 5_000) : [];
         }, ct);
-        return result is { } el ? LspResponseParsers.ParseSemanticTokens(el, conn.SemanticTokenTypes, args.Limit ?? 5_000) : [];
-    }
 
     internal async Task<IReadOnlyList<SourceSymbolDto>> FindDocumentSymbolsAsync(SourceLspDocumentSymbolsArgs args, CancellationToken ct)
     {
         var preview = await BuildPreviewFromArgsAsync(args.Root, args.Path, args.Language, args.Content, ct);
         if (preview is null) return [];
-        var ready = await EnsureConnectionForPreviewAsync(args.Root, preview, ct);
-        if (ready is null) return [];
-        var (conn, safePreview) = ready.Value;
-        var uri = await conn.EnsureDocumentOpenAsync(safePreview, ct);
-        var result = await conn.SendRequestAsync("textDocument/documentSymbol", w =>
+        return await WithPreviewConnectionAsync<IReadOnlyList<SourceSymbolDto>>(args.Root, preview, [], async (conn, safePreview) =>
         {
-            w.WriteStartObject();
-            w.WritePropertyName("textDocument");
-            w.WriteStartObject();
-            w.WriteString("uri", uri);
-            w.WriteEndObject();
-            w.WriteEndObject();
+            var uri = await conn.EnsureDocumentOpenAsync(safePreview, ct);
+            var result = await conn.SendRequestAsync("textDocument/documentSymbol", w =>
+            {
+                w.WriteStartObject();
+                w.WritePropertyName("textDocument");
+                w.WriteStartObject();
+                w.WriteString("uri", uri);
+                w.WriteEndObject();
+                w.WriteEndObject();
+            }, ct);
+            return result is { } el ? LspResponseParsers.ParseSymbols(el, LspProtocol.MaxDocumentSymbols) : [];
         }, ct);
-        return result is { } el ? LspResponseParsers.ParseSymbols(el, LspProtocol.MaxDocumentSymbols) : [];
     }
 
     internal async Task<IReadOnlyList<SourceDocumentHighlightDto>> FindDocumentHighlightsAsync(SourceLspLookupArgs args, CancellationToken ct)
@@ -156,20 +148,43 @@ internal sealed partial class LspRuntime
         if (string.IsNullOrEmpty(language)) return [];
         var preview = await BuildPreviewFromArgsAsync(args.Root, args.Path, language, args.Content, ct);
         if (preview is null) return [];
-        var ready = await EnsureConnectionForPreviewAsync(args.Root, preview, ct);
-        if (ready is null) return [];
-        var (conn, safePreview) = ready.Value;
-        return await conn.ReadFileDiagnosticsAsync(safePreview, ct);
+        return await WithPreviewConnectionAsync<IReadOnlyList<SourceDiagnosticDto>>(args.Root, preview, [],
+            (conn, safePreview) => conn.ReadFileDiagnosticsAsync(safePreview, ct), ct);
     }
 
     internal async Task<WorkspaceDiagnosticsResultDto> ListWorkspaceDiagnosticsAsync(string root, CancellationToken ct)
     {
         var keyRoot = LspServerDiscovery.KeyRoot(root);
-        LspConnection[] active;
+        ((string ServerBucket, string Root) Key, ConnectionEntry Entry)[] active;
         lock (_gate)
-            active = _connections.Where(kv => kv.Key.Root == keyRoot && kv.Value.IsAlive).Select(kv => kv.Value).ToArray();
-        foreach (var conn in active)
-            await conn.RefreshOpenPullDiagnosticsAsync(ct);
+        {
+            active = _connections
+                .Where(kv => kv.Key.Root == keyRoot && kv.Value.Connection.IsAlive)
+                .Select(kv => (kv.Key, kv.Value))
+                .ToArray();
+            foreach (var (_, entry) in active)
+            {
+                entry.ActiveOperations++;
+                CancelIdleLocked(entry);
+            }
+        }
+        try
+        {
+            foreach (var (_, entry) in active)
+                await entry.Connection.RefreshOpenPullDiagnosticsAsync(ct);
+        }
+        finally
+        {
+            lock (_gate)
+            {
+                foreach (var (key, entry) in active)
+                {
+                    if (entry.ActiveOperations > 0)
+                        entry.ActiveOperations--;
+                    RefreshIdleLocked(key, entry);
+                }
+            }
+        }
         return new WorkspaceDiagnosticsResultDto(CollectDiagnosticsForRoot(keyRoot), Unavailable: false);
     }
 
@@ -182,53 +197,85 @@ internal sealed partial class LspRuntime
 
         var language = !string.IsNullOrWhiteSpace(args.Language) ? args.Language : LspServerDiscovery.LanguageForPath(safePath);
         var spec = LspServerDiscovery.SpecForLanguage(language);
-        LspConnection[] candidates;
+        ((string ServerBucket, string Root) Key, ConnectionEntry Entry)[] candidates;
         lock (_gate)
         {
-            if (spec is not null && _connections.TryGetValue((spec.ServerBucket, normalizedRoot), out var exact) && exact.IsAlive)
-                candidates = [exact];
+            if (spec is not null &&
+                _connections.TryGetValue((spec.ServerBucket, normalizedRoot), out var exact) &&
+                exact.Connection.IsAlive)
+            {
+                candidates = [((spec.ServerBucket, normalizedRoot), exact)];
+            }
             else
-                candidates = _connections.Where(kv => kv.Key.Root == normalizedRoot && kv.Value.IsAlive).Select(kv => kv.Value).ToArray();
+            {
+                candidates = _connections
+                    .Where(kv => kv.Key.Root == normalizedRoot && kv.Value.Connection.IsAlive)
+                    .Select(kv => (kv.Key, kv.Value))
+                    .ToArray();
+            }
         }
         var closed = false;
-        foreach (var conn in candidates)
-            if (conn.CloseDocument(safePath)) closed = true;
+        foreach (var (key, entry) in candidates)
+        {
+            if (!entry.Connection.CloseDocument(safePath)) continue;
+            closed = true;
+            lock (_gate)
+            {
+                if (_connections.TryGetValue(key, out var current) &&
+                    ReferenceEquals(current, entry) &&
+                    entry.Connection.IsAlive)
+                {
+                    RefreshIdleLocked(key, entry);
+                }
+            }
+        }
         return new SourceCloseDocumentResultDto(closed);
     }
 
-    private async Task<JsonElement?> RequestAtPositionAsync(SourceLspLookupArgs args, string method, CancellationToken ct)
-    {
-        var ready = await EnsureConnectionForPreviewAsync(args.Root, args.Preview, ct);
-        if (ready is null) return null;
-        var (conn, safePreview) = ready.Value;
-        var uri = await conn.EnsureDocumentOpenAsync(safePreview, ct);
-        return await conn.SendRequestAsync(method, w =>
+    private Task<JsonElement?> RequestAtPositionAsync(SourceLspLookupArgs args, string method, CancellationToken ct) =>
+        WithPreviewConnectionAsync<JsonElement?>(args.Root, args.Preview, null, async (conn, safePreview) =>
         {
-            w.WriteStartObject();
-            WriteTextDocumentPosition(w, uri, args.Line, args.Column);
-            w.WriteEndObject();
+            var uri = await conn.EnsureDocumentOpenAsync(safePreview, ct);
+            return await conn.SendRequestAsync(method, w =>
+            {
+                w.WriteStartObject();
+                WriteTextDocumentPosition(w, uri, args.Line, args.Column);
+                w.WriteEndObject();
+            }, ct);
         }, ct);
-    }
 
-    private async Task<(LspConnection Conn, SourceLspPreviewDto SafePreview)?> EnsureConnectionForPreviewAsync(
-        string root, SourceLspPreviewDto preview, CancellationToken ct)
+    private async Task<T> WithPreviewConnectionAsync<T>(
+        string root,
+        SourceLspPreviewDto preview,
+        T fallback,
+        Func<LspConnection, SourceLspPreviewDto, Task<T>> action,
+        CancellationToken ct)
     {
         var normalizedRoot = LspServerDiscovery.NormalizeRoot(root);
-        if (normalizedRoot is null) return null;
+        if (normalizedRoot is null) return fallback;
         var safePath = LspServerDiscovery.ResolvePathWithin(preview.Path, normalizedRoot);
-        if (safePath is null) return null;
-        var conn = await EnsureConnectionAsync(normalizedRoot, preview.Language, ct);
-        if (conn is null) return null;
+        if (safePath is null) return fallback;
+        var entry = await EnsureConnectionAsync(normalizedRoot, preview.Language, pinActive: true, ct);
+        if (entry is null) return fallback;
+
+        var key = (entry.Connection.ServerBucket, entry.Connection.Root);
         var safePreview = string.Equals(safePath, preview.Path, StringComparison.Ordinal)
             ? preview
             : preview with { Path = safePath, RelativePath = LspProtocol.RelativePath(safePath, normalizedRoot) };
-        return (conn, safePreview);
+        try
+        {
+            return await action(entry.Connection, safePreview);
+        }
+        finally
+        {
+            ReleaseActiveOperation(key, entry);
+        }
     }
 
     private IReadOnlyList<SourceDiagnosticDto> CollectDiagnosticsForRoot(string root)
     {
         LspConnection[] active;
-        lock (_gate) active = [.. _connections.Values];
+        lock (_gate) active = _connections.Values.Select(e => e.Connection).ToArray();
 
         var collected = new List<SourceDiagnosticDto>();
         foreach (var conn in active)

@@ -70,7 +70,9 @@ internal sealed partial class SourceIntelligenceFeature : IFeature, IAsyncDispos
         Func<string, string?, ResolvedLspServer?>? serverResolver = null,
         TextWriter? log = null,
         Func<CancellationToken, IReadOnlyList<string>>? listLiveMachines = null,
-        Func<string, string, CancellationToken, IAsyncEnumerable<JsonElement>>? openRemoteTopic = null)
+        Func<string, string, CancellationToken, IAsyncEnumerable<JsonElement>>? openRemoteTopic = null,
+        TimeProvider? timeProvider = null,
+        TimeSpan? idleTimeout = null)
     {
         _db = db;
         _topics = topics;
@@ -87,7 +89,7 @@ internal sealed partial class SourceIntelligenceFeature : IFeature, IAsyncDispos
         }
         else
         {
-            _lsp = new LspRuntime(IsEnabled, topics, serverResolver, log);
+            _lsp = new LspRuntime(IsEnabled, topics, serverResolver, log, timeProvider, idleTimeout);
             _runtime = _lsp;
         }
 
