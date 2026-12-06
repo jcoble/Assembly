@@ -6,7 +6,7 @@ using Assembly.Application.Features.Chat.Sessions;
 namespace Assembly.Application.Common.Agents;
 
 /// <summary>An adapter process and what every session on it needs: its initialize answer, and its updates by session.</summary>
-internal sealed record RunningAdapter(IAgentLink Link, InitializeResponse Init, UpdateRouter Updates, string TargetId);
+internal sealed record RunningAdapter(IAgentLink Link, InitializeResponse Init, UpdateRouter Updates, string TargetId, string RuntimeTag = "");
 
 /// <summary>
 /// The one adapter process an agent's sessions share on this machine (and so one Codex app-server for every Codex
@@ -80,7 +80,8 @@ public sealed partial class SharedAdapter(IAgentLauncher launcher, string agentI
                 _idle = null;
                 foreach (var key in _closing.Where(x => x.Value.IsCompleted).Select(x => x.Key).ToList()) _closing.Remove(key);
                 foreach (var key in _detached.Where(x => x.Value.Link.Exited.IsCompleted).Select(x => x.Key).ToList()) _detached.Remove(key);
-                if (_running is { } old && (old.Link.Exited.IsCompleted || old.TargetId != captured.TargetId))
+                var runtimeTag = launcher.RuntimeTag(agentId);
+                if (_running is { } old && (old.Link.Exited.IsCompleted || old.TargetId != captured.TargetId || old.RuntimeTag != runtimeTag))
                     _ = RetireLocked(old); // Stop is retained in _stopping.
                 if (nativeId is not null && _closing.TryGetValue(nativeId, out var closing)) wait = closing;
                 else if (nativeId is not null && _detached.TryGetValue(nativeId, out var detached) && detached != _running) wait = detached.Link.Exited;
@@ -115,7 +116,7 @@ public sealed partial class SharedAdapter(IAgentLauncher launcher, string agentI
                             }
                             ConfigTargetIdentity.Validate(launcher, captured.Descriptor, captured.Environment);
                             stages.Mark("initialize");
-                            running = _running = new RunningAdapter(link, init, new UpdateRouter(link.Client), captured.TargetId);
+                            running = _running = new RunningAdapter(link, init, new UpdateRouter(link.Client), captured.TargetId, runtimeTag);
                         }
                         catch { if (link is not null) await link.DisposeAsync(); throw; }
                     }

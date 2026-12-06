@@ -27,7 +27,8 @@ internal static class ReleaseCliUpdate
     {
         var pathInit = "PATH=$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH";
         var readCli = $"if command -v python3 >/dev/null 2>&1; then cli=$(python3 -I -c 'import json,sys; a=next((x for x in json.load(open(sys.argv[1])) if x.get(\"vendorFamily\")==sys.argv[2]),None); print((a or {{}}).get(\"cli\") or sys.argv[2])' {agentsFile} {cli.Family}); else cli=$(node -e \"{Configured}\" {agentsFile} {cli.Family}); fi";
-        var now = await shell.RunAsync(target, $"set -eu; {pathInit}; {readCli}; \"$cli\" --version || true", null, ct);
+        var versionPrefix = CliCommand.Supports(cli.Family) ? CliCommand.VersionShellPrefix(cli.Family) : "";
+        var now = await shell.RunAsync(target, $"set -eu; {pathInit}; {readCli}; {versionPrefix}\"$cli\" --version || true", null, ct);
         if (CliCommand.ReadVersion(cli.Family, now.Split('\n')[^1].Trim()) is { } found && CliVersion.Compare(found, cli.Version) != "update_available") return;
         var said = await shell.RunAsync(target, Command(cli, agentsFile), null, ct);
         var version = CliCommand.ReadVersion(cli.Family, said.Split('\n')[^1].Trim());
@@ -40,25 +41,27 @@ internal static class ReleaseCliUpdate
         if (!CliVersion.IsStable(cli.Version) || !CliCommand.Supports(cli.Family)) throw new CallFailed($"Can't update {cli.Family} to {cli.Version}.", "bad_args");
         var package = CliCommand.PackageOf(cli.Family);
         var brewCask = BuiltinProviderCatalog.TryGet(cli.Family, out var recipe) && recipe.SupportsHomebrew ? recipe.HomebrewCask : null;
+        var versionPrefix = CliCommand.VersionShellPrefix(cli.Family);
+        var selfUpdate = CliCommand.SelfUpdateShellCommand(cli.Family);
         string update;
         if (CliCommand.UpdatesItself(cli.Family))
         {
             update = string.IsNullOrEmpty(brewCask)
-                ? "\"$cli\" update >&2"
-                : $"resolved=$(python3 -I -c 'import os,shutil,sys; p=shutil.which(sys.argv[1]) or sys.argv[1]; print(os.path.realpath(p))' \"$cli\" 2>/dev/null || printf '%s' \"$cli\"); case \"$resolved\" in */Cellar/*|*/Caskroom/*|/opt/homebrew/*|/home/linuxbrew/*) brew upgrade --cask {brewCask} >&2 ;; *) \"$cli\" update >&2 ;; esac";
+                ? selfUpdate
+                : $"resolved=$(python3 -I -c 'import os,shutil,sys; p=shutil.which(sys.argv[1]) or sys.argv[1]; print(os.path.realpath(p))' \"$cli\" 2>/dev/null || printf '%s' \"$cli\"); case \"$resolved\" in */Cellar/*|*/Caskroom/*|/opt/homebrew/*|/home/linuxbrew/*) brew upgrade --cask {brewCask} >&2 ;; *) {selfUpdate} ;; esac";
         }
         else
         {
             update = $"resolved=$(python3 -I -c 'import os,shutil,sys; p=shutil.which(sys.argv[1]) or sys.argv[1]; print(os.path.realpath(p))' \"$cli\" 2>/dev/null || printf '%s' \"$cli\"); " +
                      $"case \"$resolved\" in " +
                      (string.IsNullOrEmpty(brewCask) ? "" : $"*/Cellar/*|*/Caskroom/*|/opt/homebrew/*|/home/linuxbrew/*) brew upgrade --cask {brewCask} >&2 ;; ") +
-                     "*/.codex/packages/standalone/*) \"$cli\" update >&2 ;; " +
+                     $"*/.codex/packages/standalone/*) {selfUpdate} ;; " +
                      $"*) command -v npm >/dev/null || {{ echo '{cli.Family} updates through npm, and npm is missing' >&2; exit 1; }}; " +
                      $"[ -f \"$(npm root -g)/{package}/package.json\" ] || {{ echo '{cli.Family} was not installed with npm: update it the way it was installed' >&2; exit 1; }}; " +
                      $"npm install --global --no-audit --no-fund {package}@{cli.Version} >&2 ;; esac";
         }
         var readCli = $"if command -v python3 >/dev/null 2>&1; then cli=$(python3 -I -c 'import json,sys; a=next((x for x in json.load(open(sys.argv[1])) if x.get(\"vendorFamily\")==sys.argv[2]),None); print((a or {{}}).get(\"cli\") or sys.argv[2])' {agentsFile} {cli.Family}); else cli=$(node -e \"{Configured}\" {agentsFile} {cli.Family}); fi";
-        return $"set -eu; PATH=$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH; {readCli}; {update}; \"$cli\" --version";
+        return $"set -eu; PATH=$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH; {readCli}; {update}; {versionPrefix}\"$cli\" --version";
     }
 }
 

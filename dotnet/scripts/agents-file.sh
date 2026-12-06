@@ -43,6 +43,15 @@ codex_cli=$(command -v codex || true)
 if [[ -z "$codex_cli" && -n "${HOME:-}" && -x "$HOME/.local/bin/codex" ]]; then
   codex_cli="$HOME/.local/bin/codex"
 fi
+muse_cli=$(command -v muse || true)
+if [[ -z "$muse_cli" ]]; then
+  for candidate in "${HOME:+$HOME/.local/bin/muse}" "/opt/homebrew/bin/muse" "/usr/local/bin/muse"; do
+    if [[ -n "$candidate" && -x "$candidate" ]]; then
+      muse_cli="$candidate"
+      break
+    fi
+  done
+fi
 
 # Resolve user-space managed Node LTS under <appHome>/runtimes/node/ first if >= 20 or when system node is missing / < 20.
 resolve_node() {
@@ -86,10 +95,9 @@ resolve_node() {
 }
 
 node_cli=$(resolve_node || true)
-
 # A launch that found an adapter missing asks only for a repair. When the entries this installer writes can all
 # still start, the missing one is not this installer's to put right, so nothing is fetched and the file is left alone.
-if [[ "${ASSEMBLY_REPAIR_ONLY:-}" == 1 ]] && ASSEMBLY_ANTIGRAVITY=$antigravity_cli python3 -I - "$out" <<'PY' 2>/dev/null
+if [[ "${ASSEMBLY_REPAIR_ONLY:-}" == 1 ]] && ASSEMBLY_ANTIGRAVITY=$antigravity_cli ASSEMBLY_MUSE=$muse_cli python3 -I - "$out" <<'PY' 2>/dev/null
 import json, os, sys
 agents = {agent["id"]: agent for agent in json.load(open(sys.argv[1], encoding="utf-8"))}
 want_env = os.environ.get("ASSEMBLY_WANT_PROVIDERS")
@@ -100,6 +108,9 @@ if want_env is None:
     if os.environ.get("ASSEMBLY_ANTIGRAVITY"):
         agy = agents.get("antigravity")
         if not agy or not os.path.exists(agy.get("command", "")): sys.exit(1)
+    if os.environ.get("ASSEMBLY_MUSE"):
+        muse = agents.get("muse")
+        if not muse or not os.path.exists(muse.get("command", "")): sys.exit(1)
 else:
     for name in ("claude", "codex"):
         if name in agents:
@@ -108,6 +119,9 @@ else:
     if "antigravity" in agents:
         agy = agents["antigravity"]
         if not os.path.exists(agy.get("command", "")): sys.exit(1)
+    if "muse" in agents:
+        muse = agents["muse"]
+        if not os.path.exists(muse.get("command", "")): sys.exit(1)
 PY
 then
   exit 0
@@ -117,7 +131,7 @@ fi
 # no CLI installed, or only built-in CLI providers like agy), materialize agents.json without downloading Node bundles or needing node.
 if [[ "${ASSEMBLY_WANT_PROVIDERS+x}" == "x" ]]; then
   if ASSEMBLY_CLAUDE=$claude_cli ASSEMBLY_CODEX=$codex_cli ASSEMBLY_ANTIGRAVITY=$antigravity_cli \
-     ASSEMBLY_PINNED_BUNDLES=${ASSEMBLY_PINNED_BUNDLES:-} \
+     ASSEMBLY_MUSE=$muse_cli ASSEMBLY_PINNED_BUNDLES=${ASSEMBLY_PINNED_BUNDLES:-} \
      python3 -I - "$out" "$bundle_root" <<'PY'
 import fcntl, hashlib, json, os, shutil, sys, tempfile
 out, root = sys.argv[1], os.path.realpath(sys.argv[2])
@@ -127,6 +141,7 @@ if want_raw == "detected":
     if os.environ.get("ASSEMBLY_CLAUDE"): want.add("claude")
     if os.environ.get("ASSEMBLY_CODEX"): want.add("codex")
     if os.environ.get("ASSEMBLY_ANTIGRAVITY"): want.add("antigravity")
+    if os.environ.get("ASSEMBLY_MUSE"): want.add("muse")
 else:
     want = {item.strip() for item in want_raw.split(",") if item.strip()}
 
@@ -147,17 +162,18 @@ try:
     if "claude" in effective or "codex" in effective:
         sys.exit(42)
     generated = {}
-    if "antigravity" in effective:
-        old = next((a for a in current if a.get("id") == "antigravity"), None)
-        agy_cli = os.environ.get("ASSEMBLY_ANTIGRAVITY") or (old.get("cli") if old else None) or (old.get("command") if old else None)
-        if agy_cli:
-            entry = {"id": "antigravity", "vendorFamily": "antigravity", "name": "Antigravity", "command": agy_cli, "args": ["acp"], "env": {}, "cli": agy_cli}
-            if old:
-                for k, v in old.items():
-                    if k not in {"id", "vendorFamily", "name", "command", "args", "env"}:
-                        entry[k] = v
-            generated["antigravity"] = entry
-    agents = [generated.get(a.get("id"), a) for a in current if a.get("id") != "antigravity" or "antigravity" in generated]
+    for bid, bname, benv in (("antigravity", "Antigravity", "ASSEMBLY_ANTIGRAVITY"), ("muse", "Muse", "ASSEMBLY_MUSE")):
+        if bid in effective:
+            old = next((a for a in current if a.get("id") == bid), None)
+            bcli = os.environ.get(benv) or (old.get("cli") if old else None) or (old.get("command") if old else None)
+            if bcli:
+                entry = {"id": bid, "vendorFamily": bid, "name": bname, "command": bcli, "args": ["acp"], "env": {}, "cli": bcli}
+                if old:
+                    for k, v in old.items():
+                        if k not in {"id", "vendorFamily", "name", "command", "args", "env"}:
+                            entry[k] = v
+                generated[bid] = entry
+    agents = [generated.get(a.get("id"), a) for a in current if a.get("id") not in ("antigravity", "muse") or a.get("id") in generated]
     for k, v in generated.items():
         if k not in prior_ids:
             agents.append(v)
@@ -423,7 +439,7 @@ if [[ -z "$node_cli" ]]; then
   exit 1
 fi
 ASSEMBLY_NODE=$node_cli ASSEMBLY_CLAUDE=$claude_cli ASSEMBLY_CODEX=$codex_cli \
-  ASSEMBLY_ANTIGRAVITY=$antigravity_cli \
+  ASSEMBLY_ANTIGRAVITY=$antigravity_cli ASSEMBLY_MUSE=$muse_cli \
   ASSEMBLY_PINNED_BUNDLES=${ASSEMBLY_PINNED_BUNDLES:-} \
   ASSEMBLY_ADAPTERS=$bundle ASSEMBLY_USER_MCP=${ASSEMBLY_USER_MCP:-off} \
   ASSEMBLY_CLAUDEAI_MCP=${ASSEMBLY_CLAUDEAI_MCP:-off} python3 -I - "$out" "$bundle_root" "$bundle" "${stage:-}" "${final_bundle:-}" <<'PY'
@@ -549,6 +565,7 @@ try:
         if os.environ.get("ASSEMBLY_CLAUDE"): want.add("claude")
         if os.environ.get("ASSEMBLY_CODEX"): want.add("codex")
         if os.environ.get("ASSEMBLY_ANTIGRAVITY"): want.add("antigravity")
+        if os.environ.get("ASSEMBLY_MUSE"): want.add("muse")
     else:
         want = {item.strip() for item in want_env.split(",") if item.strip()}
     def include_builtin(name):
@@ -569,11 +586,17 @@ try:
             {"id": "codex", "vendorFamily": "codex", "name": "Codex", "command": node,
              "args": [os.path.join(adapters, "node_modules/@agentclientprotocol/codex-acp/dist/index.js")], "env": {"CODEX_CONFIG": json.dumps(codex)}}
         )
+    if (muse := os.environ.get("ASSEMBLY_MUSE")) and include_builtin("muse"):
+        generated.append(
+            {"id": "muse", "vendorFamily": "muse", "name": "Muse", "command": muse,
+             "args": ["acp"], "env": {}, "cli": muse}
+        )
     installer_fields = {"id", "vendorFamily", "name", "command", "args", "env"}
     installer_env = {
         "antigravity": set(),
         "codex": {"CODEX_CONFIG"},
         "claude": {"CLAUDE_CODE_ENABLE_TODO_TOOLS", "CLAUDE_CODE_ENTRYPOINT", "ENABLE_CLAUDEAI_MCP_SERVERS"},
+        "muse": set(),
     }
     for agent in generated:
         old = prior.get(agent["id"])

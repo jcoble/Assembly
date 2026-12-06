@@ -346,6 +346,25 @@ export async function uninstallProvider(
   return await socketClient.call('providers', 'uninstall', args, options);
 }
 
+export type ProviderProxyMode = 'off' | 'auto' | 'ssh' | 'tailscale';
+
+export type ProviderProxyTransport = 'none' | 'tailscale' | 'ssh';
+
+export interface ProviderProxyStatusDto {
+  machine: string;
+  provider: string;
+  mode: ProviderProxyMode;
+  activeTransport: ProviderProxyTransport;
+  active: boolean;
+  isRemote: boolean;
+  tailscaleInstalled: boolean;
+  tailscaleRunning: boolean;
+  tailscaleIp?: string | null;
+  tailscaleExitNode?: string | null;
+  lastError?: string | null;
+  lastErrorCode?: string | null;
+}
+
 /** Subscribes to the .NET `provider_runtime` topic for a machine. */
 export function subscribeProviderRuntime(
   machine: string,
@@ -387,6 +406,20 @@ export async function saveProviderRuntime(
   options: { signal?: AbortSignal } = {}
 ): Promise<ProviderRuntimeDto> {
   return await socketClient.call<ProviderRuntimeDto>('providers', 'runtimeSave', args, options);
+}
+
+export async function readProviderProxyStatus(
+  args: { machine: string; provider: string },
+  options: { signal?: AbortSignal; key?: string } = {}
+): Promise<ProviderProxyStatusDto> {
+  return await socketClient.call<ProviderProxyStatusDto>('providers', 'proxyStatus', args, options);
+}
+
+export async function saveProviderProxyMode(
+  args: { machine: string; provider: string; mode: ProviderProxyMode },
+  options: { signal?: AbortSignal } = {}
+): Promise<ProviderProxyStatusDto> {
+  return await socketClient.call<ProviderProxyStatusDto>('providers', 'proxySave', args, options);
 }
 
 export async function probeCustomProvider(

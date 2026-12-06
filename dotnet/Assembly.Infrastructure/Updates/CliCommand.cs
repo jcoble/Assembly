@@ -21,7 +21,6 @@ internal sealed class CliCommand(TimeProvider time)
     internal static readonly TimeSpan ProbeTimeout = TimeSpan.FromSeconds(20);
     internal static readonly TimeSpan InstallTimeout = TimeSpan.FromMinutes(10);
     private static readonly UTF8Encoding Utf8 = new(false, true);
-
     internal static bool Supports(string? family) => BuiltinProviderCatalog.TryGet(family, out _);
     internal static string PackageOf(string family) =>
         BuiltinProviderCatalog.TryGet(family, out var recipe) && recipe.NpmPackage is { } pkg ? pkg : "";
@@ -30,6 +29,12 @@ internal sealed class CliCommand(TimeProvider time)
     internal static bool UpdatesItself(string family) =>
         BuiltinProviderCatalog.TryGet(family, out var recipe) &&
         (string.IsNullOrEmpty(recipe.NpmPackage) || recipe.NativeManagerName == "native");
+
+    internal static string VersionShellPrefix(string family) =>
+        BuiltinProviderCatalog.TryGet(family, out var recipe) ? recipe.VersionShellPrefix ?? "" : "";
+
+    internal static string SelfUpdateShellCommand(string family) =>
+        BuiltinProviderCatalog.TryGet(family, out var recipe) ? recipe.SelfUpdateShellCommand ?? "\"$cli\" update >&2" : "\"$cli\" update >&2";
 
     /// <summary>The version in what <c>--version</c> printed, or null when it isn't this CLI's stable answer.</summary>
     internal static string? ReadVersion(string family, string output)
@@ -46,7 +51,10 @@ internal sealed class CliCommand(TimeProvider time)
             return null;
         var middle = output[recipe.VersionPrefix.Length..(output.Length - recipe.VersionSuffix.Length)].Trim();
         if (recipe.TrailingParentheticalVersion && middle.IndexOf(" (", StringComparison.Ordinal) is > 0 and var paren)
+        {
+            if (!middle.EndsWith(')') || middle.IndexOfAny(['\r', '\n']) >= 0) return null;
             middle = middle[..paren].Trim();
+        }
         return CliVersion.IsStable(middle) ? middle : null;
     }
 
@@ -161,7 +169,17 @@ internal sealed class CliCommand(TimeProvider time)
                     return new(before.Version, before.Version, false, $"Already up to date ({before.Version}).");
                 var executable = Resolve(descriptor.Cli ?? recipe.CliBinaryName, recipe.CliBinaryName, environment)
                     ?? throw UpdateFailure("cli_missing", "CLI executable is missing.");
-                await ReadAsync(executable, ["update"], environment, stop.Token, UpdateStdoutLimit, UpdateStderrLimit, "CLI update failed.");
+                var updateArgs = recipe.UpdateArgs ?? ["update"];
+                var updateEnv = MergeEnvironment(environment, recipe.UpdateEnv);
+                try
+                {
+                    await ReadAsync(executable, updateArgs, updateEnv, stop.Token, UpdateStdoutLimit, UpdateStderrLimit, "CLI update failed.");
+                }
+                catch (CallFailed error) when (error.Reason == "nonzero_exit" && recipe.FallbackUpdateEnv is not null)
+                {
+                    await ReadAsync(executable, recipe.FallbackUpdateArgs ?? [], MergeEnvironment(environment, recipe.FallbackUpdateEnv),
+                        stop.Token, UpdateStdoutLimit, UpdateStderrLimit, "CLI update failed.");
+                }
             }
             else
             {
@@ -215,12 +233,18 @@ internal sealed class CliCommand(TimeProvider time)
 
     private static IReadOnlyDictionary<string, string> WithProbeVars(BuiltinProviderRecipe recipe, IReadOnlyDictionary<string, string> environment)
     {
-        if (string.IsNullOrEmpty(recipe.ProbeDisableEnvVar) || environment.ContainsKey(recipe.ProbeDisableEnvVar))
+        var hasDisableVar = !string.IsNullOrEmpty(recipe.ProbeDisableEnvVar) && !environment.ContainsKey(recipe.ProbeDisableEnvVar);
+        var hasProbeEnv = recipe.ProbeEnv is { Count: > 0 };
+        if (!hasDisableVar && !hasProbeEnv)
             return environment;
-        var copy = new Dictionary<string, string>(environment, ConfigTargetIdentity.EnvironmentComparer)
+        var copy = new Dictionary<string, string>(environment, ConfigTargetIdentity.EnvironmentComparer);
+        if (hasDisableVar)
+            copy[recipe.ProbeDisableEnvVar!] = "true";
+        if (hasProbeEnv)
         {
-            [recipe.ProbeDisableEnvVar] = "true"
-        };
+            foreach (var (key, value) in recipe.ProbeEnv!)
+                copy[key] = value;
+        }
         return copy;
     }
 
@@ -345,6 +369,16 @@ internal sealed class CliCommand(TimeProvider time)
             output.Write(buffer, 0, count);
         }
         return output.ToArray();
+    }
+
+    private static IReadOnlyDictionary<string, string> MergeEnvironment(
+        IReadOnlyDictionary<string, string> environment,
+        IReadOnlyDictionary<string, string>? overrides)
+    {
+        if (overrides is null || overrides.Count == 0) return environment;
+        var merged = new Dictionary<string, string>(environment, ConfigTargetIdentity.EnvironmentComparer);
+        foreach (var (key, value) in overrides) merged[key] = value;
+        return merged;
     }
 
     private static CallFailed Failure(string reason) => new("CLI check unavailable.", reason);

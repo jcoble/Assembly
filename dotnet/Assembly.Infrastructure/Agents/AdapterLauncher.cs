@@ -3,12 +3,14 @@ using Assembly.Application.Common.Agents;
 using Assembly.Application.Common.Calls;
 using Assembly.Application.Common.Security;
 using Assembly.Infrastructure.Agents.OpenAi;
+using Assembly.Infrastructure.Remote.Forwarding;
 using Assembly.Infrastructure.Transcript;
 
 namespace Assembly.Infrastructure.Agents;
 
 /// <summary>Starts configured ACP adapters; session checkout preparation belongs to the Engine.</summary>
-public sealed partial class AdapterLauncher(IReadOnlyList<AgentDescriptor> agents, string checkouts, IPermissionPolicy permissions) : IAgentLauncher
+public sealed partial class AdapterLauncher(IReadOnlyList<AgentDescriptor> agents, string checkouts, IPermissionPolicy permissions,
+    RuntimeProxyRegistry? proxyRegistry = null) : IAgentLauncher
 {
     private sealed record OpenAiRuntimeBinding(
         ISecretStore Secrets,
@@ -19,6 +21,17 @@ public sealed partial class AdapterLauncher(IReadOnlyList<AgentDescriptor> agent
     private OpenAiRuntimeBinding? _openAi;
 
     public IReadOnlyList<AgentDescriptor> Agents => agents.ToArray();
+
+    public string RuntimeTag(string agentId) => proxyRegistry?.RuntimeTag(agentId) ?? "";
+
+    public void ApplyRuntimeEnvironment(string agentId, IDictionary<string, string?> environment)
+    {
+        if (proxyRegistry?.GetActiveLease(agentId) is not { } lease) return;
+        environment["HTTPS_PROXY"] = lease.ProxyUrl;
+        environment["https_proxy"] = lease.ProxyUrl;
+        environment["ALL_PROXY"] = lease.ProxyUrl;
+        environment["all_proxy"] = lease.ProxyUrl;
+    }
 
     /// <summary>Binds secret storage and session persistence for in-process OpenAI-compatible ACP links.</summary>
     internal void BindOpenAiRuntime(ISecretStore secrets, string home, HttpClient? http = null, TimeProvider? time = null) =>

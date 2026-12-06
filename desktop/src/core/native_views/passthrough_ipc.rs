@@ -136,6 +136,11 @@ pub enum HybridIpcMessage {
     OpenExternalUrl { url: String },
     /// Sent by SvelteKit when an in-app provider sign-in finishes so an open GPUI draft refreshes its models.
     ProviderSignedIn,
+    /// Retries the latest owner prompt on the active session after the opt-in US proxy is enabled.
+    RetryRegionBlockedPrompt {
+        #[serde(default)]
+        session_id: Option<String>,
+    },
     /// Sent by SvelteKit when providers are added, edited, removed, or re-keyed so an open GPUI draft reloads its agent list.
     ProvidersChanged,
     /// Sent by SvelteKit after the unified Project Setup modal creates/adds a project.

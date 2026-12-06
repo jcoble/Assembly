@@ -56,6 +56,21 @@
   let busy = $state(false);
   let actionError = $state('');
   let copiedCommand = $state(false);
+  let proxyFocusMachine = $state<string | null>(null);
+
+  function openProxyForMachine(machineName?: string | null): void {
+    const candidate =
+      (machineName && entry.hosts.find((h) => h.machineName === machineName && !h.isLocal)) ??
+      entry.hosts.find((h) => !h.isLocal && h.state === 'region_blocked') ??
+      entry.hosts.find((h) => !h.isLocal && h.isInstalled) ??
+      null;
+    if (entry.supportsProxy && candidate) {
+      proxyFocusMachine = candidate.machineName;
+      if (!expanded) onToggleExpand?.();
+      return;
+    }
+    workbenchNavigationStore.openFullFrame('settings', 'connections');
+  }
 
   const customBadgeLabel = $derived.by(() => {
     if (entry.isApiKey) return 'API key';
@@ -136,7 +151,7 @@
       return;
     }
     if (cta.kind === 'enable_proxy') {
-      workbenchNavigationStore.openFullFrame('settings', 'connections');
+      openProxyForMachine(cta.machineName);
       return;
     }
 
@@ -392,7 +407,7 @@
               <Button
                 variant="secondary"
                 size="xs"
-                onclick={() => workbenchNavigationStore.openFullFrame('settings', 'connections')}
+                onclick={() => openProxyForMachine(null)}
               >
                 Enable US Proxy &amp; Retry
               </Button>
@@ -444,7 +459,13 @@
   {/if}
 
   {#if expanded}
-    <ProviderPowerDrawer {entry} {onEditCustom} {onRemoveCustom} {onUninstall} />
+    <ProviderPowerDrawer
+      {entry}
+      focusMachine={proxyFocusMachine}
+      {onEditCustom}
+      {onRemoveCustom}
+      {onUninstall}
+    />
   {/if}
 </div>
 

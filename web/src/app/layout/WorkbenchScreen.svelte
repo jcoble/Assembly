@@ -16,7 +16,7 @@
   import { workflowRunStore } from '@/entities/workflow-run';
   import { createSessionOverrideInvalidator } from '@/features/other-project-picker';
   import { ProjectSetupDialog } from '@/features/project-setup';
-  import { ProviderSignInModal } from '@/features/provider-auth';
+  import { ProviderSignInModal, UsProxyPromptModal } from '@/features/provider-auth';
   import {
     AddMachineModal,
     RemoteConnections,
@@ -529,6 +529,7 @@
 {/if}
 
 <ProviderSignInModal />
+<UsProxyPromptModal />
 <AddMachineModal />
 
 <style>

@@ -447,6 +447,7 @@ public sealed partial class DesktopBackend
         await _providerRuntimeSubscriptions.DisposeAsync();
         await _routedTerminals.DisposeAsync();
         await _signInRelay.DisposeAsync();
+        await DisposeUsProxyAsync();
         await _connections.DisposeAsync();
         await _machinesFeature.DisposeAsync();
         await _terminals.DisposeAsync();

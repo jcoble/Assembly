@@ -38,6 +38,7 @@ use crate::features::sessions::new_session_form::NewSessionForm;
 mod draft;
 #[path = "hybrid_frame_links.rs"]
 mod links;
+pub(crate) use links::push_open_provider_proxy_prompt;
 use links::{
     dispatch_open_external_url, push_chat_focused, push_open_diff, push_open_file, push_open_need,
     push_open_new_project, push_open_provider_settings, push_open_url, push_selected_session,
@@ -182,7 +183,7 @@ impl HybridFrame {
             &chat,
             window,
             |frame, _, _: &NewThreadRequested, window, cx| {
-                frame.show_new_session(None, window, cx);
+                frame.show_new_session(None, None, window, cx);
             },
         );
         let _release = cx.on_release(|frame, cx| {
@@ -310,6 +311,12 @@ impl HybridFrame {
                         frame
                             .chat
                             .update(cx, |pane, cx| pane.refresh_empty_providers(cx));
+                    }
+                    HybridIpcMessage::RetryRegionBlockedPrompt { session_id } => {
+                        SharedWebView::focus_parent(cx);
+                        frame.chat.update(cx, |pane, cx| {
+                            pane.retry_latest_failed_prompt(session_id.as_deref(), window, cx);
+                        });
                     }
                     HybridIpcMessage::ProvidersChanged => {
                         // Reload the open draft's agent list and empty-pane readiness so added, edited, or removed providers appear without restarting.

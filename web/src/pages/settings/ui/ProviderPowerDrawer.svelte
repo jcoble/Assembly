@@ -30,17 +30,19 @@
     UnifiedProviderHost
   } from '../model/unifiedProviders';
   import ProviderComponentsSection from './ProviderComponentsSection.svelte';
+  import ProviderProxySection from './ProviderProxySection.svelte';
   import ProviderRuntimeSection from './ProviderRuntimeSection.svelte';
   import type { ProviderUninstallRequest } from './ProviderUninstallModal.svelte';
 
   interface Props {
     entry: UnifiedProviderEntry;
+    focusMachine?: string | null;
     onEditCustom?: (entry: UnifiedProviderEntry, host: UnifiedProviderHost, focusKey: boolean) => void;
     onRemoveCustom?: (entry: UnifiedProviderEntry, host: UnifiedProviderHost) => void;
     onUninstall?: (request: ProviderUninstallRequest) => void;
   }
 
-  let { entry, onEditCustom, onRemoveCustom, onUninstall }: Props = $props();
+  let { entry, focusMachine = null, onEditCustom, onRemoveCustom, onUninstall }: Props = $props();
 
   const scope = createAbortScope();
   $effect(() => untrack(() => () => scope.dispose()));
@@ -54,7 +56,7 @@
   );
 
   const selectedRuntimeHost = $derived<UnifiedProviderHost | null>(
-    runtimeCandidateHosts.find((host) => host.machineName === runtimeMachineKey) ??
+    runtimeCandidateHosts.find((host) => host.machineName === (runtimeMachineKey ?? focusMachine)) ??
       runtimeCandidateHosts.find((host) => host.isInstalled) ??
       runtimeCandidateHosts[0] ??
       null
@@ -327,7 +329,13 @@
                 <Button
                   variant="secondary"
                   size="xs"
-                  onclick={() => workbenchNavigationStore.openFullFrame('settings', 'connections')}
+                  onclick={() => {
+                    if (!host.isLocal && entry.supportsProxy) {
+                      runtimeMachineKey = host.machineName;
+                    } else {
+                      workbenchNavigationStore.openFullFrame('settings', 'connections');
+                    }
+                  }}
                 >
                   Enable US Proxy
                 </Button>
@@ -478,6 +486,14 @@
           customPathMissing={selectedRuntimeHost.state === 'custom_path_missing'}
           onResetCustomPath={() => handleRepairHost(selectedRuntimeHost, 'all', true)}
         />
+        {#if !selectedRuntimeHost.isLocal && entry.supportsProxy}
+          <ProviderProxySection
+            machine={selectedRuntimeHost.engineMachine}
+            machineLabel={selectedRuntimeHost.label}
+            provider={entry.id}
+            providerName={entry.name}
+          />
+        {/if}
         <ProviderComponentsSection {entry} host={selectedRuntimeHost} />
       {:else if selectedRuntimeHost.state === 'installing'}
         <p class="text-[12px] text-[var(--color-text-3)]">

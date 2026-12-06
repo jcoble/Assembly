@@ -9,7 +9,7 @@
     sessionInspectedTargetStore,
     sessionSelectionStore
   } from '@/entities/session';
-  import { providerSignInModalStore } from '@/features/provider-auth';
+  import { providerSignInModalStore, usProxyPromptModalStore } from '@/features/provider-auth';
   import { githubRepositorySlug } from '@/pages/pull-requests';
   import { socketConnectionStore } from '@/shared/api';
   import { appSettingsStore, preferencesStore } from '@/shared/config';
@@ -46,6 +46,22 @@
         providerName: event.providerName,
         providerTargetId: event.providerTargetId,
         accountContext: event.accountContext,
+        icon: matchedAgent?.icon ?? null
+      });
+      return;
+    }
+    if (event.type === 'openProviderProxyPrompt') {
+      const matchedAgent = Object.values(providerDirectoryStore.agentsByMachine)
+        .flat()
+        .find((agent) => agent.id === event.provider);
+      const machineId = event.machine ?? socketConnectionStore.localEngineMachine ?? 'local';
+      usProxyPromptModalStore.open({
+        sessionId: event.sessionId,
+        machine: machineId,
+        machineLabel: event.machineLabel,
+        isRemote: event.isRemote,
+        provider: event.provider,
+        providerName: matchedAgent?.name ?? event.provider,
         icon: matchedAgent?.icon ?? null
       });
       return;

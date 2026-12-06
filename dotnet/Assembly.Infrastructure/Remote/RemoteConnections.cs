@@ -379,7 +379,12 @@ internal sealed partial class RemoteConnections : IAsyncDisposable
                         var mirror = new EngineMirror(remote, _writer, TimeProvider.System, _log, _mirrored);
                         var cli = new CliRefresh();
                         lock (_gate) _cliRefresh[name] = cli;
-                        mirror.CaughtUp += () => { RequestCliLocator(name, remote, mirror, capturedProfile!, cli); RemoteCaughtUp?.Invoke(name); };
+                        mirror.CaughtUp += () =>
+                        {
+                            RequestCliLocator(name, remote, mirror, capturedProfile!, cli);
+                            RemoteCaughtUp?.Invoke(name);
+                            MachineReady?.Invoke(name);
+                        };
                         _active[name] = (remote, mirror, tunnel, scoped, opened.Config with { Name = name }, profile);
                         tunnel = null;
                         _machines.Set(remote);
@@ -423,6 +428,7 @@ internal sealed partial class RemoteConnections : IAsyncDisposable
 
     private async Task CleanupAsync(string name)
     {
+        MachineDisconnected?.Invoke(name);
         _historySync?.PauseMachine(name);
         try { await _feature.StopProbesAsync(name); }
         finally

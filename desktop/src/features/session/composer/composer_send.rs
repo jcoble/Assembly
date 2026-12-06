@@ -57,6 +57,46 @@ impl Composer {
         self.submit(session, request, typed, attached, window, cx);
     }
 
+    /// Submits a previously sent prompt text (such as retrying a region-blocked turn after enabling the US proxy)
+    /// without clearing or altering whatever draft is currently in the composer box.
+    pub fn submit_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.operational() || self.locked.is_some() || self.offline.is_some() {
+            return;
+        }
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        let (typed, references) = Attachment::split_lines(&text);
+        if typed.trim().is_empty() && references.is_empty() {
+            return;
+        }
+        let attachment_ids: Vec<String> =
+            references.iter().map(|(path, _, _)| path.clone()).collect();
+        let attached: Vec<Attachment> = references
+            .into_iter()
+            .map(|(path, name, _)| {
+                self.attached += 1;
+                Attachment {
+                    id: self.attached,
+                    name: name.into(),
+                    size: 0,
+                    state: AttachmentState::Saved { path },
+                    preview: None,
+                }
+            })
+            .collect();
+        self.error = None;
+        self.named += 1;
+        let ms = chrono::Utc::now().timestamp_millis();
+        let request = PromptRequest {
+            text,
+            client_id: format!("{ms}-{}-{}", std::process::id(), self.named),
+            attachment_ids,
+            epoch: None,
+        };
+        self.submit(session, request, typed, attached, window, cx);
+    }
+
     /// Retries a failed prompt's captured payload while preserving any new draft.
     pub fn retry_pending(&mut self, client_id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if !self.operational() {

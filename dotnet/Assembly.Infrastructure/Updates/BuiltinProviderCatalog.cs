@@ -34,7 +34,14 @@ internal sealed record BuiltinProviderRecipe(
     IReadOnlyList<string> SafeUninstallDirs,
     IReadOnlyList<string> SafeOptionalWipeFiles,
     string? ProbeDisableEnvVar = null,
-    IReadOnlyDictionary<string, string>? StaticEnv = null)
+    IReadOnlyDictionary<string, string>? StaticEnv = null,
+    IReadOnlyDictionary<string, string>? ProbeEnv = null,
+    IReadOnlyList<string>? UpdateArgs = null,
+    IReadOnlyDictionary<string, string>? UpdateEnv = null,
+    IReadOnlyList<string>? FallbackUpdateArgs = null,
+    IReadOnlyDictionary<string, string>? FallbackUpdateEnv = null,
+    string? VersionShellPrefix = null,
+    string? SelfUpdateShellCommand = null)
 {
     internal string? ShortAdapterName => AdapterName is null ? null : AdapterName.Split('/')[^1];
     internal string? PackageRelativeEntrypoint =>
@@ -244,7 +251,54 @@ internal static class BuiltinProviderCatalog
                     "~/.gemini/antigravity-cli/oauth_creds.json",
                     "~/.antigravity/auth.json"
                 ],
-                ProbeDisableEnvVar: "AGY_CLI_DISABLE_AUTO_UPDATE")
+                ProbeDisableEnvVar: "AGY_CLI_DISABLE_AUTO_UPDATE"),
+            new(
+                Id: "muse",
+                Name: "Muse",
+                Icon: ProviderGlyph.Of("muse"),
+                SortOrder: 4,
+                HasExternalAdapter: false,
+                AdapterKind: "builtin_cli",
+                AdapterName: null,
+                CliBinaryName: "muse",
+                NpmPackage: null,
+                HomebrewCask: null,
+                SupportsHomebrew: false,
+                UpdatesItself: true,
+                SupportsProxy: true,
+                InstallScriptUrl: "https://dev.meta.ai/install.sh",
+                InstallShell: "bash",
+                VersionPrefix: "Muse Code ",
+                VersionSuffix: "",
+                TrailingParentheticalVersion: true,
+                EstimatedDownloadMb: 450,
+                EstimatedAdapterDownloadMb: 0,
+                InstallSummary: "Installs Muse CLI with built-in ACP server",
+                KeptConfigNote: "~/.config/muse & ~/.local/share/muse chat history",
+                LaunchArgs: ["acp"],
+                StandalonePathMarkers: ["/.local/bin/muse", "/.local/share/muse/"],
+                NativeManagerName: "standalone",
+                SafeUninstallBinaries: ["~/.local/bin/muse"],
+                SafeUninstallDirs: ["~/.local/share/muse/runtime"],
+                SafeOptionalWipeFiles: ["~/.config/muse/auth.json"],
+                ProbeEnv: new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["MUSE_NO_AUTO_UPDATE"] = "1"
+                },
+                UpdateArgs: ["--version"],
+                UpdateEnv: new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["MUSE_SYNC_UPDATE"] = "1",
+                    ["MUSE_NO_AUTO_UPDATE"] = "0"
+                },
+                FallbackUpdateArgs: [],
+                FallbackUpdateEnv: new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["MUSE_LAUNCHER_INSTALL"] = "1",
+                    ["MUSE_NO_AUTO_UPDATE"] = "0"
+                },
+                VersionShellPrefix: "MUSE_NO_AUTO_UPDATE=1 ",
+                SelfUpdateShellCommand: "MUSE_SYNC_UPDATE=1 MUSE_NO_AUTO_UPDATE=0 \"$cli\" --version >&2 || MUSE_LAUNCHER_INSTALL=1 MUSE_NO_AUTO_UPDATE=0 \"$cli\" >&2")
         ];
         return recipes.ToDictionary(r => r.Id, StringComparer.Ordinal);
     }
