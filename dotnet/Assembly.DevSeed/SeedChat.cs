@@ -72,12 +72,12 @@ public sealed class SeedChat(string key, string provider, string project, string
     public SeedChat Plan(params (string Text, string Status)[] items) => Step(c =>
         Add(c, c.Run, c.Run + ":plan", RowKind.Plan, new PlanPayload(items.Select(item => new PlanItem(item.Text, item.Status)).ToArray())));
 
-    public SeedChat Read(string path, string contents) => Tool("Read", "read", "Read " + path, path, null, new(ItemId: "", Output: contents, Path: null));
+    public SeedChat Read(string path, string contents) => Tool("Read", "read", path, path, null, new(ItemId: "", Output: contents, Path: null));
     public SeedChat Find(string pattern, string results) => Tool("Grep", "search", "Search for " + pattern, null, null, new(ItemId: "", Input: JsonSerializer.Serialize(new { pattern }), Output: results));
     public SeedChat Run(string command, string output, bool failed = false) =>
         Tool("Bash", "execute", command, null, null, new(ItemId: "", Input: JsonSerializer.Serialize(new { command }), Output: output), failed ? "failed" : "completed");
     public SeedChat Edit(string path, string diff) =>
-        Tool("Edit", "edit", "Edit " + path, path, Count(diff), new(ItemId: "", Diff: diff, Path: null));
+        Tool("Edit", "edit", path, path, Count(diff), new(ItemId: "", Diff: diff, Path: null));
 
     /// <summary>An approval that was answered, with its command having run.</summary>
     public SeedChat Approved(string title, string command, string output) => Ask(title, command, "answered", "allow_once").Run(command, output);

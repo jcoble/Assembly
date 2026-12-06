@@ -6,7 +6,7 @@ import { mkdtempSync, mkdirSync, readdirSync, writeFileSync, symlinkSync, rmSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseArgs, profileFor, safePath, seedIfEmpty, seedMarker, takeLauncherLock, waitForOwnedClose } from './seed-dev.ts';
+import { freshProfileFor, parseArgs, profileFor, safePath, seedIfEmpty, seedMarker, takeLauncherLock, waitForOwnedClose, worktreeProfileId } from './seed-dev.ts';
 
 const worktree = (root: string) => {
   mkdirSync(join(root, 'desktop')); mkdirSync(join(root, 'dotnet', 'Assembly.Desktop'), { recursive: true });
@@ -51,7 +51,13 @@ test('profile follows exact launcher identity and rejects symlink/traversal', ()
     mkdirSync(join(root, 'desktop')); mkdirSync(join(root, 'dotnet', 'Assembly.Desktop'), { recursive: true });
     writeFileSync(join(root, 'desktop', 'Cargo.toml'), ''); writeFileSync(join(root, 'dotnet', 'Assembly.Desktop', 'Assembly.Desktop.csproj'), '');
     const value = profileFor(root, root);
-    assert.equal(value.home, join(root, 'assembly-dev', 'worktrees', `${root.split('/').at(-1)}-${createHash('sha256').update(root).digest('hex').slice(0, 16)}`));
+    assert.equal(value.home, join(root, '.assembly-profile'));
+    assert.equal(freshProfileFor(root, root).home, join(root, '.assembly-profile-fresh'));
+    const profileId = worktreeProfileId(root);
+    const expectedHash = createHash('sha256').update(root).digest('hex').slice(0, 16);
+    assert.equal(profileId.hash, expectedHash);
+    assert.equal(profileId.id, `${root.split('/').at(-1)}-${expectedHash}`);
+    assert.ok(Number.isInteger(profileId.offset) && profileId.offset >= 0 && profileId.offset < 9000);
     symlinkSync(root, join(root, 'alias'));
     assert.throws(() => profileFor(join(root, 'alias'), root), /Symlink/);
     assert.throws(() => safePath(root + '/../x', false), /traversal/);

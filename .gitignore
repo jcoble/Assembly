@@ -9,3 +9,5 @@ obj/
 .vscode/
 .idea/
 .lane
+.assembly-profile/
+.assembly-profile-fresh/

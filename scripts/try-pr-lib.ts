@@ -1,14 +1,28 @@
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { accessSync, constants, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { accessSync, constants, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { hardContract } from './dev-remote-identity.ts';
-import { profileFor, safePath } from './seed-dev.ts';
+import { FRESH_PROFILE_DIR_NAME, PROFILE_DIR_NAME, safePath, seedMarker, worktreeProfileId } from './seed-dev.ts';
+import { PREVIEW_STATE_FILE, PREVIEW_WEB_LOCK_FILE, isSchemaFile } from './try-pr-git.ts';
 
-export const PREVIEW_STATE_FILE = '.preview-state.json';
-export const PREVIEW_WEB_LOCK_FILE = '.preview-web-lock';
+export {
+  FRESH_PROFILE_DIR_NAME,
+  PROFILE_DIR_NAME,
+};
+export {
+  PREVIEW_STATE_FILE,
+  PREVIEW_WEB_LOCK_FILE,
+  checkoutPreviewBranch,
+  ensureProfileGitExclude,
+  hasSchemaChangeBetween,
+  isSchemaFile,
+  mergePrCommits,
+  recoverPreviewWorktree,
+  resolveMainRepo,
+} from './try-pr-git.ts';
 
 export type PreviewState = {
   prs: number[];
@@ -41,10 +55,10 @@ export type DbAction = 'wipe-fresh' | 'reseed' | 'keep';
 
 export type ParsedCommand =
   | { kind: 'help' }
-  | { kind: 'prs'; prs: number[]; release: boolean; fresh: boolean; keepDb: boolean; dryRun: boolean }
-  | { kind: 'branch'; branch: string; release: boolean; fresh: boolean; keepDb: boolean; dryRun: boolean }
-  | { kind: 'ready'; release: boolean; fresh: boolean; keepDb: boolean; dryRun: boolean }
-  | { kind: 'pull'; release?: boolean; fresh: boolean; keepDb: boolean; dryRun: boolean }
+  | { kind: 'prs'; prs: number[]; release: boolean; seed: boolean; fresh: boolean; keepDb: boolean; dryRun: boolean }
+  | { kind: 'branch'; branch: string; release: boolean; seed: boolean; fresh: boolean; keepDb: boolean; dryRun: boolean }
+  | { kind: 'ready'; release: boolean; seed: boolean; fresh: boolean; keepDb: boolean; dryRun: boolean }
+  | { kind: 'pull'; release?: boolean; seed: boolean; fresh: boolean; keepDb: boolean; dryRun: boolean }
   | { kind: 'adopt'; lane: string; dryRun: boolean }
   | { kind: 'note'; pr: number; feedback: string; shot?: string }
   | { kind: 'status' }
@@ -131,24 +145,29 @@ export function parseTryPrArgs(argv: string[]): ParsedCommand {
   }
   if (first === 'pull') {
     let release: boolean | undefined;
+    let seed = false;
     let fresh = false;
-    let keepDbExplicit = false;
+    let keepDb = false;
     let dryRun = false;
     for (const arg of rest) {
       if (arg === '--release') release = true;
       else if (arg === '--debug') release = false;
+      else if (arg === '--seed') seed = true;
       else if (arg === '--fresh') fresh = true;
-      else if (arg === '--keep-db') keepDbExplicit = true;
+      else if (arg === '--keep-db') keepDb = true;
       else if (arg === '--dry-run') dryRun = true;
       else throw new Error(`Unknown argument for pull: ${arg}`);
     }
-    if (fresh && keepDbExplicit) throw new Error('Cannot combine --fresh and --keep-db.');
-    return { kind: 'pull', release, fresh, keepDb: !fresh, dryRun };
+    if (fresh && keepDb) throw new Error('Cannot combine --fresh and --keep-db.');
+    if (seed && fresh) throw new Error('Cannot combine --seed and --fresh.');
+    if (seed && keepDb) throw new Error('Cannot combine --seed and --keep-db.');
+    return { kind: 'pull', release, seed, fresh, keepDb, dryRun };
   }
 
   let ready = false;
   let branch = '';
   let release = false;
+  let seed = false;
   let fresh = false;
   let keepDb = false;
   let dryRun = false;
@@ -165,6 +184,7 @@ export function parseTryPrArgs(argv: string[]): ParsedCommand {
       if (branch) throw new Error('Duplicate --branch argument.');
       branch = normalizeBranchName(arg.slice('--branch='.length));
     } else if (arg === '--release') release = true;
+    else if (arg === '--seed') seed = true;
     else if (arg === '--fresh') fresh = true;
     else if (arg === '--keep-db') keepDb = true;
     else if (arg === '--dry-run') dryRun = true;
@@ -175,13 +195,15 @@ export function parseTryPrArgs(argv: string[]): ParsedCommand {
     }
   }
   if (fresh && keepDb) throw new Error('Cannot combine --fresh and --keep-db.');
+  if (seed && fresh) throw new Error('Cannot combine --seed and --fresh.');
+  if (seed && keepDb) throw new Error('Cannot combine --seed and --keep-db.');
   if (branch && ready) throw new Error('Cannot combine --branch with --ready.');
   if (branch && prs.length > 0) throw new Error('Cannot combine --branch with explicit PR numbers.');
   if (ready && prs.length > 0) throw new Error('Cannot combine --ready with explicit PR numbers.');
-  if (branch) return { kind: 'branch', branch, release, fresh, keepDb, dryRun };
-  if (ready) return { kind: 'ready', release, fresh, keepDb, dryRun };
+  if (branch) return { kind: 'branch', branch, release, seed, fresh, keepDb, dryRun };
+  if (ready) return { kind: 'ready', release, seed, fresh, keepDb, dryRun };
   if (prs.length === 0) throw new Error('Specify PR number(s), --branch <name>, --ready, pull, --adopt, note, status, or clean.');
-  return { kind: 'prs', prs, release, fresh, keepDb, dryRun };
+  return { kind: 'prs', prs, release, seed, fresh, keepDb, dryRun };
 }
 
 export function resolveWorktreesBase(options: {
@@ -204,37 +226,38 @@ export function resolvePreviewDir(options: Parameters<typeof resolveWorktreesBas
   return join(resolveWorktreesBase(options), '_preview');
 }
 
-export function expectedPreviewProfile(previewDir: string, userHome = homedir()): string {
-  if (
-    existsSync(join(previewDir, 'desktop', 'Cargo.toml'))
-    && existsSync(join(previewDir, 'dotnet', 'Assembly.Desktop', 'Assembly.Desktop.csproj'))
-  ) {
-    return profileFor(previewDir, userHome).home;
-  }
-  const canonical = safePath(previewDir, false);
-  const key = createHash('sha256').update(canonical).digest('hex').slice(0, 16);
-  const name = basename(canonical).replace(/[^a-zA-Z0-9-]/g, '-');
-  return safePath(join(userHome, 'assembly-dev', 'worktrees', `${name}-${key}`), false);
+export function expectedPreviewProfile(previewDir: string, _userHome?: string): string {
+  const canonicalPreviewDir = safePath(previewDir, false);
+  return safePath(join(canonicalPreviewDir, PROFILE_DIR_NAME), false);
 }
 
-export function ownSettingsFor(previewDir: string, userHome = homedir()): OwnSettings {
-  const home = expectedPreviewProfile(previewDir, userHome);
-  const offset = Number.parseInt(home.slice(-8), 16) % 9000;
+export function ownSettingsFor(previewDir: string, _userHome?: string): OwnSettings {
+  const home = expectedPreviewProfile(previewDir);
+  const { id, offset } = worktreeProfileId(previewDir);
   return {
     port: 20000 + offset,
     home,
     tokenFile: join(home, 'env'),
     remotePort: 30000 + offset,
-    remoteTokenFile: `.config/assembly-dev-${basename(home)}/env`,
+    remoteTokenFile: `.config/assembly-dev-${id}/env`,
     adapters: join(home, 'adapters'),
     offset,
   };
 }
 
-export function deriveVitePort(homeOrOffset: string | number): number {
-  const offset = typeof homeOrOffset === 'number'
-    ? ((Math.trunc(homeOrOffset) % 9000) + 9000) % 9000
-    : Number.parseInt(homeOrOffset.slice(-8), 16) % 9000;
+export function deriveVitePort(worktreeOrOffset: string | number): number {
+  let offset: number;
+  if (typeof worktreeOrOffset === 'number') {
+    offset = ((Math.trunc(worktreeOrOffset) % 9000) + 9000) % 9000;
+  } else {
+    const normalized = resolve(worktreeOrOffset);
+    const base = basename(normalized);
+    const target = base === PROFILE_DIR_NAME || base === FRESH_PROFILE_DIR_NAME
+      ? dirname(normalized)
+      : normalized;
+    const hash = createHash('sha256').update(target).digest('hex').slice(0, 16);
+    offset = Number.parseInt(hash.slice(-8), 16) % 9000;
+  }
   return 5280 + (offset % 1000);
 }
 
@@ -379,10 +402,6 @@ export function writePreviewWebLock(previewDir: string, hash: string): void {
   renameSync(temp, target);
 }
 
-export function isSchemaFile(file: string): boolean {
-  return !/\.md$/i.test(file) && /(^|\/)Persistence\/|Schema|(^|\/)(Assembly\.)?DevSeed\//.test(file);
-}
-
 export function classifyChangedFiles(files: string[], release: boolean): ChangedSummary {
   const layers = new Set<LayerName>();
   for (const file of files) {
@@ -440,15 +459,28 @@ export function samePreviewTarget(
   return !previous.branch && samePrSet(previous.prs, next.prs ?? []);
 }
 
+export function isProfileSeeded(home: string): boolean {
+  const markerPath = seedMarker(home);
+  if (!existsSync(markerPath)) return false;
+  try {
+    const parsed = JSON.parse(readFileSync(markerPath, 'utf8')) as { seeded?: unknown };
+    return parsed?.seeded === true;
+  } catch {
+    return false;
+  }
+}
+
 export function decideDbAction(options: {
+  seed?: boolean;
   fresh: boolean;
   keepDb: boolean;
-  samePrSet: boolean;
+  profileSeeded: boolean;
   schemaChanged: boolean;
 }): DbAction {
   if (options.fresh) return 'wipe-fresh';
-  if (options.schemaChanged || !options.samePrSet) return 'reseed';
-  return options.keepDb ? 'keep' : 'reseed';
+  if (options.seed) return 'reseed';
+  if (options.profileSeeded && options.schemaChanged && !options.keepDb) return 'reseed';
+  return 'keep';
 }
 
 export function extractTaskId(title: string, headRefName: string): string | null {
@@ -497,67 +529,15 @@ export function writePreviewState(previewDir: string, state: PreviewState): void
   renameSync(temp, target);
 }
 
-function runGitSync(cwd: string, args: string[]): { status: number; stdout: string; stderr: string } {
-  const result = spawnSync('git', args, { cwd, encoding: 'utf8' });
-  if (result.error) throw result.error;
-  return { status: result.status ?? 1, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
-}
-
-function mustGitSync(cwd: string, args: string[]): string {
-  const result = runGitSync(cwd, args);
-  if (result.status !== 0) {
-    throw new Error(`git ${args.join(' ')} failed (${result.status}): ${(result.stderr || result.stdout).trim()}`);
-  }
-  return result.stdout.trim();
-}
-
-export function recoverPreviewWorktree(previewDir: string, baseRef = 'origin/main'): void {
-  if (runGitSync(previewDir, ['rev-parse', '--verify', '-q', 'MERGE_HEAD']).status === 0) {
-    mustGitSync(previewDir, ['merge', '--abort']);
-  }
-  mustGitSync(previewDir, ['checkout', '--detach', '--force', baseRef]);
-  mustGitSync(previewDir, ['clean', '-fd', '-e', PREVIEW_STATE_FILE, '-e', PREVIEW_WEB_LOCK_FILE]);
-}
-
-export function checkoutPreviewBranch(previewDir: string, branchRef: string): void {
-  recoverPreviewWorktree(previewDir, branchRef);
-}
-
-export function mergePrCommits(
-  previewDir: string,
-  entries: Array<{ pr: number; sha: string }>,
-  baseRef = 'origin/main',
-): { ok: true } | { ok: false; pr: number; conflicts: string[]; detail: string } {
-  recoverPreviewWorktree(previewDir, baseRef);
-  for (const entry of entries) {
-    const merged = runGitSync(previewDir, [
-      '-c', 'user.name=Assembly Preview',
-      '-c', 'user.email=preview@assembly.local',
-      'merge', '--no-edit', '--no-ff', entry.sha,
-    ]);
-    if (merged.status !== 0) {
-      const conflicts = runGitSync(previewDir, ['diff', '--name-only', '--diff-filter=U'])
-        .stdout.split('\n').map(line => line.trim()).filter(Boolean);
-      const detail = (merged.stderr || merged.stdout).trim();
-      recoverPreviewWorktree(previewDir, baseRef);
-      return { ok: false, pr: entry.pr, conflicts, detail };
-    }
-  }
-  return { ok: true };
-}
-
-export function resolveMainRepo(cwd: string): string {
-  const res = runGitSync(cwd, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
-  if (res.status !== 0) throw new Error(`Not inside an Assembly git repository: ${res.stderr.trim()}`);
-  const common = res.stdout.trim();
-  return basename(common) === '.git' ? dirname(common) : common;
-}
-
-export function assertPreviewProfilePath(home: string, previewDir: string, userHome = homedir()): void {
+export function assertPreviewProfilePath(home: string, previewDir: string, _userHome?: string): void {
+  const canonicalPreviewDir = safePath(previewDir, false);
   const canonical = safePath(home, false);
-  const expected = expectedPreviewProfile(previewDir, userHome);
-  const worktreesRoot = `${join(realpathSync(userHome), 'assembly-dev', 'worktrees')}/`;
-  if (canonical !== expected || !canonical.startsWith(worktreesRoot)) {
+  const expected = expectedPreviewProfile(previewDir);
+  if (
+    canonical !== expected
+    || basename(canonical) !== PROFILE_DIR_NAME
+    || dirname(canonical) !== canonicalPreviewDir
+  ) {
     throw new Error(`Refusing destructive operation on non-preview profile path: ${canonical}`);
   }
 }

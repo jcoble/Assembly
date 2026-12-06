@@ -3,21 +3,21 @@ import { existsSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } fr
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { agentsNeedInstall, profileFor, seedMarker } from './seed-dev.ts';
+import { agentsNeedInstall, seedMarker } from './seed-dev.ts';
 import {
-  PREVIEW_STATE_FILE, assertPreviewProfilePath, checkPreviewLocks, checkoutPreviewBranch,
-  classifyChangedFiles, decideDbAction, deriveVitePort, ensurePreviewUnlocked, extractDriveUrl,
-  extractTaskId, findEvidenceBinary, findExecutableOnPath, findFreeLoopbackPort, isSchemaFile,
-  mergePrCommits, ownSettingsFor, parseTryPrArgs, readPreviewState, resolveMainRepo,
-  resolvePreviewDir, resolveWorktreesBase, samePreviewTarget, webLockStatus, writePreviewState,
-  writePreviewWebLock, type OwnSettings,
+  FRESH_PROFILE_DIR_NAME, PREVIEW_STATE_FILE, assertPreviewProfilePath, checkPreviewLocks,
+  checkoutPreviewBranch, classifyChangedFiles, decideDbAction, deriveVitePort, ensurePreviewUnlocked,
+  ensureProfileGitExclude, extractDriveUrl, extractTaskId, findEvidenceBinary, findExecutableOnPath,
+  findFreeLoopbackPort, hasSchemaChangeBetween, isProfileSeeded, mergePrCommits, ownSettingsFor,
+  parseTryPrArgs, readPreviewState, resolveMainRepo, resolvePreviewDir, resolveWorktreesBase,
+  samePrSet, webLockStatus, writePreviewState, writePreviewWebLock, type OwnSettings,
 } from './try-pr-lib.ts';
 
 const USAGE = `Usage:
-  pnpm try-pr <pr1> [pr2 ...] [--release] [--fresh] [--keep-db] [--dry-run]
-  pnpm try-pr --branch <name> [--release] [--fresh] [--keep-db] [--dry-run]
-  pnpm try-pr --ready [--release] [--fresh] [--keep-db] [--dry-run]
-  pnpm try-pr pull [--release] [--debug] [--keep-db] [--fresh] [--dry-run]
+  pnpm try-pr <pr1> [pr2 ...] [--release] [--seed] [--fresh] [--keep-db] [--dry-run]
+  pnpm try-pr --branch <name> [--release] [--seed] [--fresh] [--keep-db] [--dry-run]
+  pnpm try-pr --ready [--release] [--seed] [--fresh] [--keep-db] [--dry-run]
+  pnpm try-pr pull [--release] [--debug] [--seed] [--fresh] [--keep-db] [--dry-run]
   pnpm try-pr --adopt <lane> [--dry-run]
   pnpm try-pr note <pr-num> "<feedback>" [--shot <png>]
   pnpm try-pr status
@@ -78,6 +78,7 @@ async function runChecked(
 }
 
 async function ensurePreviewWorktree(mainRepo: string, previewDir: string): Promise<void> {
+  ensureProfileGitExclude(mainRepo);
   if (existsSync(previewDir)) {
     if (existsSync(join(previewDir, '.lane'))) {
       throw new Error(`Refusing to use ${previewDir}: found unexpected .lane file (preview must stay lane-free).`);
@@ -186,7 +187,7 @@ async function launchRelease(previewDir: string, settings: OwnSettings): Promise
 }
 
 async function launchDebugHybrid(worktreeDir: string, settings: OwnSettings): Promise<number> {
-  const basePort = deriveVitePort(settings.home);
+  const basePort = deriveVitePort(settings.offset);
   const vitePort = await findFreeLoopbackPort(basePort);
   const hybridUrl = `http://127.0.0.1:${vitePort}/`;
   const launchEnv: NodeJS.ProcessEnv = {
@@ -206,34 +207,39 @@ async function launchDebugHybrid(worktreeDir: string, settings: OwnSettings): Pr
   return result.status;
 }
 
+function writeUnseededMarker(home: string): void {
+  mkdirSync(home, { recursive: true, mode: 0o700 });
+  writeFileSync(seedMarker(home), `${JSON.stringify({ seeded: false })}\n`, 'utf8');
+}
+
 async function runPreview(options: {
-  mainRepo: string;
-  previewDir: string;
-  prs?: number[];
-  branch?: string;
-  release: boolean;
-  fresh: boolean;
-  keepDb: boolean;
-  dryRun: boolean;
-  isPull?: boolean;
+  mainRepo: string; previewDir: string; prs?: number[]; branch?: string;
+  release: boolean; seed: boolean; fresh: boolean; keepDb: boolean; dryRun: boolean; isPull?: boolean;
 }): Promise<number> {
-  const { mainRepo, previewDir, prs = [], branch, release, fresh, keepDb, dryRun, isPull = false } = options;
+  const { mainRepo, previewDir, prs = [], branch, release, seed, fresh, keepDb, dryRun, isPull = false } = options;
   const previousState = existsSync(previewDir) ? readPreviewState(previewDir) : null;
   const predicted = ownSettingsFor(previewDir);
 
   if (dryRun) {
     const locks = checkPreviewLocks(predicted.home);
-    const vitePort = deriveVitePort(predicted.home);
-    const dbMode = fresh ? 'wipe-fresh (empty)' : keepDb ? 'keep-db unless target/schema changes' : 're-seed';
-    console.log('try-pr dry-run:');
-    if (branch) console.log(`  Branch:   origin/${branch}`);
-    else console.log(`  PRs:      ${prs.map(n => `#${n}`).join(', ')}`);
-    console.log(`  mode:     ${release ? 'release (embedded web/build)' : 'debug (hybrid Vite HMR)'}`);
-    console.log(`  worktree: ${previewDir}${existsSync(previewDir) ? '' : ' (will create)'}`);
-    console.log(`  profile:  ${predicted.home}`);
-    console.log(`  ports:    backend=${predicted.port}, vite=${vitePort}`);
-    console.log(`  locks:    ${locks.length === 0 ? 'unlocked' : `BLOCKED (${locks.join('; ')})`}`);
-    console.log(`  db plan:  ${dbMode}`);
+    const vitePort = deriveVitePort(predicted.offset);
+    const dbMode = fresh
+      ? 'wipe-fresh (empty)'
+      : seed
+        ? 'seed (synthetic dev data)'
+        : isProfileSeeded(predicted.home) && !keepDb
+          ? 'keep (re-seed only if schema/seed files changed since previous SHA)'
+          : 'keep (real unseeded profile; pass --seed for synthetic data)';
+    console.log([
+      'try-pr dry-run:',
+      branch ? `  Branch:   origin/${branch}` : `  PRs:      ${prs.map(n => `#${n}`).join(', ')}`,
+      `  mode:     ${release ? 'release (embedded web/build)' : 'debug (hybrid Vite HMR)'}`,
+      `  worktree: ${previewDir}${existsSync(previewDir) ? '' : ' (will create)'}`,
+      `  profile:  ${predicted.home}`,
+      `  ports:    backend=${predicted.port}, vite=${vitePort}`,
+      `  locks:    ${locks.length === 0 ? 'unlocked' : `BLOCKED (${locks.join('; ')})`}`,
+      `  db plan:  ${dbMode}`,
+    ].join('\n'));
     return 0;
   }
 
@@ -241,10 +247,10 @@ async function runPreview(options: {
     if (existsSync(join(previewDir, '.lane'))) {
       throw new Error(`Refusing to mutate ${previewDir}: unexpected .lane file found.`);
     }
-    ensurePreviewUnlocked(profileFor(previewDir).home);
+    ensurePreviewUnlocked(predicted.home);
   }
 
-  let extraSchemaChanged = false;
+  let incrementalSchemaChanged = false;
   const headShas: Record<number, string> = {};
   let branchSha: string | undefined;
 
@@ -253,15 +259,12 @@ async function runPreview(options: {
     await runChecked('git', ['-C', mainRepo, 'fetch', 'origin', 'main']);
     await runChecked('git', ['-C', mainRepo, 'fetch', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`]);
     branchSha = await runChecked('git', ['-C', mainRepo, 'rev-parse', `origin/${branch}`], { capture: true });
-    if (isPull && previousState?.branch === branch && previousState.branchSha) {
+    if (previousState?.branch === branch && previousState.branchSha) {
       const prev = previousState.branchSha;
-      console.log(`  origin/${branch}: ${prev === branchSha ? `unchanged (${branchSha.slice(0, 7)})` : `${prev.slice(0, 7)} -> ${branchSha.slice(0, 7)}`}`);
-      if (prev !== branchSha) {
-        const pullDiff = await spawnOwned('git', ['-C', mainRepo, 'diff', '--name-only', `${prev}..${branchSha}`], { capture: true });
-        if (pullDiff.status === 0 && pullDiff.stdout.split('\n').some(line => line && isSchemaFile(line))) {
-          extraSchemaChanged = true;
-        }
+      if (isPull) {
+        console.log(`  origin/${branch}: ${prev === branchSha ? `unchanged (${branchSha.slice(0, 7)})` : `${prev.slice(0, 7)} -> ${branchSha.slice(0, 7)}`}`);
       }
+      if (hasSchemaChangeBetween(mainRepo, prev, branchSha)) incrementalSchemaChanged = true;
     }
   } else {
     console.log(`try-pr: fetching origin/main and ${prs.map(n => `PR #${n}`).join(', ')}`);
@@ -277,9 +280,16 @@ async function runPreview(options: {
         console.log(`  PR #${pr}: ${prev === sha ? `unchanged (${sha.slice(0, 7)})` : `${prev.slice(0, 7)} -> ${sha.slice(0, 7)}`}`);
       }
     }
+    if (previousState && samePrSet(previousState.prs, prs)) {
+      for (const pr of prs) {
+        if (hasSchemaChangeBetween(mainRepo, previousState.headShas[pr], headShas[pr])) {
+          incrementalSchemaChanged = true;
+          break;
+        }
+      }
+    }
     await ensurePreviewWorktree(mainRepo, previewDir);
-    const prSettings = ownSettingsFor(previewDir);
-    ensurePreviewUnlocked(prSettings.home);
+    ensurePreviewUnlocked(ownSettingsFor(previewDir).home);
     const merged = mergePrCommits(previewDir, entries, 'origin/main');
     if (!merged.ok) {
       console.error(`try-pr: merge conflict while merging PR #${merged.pr} onto origin/main.`);
@@ -303,18 +313,6 @@ async function runPreview(options: {
 
   const diffOut = await runChecked('git', ['-C', previewDir, 'diff', '--name-only', 'origin/main...HEAD'], { capture: true });
   const changedFiles = diffOut ? diffOut.split('\n').filter(Boolean) : [];
-  if (!branch && isPull && previousState) {
-    for (const pr of prs) {
-      const oldSha = previousState.headShas[pr];
-      const newSha = headShas[pr];
-      if (!oldSha || oldSha === newSha) continue;
-      const pullDiff = await spawnOwned('git', ['-C', mainRepo, 'diff', '--name-only', `${oldSha}..${newSha}`], { capture: true });
-      if (pullDiff.status === 0 && pullDiff.stdout.split('\n').some(line => line && isSchemaFile(line))) {
-        extraSchemaChanged = true;
-      }
-    }
-  }
-
   const summary = classifyChangedFiles(changedFiles, release);
   const layerLabel = summary.layers.length > 0 ? summary.layers.join(', ') : 'none (scripts/docs only)';
   console.log(`try-pr: Changed Layers: ${layerLabel} (estimated warm rebuild: ${summary.estimate})`);
@@ -332,36 +330,41 @@ async function runPreview(options: {
   writePreviewState(previewDir, branch ? { prs: [], headShas: {}, branch, branchSha, release } : { prs, headShas, release });
   await ensureWebDependencies(previewDir);
 
-  const sameTarget = samePreviewTarget(previousState, branch ? { branch } : { prs });
   const dbAction = decideDbAction({
+    seed,
     fresh,
     keepDb,
-    samePrSet: sameTarget,
-    schemaChanged: summary.schemaFiles.length > 0 || extraSchemaChanged,
+    profileSeeded: isProfileSeeded(settings.home),
+    schemaChanged: incrementalSchemaChanged,
   });
   if (dbAction === 'wipe-fresh') {
     ensurePreviewUnlocked(settings.home);
     assertPreviewProfilePath(settings.home, previewDir);
     rmSync(settings.home, { recursive: true, force: true });
-    mkdirSync(settings.home, { recursive: true, mode: 0o700 });
-    writeFileSync(seedMarker(settings.home), `${JSON.stringify({ seeded: false })}\n`, 'utf8');
+    writeUnseededMarker(settings.home);
     console.log(`try-pr: wiped isolated profile (--fresh); starting empty at ${settings.home}`);
   } else if (dbAction === 'reseed') {
-    const reasons: string[] = [];
-    if (!sameTarget) reasons.push(branch ? 'preview target changed' : 'PR set changed');
-    if (summary.schemaFiles.length > 0 || extraSchemaChanged) reasons.push('schema/seed files changed');
-    if (reasons.length === 0) reasons.push('default seeded reset');
-    console.log(`try-pr: re-seeding isolated DB (${reasons.join(', ')})`);
-    await runChecked(process.execPath, [join(previewDir, 'scripts', 'seed-dev.ts'), '--worktree', previewDir], { cwd: previewDir });
+    const reason = seed ? 'explicit --seed' : 'seeded profile schema/seed files changed';
+    console.log(`try-pr: seeding isolated DB (${reason})`);
+    await runChecked(
+      process.execPath,
+      [join(previewDir, 'scripts', 'seed-dev.ts'), '--worktree', previewDir, '--profile', settings.home],
+      { cwd: previewDir },
+    );
+  } else if (!existsSync(settings.home)) {
+    assertPreviewProfilePath(settings.home, previewDir);
+    writeUnseededMarker(settings.home);
+    console.log(`try-pr: initialized empty isolated profile at ${settings.home} (use --seed for synthetic data)`);
   } else {
-    console.log('try-pr: keeping existing isolated DB (--keep-db, same target, no schema changes)');
+    if (!existsSync(seedMarker(settings.home))) writeUnseededMarker(settings.home);
+    console.log(`try-pr: keeping existing isolated profile at ${settings.home}`);
   }
 
   return release ? launchRelease(previewDir, settings) : launchDebugHybrid(previewDir, settings);
 }
 
 async function runReady(mainRepo: string, previewDir: string, opts: {
-  release: boolean; fresh: boolean; keepDb: boolean; dryRun: boolean;
+  release: boolean; seed: boolean; fresh: boolean; keepDb: boolean; dryRun: boolean;
 }): Promise<number> {
   const raw = await runChecked('gh', ['pr', 'list', '--author', 'jcoble-agents', '--state', 'open', '--json', 'number,isDraft'], {
     cwd: mainRepo,
@@ -396,7 +399,7 @@ async function runAdopt(mainRepo: string, lane: string, dryRun: boolean): Promis
     console.log('try-pr: installing web dependencies in adopted lane');
     await runChecked('pnpm', ['--dir', 'web', 'install', '--frozen-lockfile'], { cwd: laneDir });
   }
-  const vitePort = await findFreeLoopbackPort(deriveVitePort(ownSettingsFor(laneDir).home));
+  const vitePort = await findFreeLoopbackPort(deriveVitePort(ownSettingsFor(laneDir).offset));
   const hybridUrl = `http://127.0.0.1:${vitePort}/`;
   const launchEnv: NodeJS.ProcessEnv = { ...process.env, ASSEMBLY_HYBRID_URL: hybridUrl };
   delete launchEnv.ASSEMBLY_WEBVIEW_URL;
@@ -474,7 +477,7 @@ function runStatus(previewDir: string): number {
   console.log(`Preview worktree: ${previewDir} (${exists ? 'present' : 'not created'})`);
   console.log(`Isolated profile: ${settings.home} (${existsSync(settings.home) ? 'present' : 'not created'})`);
   console.log(`Running status:   ${locks.length === 0 ? 'stopped / unlocked' : `RUNNING (${locks.join('; ')})`}`);
-  console.log(`Ports:            backend=127.0.0.1:${settings.port}, vite=127.0.0.1:${deriveVitePort(settings.home)}`);
+  console.log(`Ports:            backend=127.0.0.1:${settings.port}, vite=127.0.0.1:${deriveVitePort(settings.offset)}`);
   if (state?.branch) {
     console.log(`Loaded branch:    origin/${state.branch}@${(state.branchSha ?? 'unknown').slice(0, 7)} (${state.release ? 'release' : 'debug'})`);
   } else if (state && state.prs.length > 0) {
@@ -503,8 +506,9 @@ async function runClean(mainRepo: string, previewDir: string): Promise<number> {
   if (existsSync(join(previewDir, '.lane'))) {
     throw new Error(`Refusing to clean ${previewDir}: unexpected .lane file found.`);
   }
-  const home = profileFor(previewDir).home;
+  const home = ownSettingsFor(previewDir).home;
   ensurePreviewUnlocked(home);
+  ensurePreviewUnlocked(join(previewDir, FRESH_PROFILE_DIR_NAME));
   assertPreviewProfilePath(home, previewDir);
 
   if (spawnSync('git', ['-C', previewDir, 'rev-parse', '--verify', '-q', 'MERGE_HEAD']).status === 0) {
@@ -547,32 +551,21 @@ export async function main(argv: string[]): Promise<number> {
         previewDir,
         ...(state.branch ? { branch: state.branch } : { prs: state.prs }),
         release: command.release ?? state.release,
+        seed: command.seed,
         fresh: command.fresh,
         keepDb: command.keepDb,
         dryRun: command.dryRun,
         isPull: true,
       });
     }
-    case 'branch':
-      return runPreview({
-        mainRepo,
-        previewDir,
-        branch: command.branch,
-        release: command.release,
-        fresh: command.fresh,
-        keepDb: command.keepDb,
-        dryRun: command.dryRun,
-      });
-    case 'prs':
-      return runPreview({
-        mainRepo,
-        previewDir,
-        prs: command.prs,
-        release: command.release,
-        fresh: command.fresh,
-        keepDb: command.keepDb,
-        dryRun: command.dryRun,
-      });
+    case 'branch': {
+      const { branch, release, seed, fresh, keepDb, dryRun } = command;
+      return runPreview({ mainRepo, previewDir, branch, release, seed, fresh, keepDb, dryRun });
+    }
+    case 'prs': {
+      const { prs, release, seed, fresh, keepDb, dryRun } = command;
+      return runPreview({ mainRepo, previewDir, prs, release, seed, fresh, keepDb, dryRun });
+    }
   }
 }
 
