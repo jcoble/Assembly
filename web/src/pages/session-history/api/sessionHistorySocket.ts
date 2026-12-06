@@ -118,6 +118,7 @@ export interface ProviderConversationDto {
   messageCount?: number | null;
   latestTurnPreview?: string | null;
   resumeCommand?: string | null;
+  ownedSessionId?: string | null;
 }
 
 export interface ListProviderConversationsResult {

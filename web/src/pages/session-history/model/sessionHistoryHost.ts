@@ -20,7 +20,11 @@ import type {
   HistoryProviderSession,
   SessionLibraryRecord
 } from './sessionLibraryModel';
-import { mapDotnetProviderConversations, scanAllHistorySources } from './sessionHistoryScan';
+import {
+  mapDotnetProviderConversations,
+  resolveOwnedProjectGroup,
+  scanAllHistorySources
+} from './sessionHistoryScan';
 import {
   createSessionLibraryService,
   registerSessionLibraryHost,
@@ -38,46 +42,21 @@ function toIsoString(stamp: number | string | null | undefined): string | null {
   return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }
 
-function repoFolderLabel(repoUrl: string | null | undefined, cwd: string): string {
-  const fromRepo = (repoUrl ?? '')
-    .trim()
-    .replace(/\.git$/i, '')
-    .split(/[/:]/)
-    .filter(Boolean)
-    .at(-1);
-  if (fromRepo) return fromRepo;
-  const fromPath = cwd.split('/').filter(Boolean).at(-1);
-  return fromPath || 'No project';
-}
-
 function resolveProjectGroup(
   railEntry: HistoryRailEntryDto | undefined,
   pageItem: HistorySessionItemDto | undefined,
   projects: readonly ProjectRecord[],
-  cwd: string
+  cwd: string,
+  machine: string
 ): { key: string; label: string } {
-  const projectId = pageItem?.projectId ?? null;
-  if (projectId) {
-    const matched = projects.find((p) => p.id === projectId);
-    if (matched) {
-      return {
-        key: matched.repoKey ? `repo:${matched.repoKey}` : `project:${matched.id}`,
-        label: matched.title
-      };
-    }
-  }
-  const repoUrl = (railEntry?.repoUrl || pageItem?.repoUrl || '').trim();
-  const groupLabel = (railEntry?.group || pageItem?.project || '').trim();
-  if (repoUrl) {
-    return {
-      key: `repo:${repoUrl}`,
-      label: groupLabel || repoFolderLabel(repoUrl, cwd)
-    };
-  }
-  if (groupLabel) {
-    return { key: `project:${groupLabel}`, label: groupLabel };
-  }
-  return { key: 'none', label: 'No project' };
+  return resolveOwnedProjectGroup({
+    machine,
+    projectId: pageItem?.projectId ?? null,
+    repoUrl: railEntry?.repoUrl || pageItem?.repoUrl || null,
+    groupLabel: railEntry?.group || pageItem?.project || null,
+    cwd,
+    projects
+  });
 }
 
 /** Merges `.NET` `sessions/rail` and `sessions/page` rows into unified HistoryOwnedSession items. */
@@ -106,7 +85,7 @@ export function mergeDotnetHistorySessions(
     const item = pageById.get(id);
     const machine = (rail?.machine || item?.machine || '').trim() || 'local';
     const cwd = (item?.checkoutRoot || item?.root || rail?.worktree || '').trim();
-    const group = resolveProjectGroup(rail, item, projects, cwd);
+    const group = resolveProjectGroup(rail, item, projects, cwd, machine);
     const settledAt = toIsoString(item?.settledAt);
     const completedAt = toIsoString(rail?.completedAt ?? item?.completedAt);
     const lastActivity = toIsoString(rail?.updatedAt ?? item?.updatedAt);

@@ -35,7 +35,8 @@ internal sealed record DiscoveredExternalSession(
     int? MessageCount,
     string? LatestTurnPreview,
     string? ResumeCommand,
-    string Machine = "local");
+    string Machine = "local",
+    string? OwnedSessionId = null);
 
 /// <summary>Provider-specific transcript parsing boundary. Callers select by <see cref="VendorFamily"/> without branching on provider names.</summary>
 internal interface IProviderTranscriptAdapter

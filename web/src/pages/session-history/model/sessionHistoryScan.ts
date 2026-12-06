@@ -141,38 +141,122 @@ function folderBasename(normalizedCwd: string): string {
   return normalizedCwd.split('/').filter(Boolean).at(-1) || normalizedCwd;
 }
 
+function repoFolderLabel(repoUrl: string | null | undefined, cwd: string): string {
+  const fromRepo = (repoUrl ?? '')
+    .trim()
+    .replace(/\.git$/i, '')
+    .split(/[/:]/)
+    .filter(Boolean)
+    .at(-1);
+  if (fromRepo) return fromRepo;
+  const fromPath = cwd.split('/').filter(Boolean).at(-1);
+  return fromPath || 'No project';
+}
+
+function isFilesystemPath(value: string): boolean {
+  return value.startsWith('/') || value.startsWith('~/') || /^[A-Za-z]:[\\/]/.test(value);
+}
+
+function matchRegisteredProjectByCwd(
+  normalizedCwd: string,
+  machine: string,
+  projects: readonly ProjectRecord[]
+): ProjectRecord | null {
+  if (!normalizedCwd) return null;
+  let best: ProjectRecord | null = null;
+  let bestRootLength = -1;
+  for (const project of projects) {
+    if (!project || project.removedAt) continue;
+    const projectMachine = (project.machine || '').trim() || 'local';
+    if (projectMachine !== machine) continue;
+    const root = canonicalCwd(project.rootPath);
+    if (!root) continue;
+    const matches =
+      normalizedCwd === root ||
+      (root === '/' ? normalizedCwd.startsWith('/') : normalizedCwd.startsWith(`${root}/`));
+    if (matches && root.length > bestRootLength) {
+      best = project;
+      bestRootLength = root.length;
+    }
+  }
+  return best;
+}
+
+function projectGroupFor(project: ProjectRecord): { key: string; label: string } {
+  return {
+    key: project.repoKey ? `repo:${project.repoKey}` : `project:${project.id}`,
+    label: project.title
+  };
+}
+
 function resolveProviderProjectGroup(
   normalizedCwd: string,
   machine: string,
   projects: readonly ProjectRecord[]
 ): { key: string; label: string } {
   if (normalizedCwd) {
-    let best: ProjectRecord | null = null;
-    let bestRootLength = -1;
-    for (const project of projects) {
-      if (!project || project.removedAt) continue;
-      const projectMachine = (project.machine || '').trim() || 'local';
-      if (projectMachine !== machine) continue;
-      const root = canonicalCwd(project.rootPath);
-      if (!root) continue;
-      const matches =
-        normalizedCwd === root ||
-        (root === '/' ? normalizedCwd.startsWith('/') : normalizedCwd.startsWith(`${root}/`));
-      if (matches && root.length > bestRootLength) {
-        best = project;
-        bestRootLength = root.length;
-      }
-    }
-    if (best) {
-      return {
-        key: best.repoKey ? `repo:${best.repoKey}` : `project:${best.id}`,
-        label: best.title
-      };
-    }
+    const matched = matchRegisteredProjectByCwd(normalizedCwd, machine, projects);
+    if (matched) return projectGroupFor(matched);
     return {
       key: `folder:${normalizedCwd}`,
       label: folderBasename(normalizedCwd)
     };
+  }
+  return { key: 'none', label: 'No project' };
+}
+
+/**
+ * Resolves the History project group for an Assembly-owned session consistently with external CLI
+ * sessions: registered project IDs and deepest `rootPath` matches win first, filesystem-path
+ * `repoUrl` values group under `folder:<canonicalCwd>` instead of splitting from external rows as
+ * `repo:<path>`, and real git URLs retain `repo:<url>`.
+ */
+export function resolveOwnedProjectGroup(input: {
+  machine: string;
+  projectId?: string | null;
+  repoUrl?: string | null;
+  groupLabel?: string | null;
+  cwd?: string | null;
+  projects: readonly ProjectRecord[];
+}): { key: string; label: string } {
+  const machine = input.machine.trim() || 'local';
+  const projectId = input.projectId?.trim() || null;
+  if (projectId) {
+    const matchedById = input.projects.find((project) => project.id === projectId);
+    if (matchedById) return projectGroupFor(matchedById);
+  }
+
+  const repoUrl = (input.repoUrl ?? '').trim();
+  const groupLabel = (input.groupLabel ?? '').trim();
+  const normalizedCwd = canonicalCwd(input.cwd);
+  const effectiveCwd = normalizedCwd || (repoUrl && isFilesystemPath(repoUrl) ? canonicalCwd(repoUrl) : '');
+
+  const matchedByRoot = matchRegisteredProjectByCwd(effectiveCwd, machine, input.projects);
+  if (matchedByRoot) return projectGroupFor(matchedByRoot);
+
+  if (repoUrl) {
+    if (isFilesystemPath(repoUrl)) {
+      const folder = canonicalCwd(repoUrl);
+      return {
+        key: `folder:${folder}`,
+        label: groupLabel || folderBasename(folder)
+      };
+    }
+    return {
+      key: `repo:${repoUrl}`,
+      label: groupLabel || repoFolderLabel(repoUrl, effectiveCwd)
+    };
+  }
+
+  if (effectiveCwd) {
+    return {
+      key: `folder:${effectiveCwd}`,
+      label: groupLabel || folderBasename(effectiveCwd)
+    };
+  }
+
+  if (groupLabel) {
+    return { key: `project:${groupLabel}`, label: groupLabel };
   }
   return { key: 'none', label: 'No project' };
 }
@@ -202,6 +286,7 @@ export function mapDotnetProviderConversations(
       provider,
       icon: item.icon ?? null,
       machine,
+      ownedSessionId: item.ownedSessionId?.trim() || null,
       projectPath: normalizedCwd || item.cwd?.trim() || '',
       projectGroupKey: group.key,
       projectGroupLabel: group.label,

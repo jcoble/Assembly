@@ -132,6 +132,7 @@ internal sealed class ProviderConversationDiscoveryFeature : IFeature
         ct.ThrowIfCancellationRequested();
         var discovered = new List<DiscoveredExternalSession>();
         var scannedHomes = new HashSet<(string Family, string Home)>();
+        var ownedByNative = LoadLocalOwnedSessionsByNativeId(ct);
         var baseEnv = ReadProcessEnvironment();
         var truncated = false;
 
@@ -163,7 +164,12 @@ internal sealed class ProviderConversationDiscoveryFeature : IFeature
                 var resumeCommand = !string.IsNullOrWhiteSpace(descriptor.Cli)
                     ? ProviderTranscriptRegistry.FormatResumeCommand(family, descriptor.Cli, item.NativeSessionId, item.Cwd) ?? item.ResumeCommand
                     : item.ResumeCommand;
-                discovered.Add(item with { Machine = "local", ResumeCommand = resumeCommand });
+                var ownedSessionId = ownedByNative.TryGetValue(
+                    (item.Provider.Trim().ToLowerInvariant(), item.NativeSessionId.Trim()),
+                    out var matchedOwnedId)
+                    ? matchedOwnedId
+                    : null;
+                discovered.Add(item with { Machine = "local", ResumeCommand = resumeCommand, OwnedSessionId = ownedSessionId });
             }
         }
 
@@ -174,6 +180,27 @@ internal sealed class ProviderConversationDiscoveryFeature : IFeature
             truncated = true;
         }
         return (ordered, truncated);
+    }
+
+    private Dictionary<(string AgentLower, string NativeSessionId), string> LoadLocalOwnedSessionsByNativeId(CancellationToken ct)
+    {
+        var map = new Dictionary<(string AgentLower, string NativeSessionId), string>();
+        var rows = _db.Query("""
+            SELECT session_id, agent, acp_session_id
+            FROM session_info
+            WHERE COALESCE(machine, '') = ''
+              AND acp_session_id IS NOT NULL
+              AND acp_session_id <> ''
+            ORDER BY updated_at DESC
+            """, r => (SessionId: r.Text(0), Agent: r.Text(1), NativeId: r.Text(2)), ct);
+        foreach (var (sessionId, agent, nativeId) in rows)
+        {
+            var agentKey = agent.Trim().ToLowerInvariant();
+            var nativeKey = nativeId.Trim();
+            if (agentKey.Length > 0 && nativeKey.Length > 0)
+                map.TryAdd((agentKey, nativeKey), sessionId);
+        }
+        return map;
     }
 
     private IReadOnlyList<(string Name, RemoteListQuery Query)> ResolveRemoteTargets(

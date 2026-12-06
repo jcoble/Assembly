@@ -454,6 +454,9 @@ public sealed class ProviderConversationDiscoveryTests
             Assert.Equal("claude", discovered.GetProperty("provider").GetString());
             Assert.Equal("local", discovered.GetProperty("machine").GetString());
             Assert.Equal("Socket discovery test prompt", discovered.GetProperty("title").GetString());
+            Assert.True(
+                !discovered.TryGetProperty("ownedSessionId", out var beforeOwned) || beforeOwned.ValueKind == System.Text.Json.JsonValueKind.Null,
+                "External session must not report ownedSessionId before import.");
 
             var imported = await IntegrationSocket.CallAsync(ws, 2, "sessions", "importProviderConversation", new
             {
@@ -468,7 +471,11 @@ public sealed class ProviderConversationDiscoveryTests
             var createdSessionId = imported.GetProperty("sessionId").GetString();
             Assert.False(string.IsNullOrWhiteSpace(createdSessionId));
 
-            var page = await IntegrationSocket.CallAsync(ws, 3, "sessions", "page", new { limit = 50, group = "open" });
+            var listedAfter = await IntegrationSocket.CallAsync(ws, 3, "sessions", "listProviderConversations", new { limit = 50 });
+            var discoveredAfter = Assert.Single(listedAfter.GetProperty("sessions").EnumerateArray());
+            Assert.Equal(createdSessionId, discoveredAfter.GetProperty("ownedSessionId").GetString());
+
+            var page = await IntegrationSocket.CallAsync(ws, 4, "sessions", "page", new { limit = 50, group = "open" });
             var owned = Assert.Single(page.GetProperty("sessions").EnumerateArray());
             Assert.Equal(createdSessionId, owned.GetProperty("sessionId").GetString());
             Assert.Equal("sock-ext-1", owned.GetProperty("acpSessionId").GetString());

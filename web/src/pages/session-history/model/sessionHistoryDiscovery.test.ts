@@ -5,6 +5,7 @@ import type { ProviderConversationDto } from '../api/sessionHistorySocket.ts';
 import { sessionHistoryActions, sessionTranscriptImport } from './sessionHistoryActions.ts';
 import {
   mapDotnetProviderConversations,
+  resolveOwnedProjectGroup,
   scanAllHistorySources,
   type HistoryScanTransport
 } from './sessionHistoryScan.ts';
@@ -307,4 +308,116 @@ test('Kind 3: SessionLibraryService hydrates unimported local and remote externa
   const resume = actions.find((a) => a.id === 'resume-assembly');
   assert.equal(resume?.enabled, true);
   assert.equal(resume?.label, 'Resume in Assembly');
+});
+
+test('Kind 2: remote owned session with null nativeSessionId deduplicates via ownedSessionId and enriches metadata with zero Resumable twins', () => {
+  const owned: HistoryOwnedSession[] = [
+    sampleOwned({
+      ownedId: 'remote-owned-1',
+      agent: 'codex',
+      machine: 'workbox-test',
+      nativeSessionId: null,
+      cwd: '/home/blackcolours/notes-repo',
+      title: 'Imported remote Codex session',
+      projectGroupKey: 'folder:/home/blackcolours/notes-repo',
+      projectGroupLabel: 'notes-repo',
+      resumeCommand: null
+    })
+  ];
+
+  const available = mapDotnetProviderConversations(
+    [
+      {
+        nativeSessionId: '019c-remote-codex-id',
+        provider: 'codex',
+        icon: 'icons/square-terminal.svg',
+        machine: 'workbox-test',
+        ownedSessionId: 'remote-owned-1',
+        transcriptPath: '/home/blackcolours/.codex/sessions/rollout-019c-remote-codex-id.jsonl',
+        cwd: '/home/blackcolours/notes-repo',
+        title: 'External remote Codex session',
+        updatedAtMs: 1765000010000,
+        latestTurnPreview: 'Agent: VERIFY-TSK1768-OK',
+        resumeCommand: 'cd /home/blackcolours/notes-repo && codex resume 019c-remote-codex-id'
+      }
+    ],
+    []
+  );
+
+  const records = buildSessionLibrary(owned, available);
+  assert.equal(records.length, 1);
+  assert.equal(records[0].source, 'owned');
+  assert.equal(records[0].ownedId, 'remote-owned-1');
+  assert.equal(records[0].nativeSessionId, '019c-remote-codex-id');
+  assert.equal(
+    records[0].logPath,
+    '/home/blackcolours/.codex/sessions/rollout-019c-remote-codex-id.jsonl'
+  );
+  assert.equal(
+    records[0].resumeCommand,
+    'cd /home/blackcolours/notes-repo && codex resume 019c-remote-codex-id'
+  );
+  assert.equal(records.filter((r) => r.source === 'provider').length, 0);
+});
+
+test('Kind 2: owned session with filesystem-path repoUrl and external session in same unregistered folder share one project group', () => {
+  const ownedGroup = resolveOwnedProjectGroup({
+    machine: 'workbox-test',
+    projectId: null,
+    repoUrl: '/home/blackcolours/notes-repo/',
+    groupLabel: 'notes-repo',
+    cwd: '/home/blackcolours/notes-repo',
+    projects: []
+  });
+
+  const externalMapped = mapDotnetProviderConversations(
+    [
+      {
+        nativeSessionId: 'ext-notes-1',
+        provider: 'codex',
+        machine: 'workbox-test',
+        transcriptPath: '/home/blackcolours/.codex/sessions/rollout-ext-notes-1.jsonl',
+        cwd: '/home/blackcolours/notes-repo',
+        title: 'Unimported CLI session in notes-repo',
+        updatedAtMs: 1765000020000
+      }
+    ],
+    []
+  );
+
+  assert.equal(ownedGroup.key, 'folder:/home/blackcolours/notes-repo');
+  assert.equal(ownedGroup.label, 'notes-repo');
+  assert.equal(externalMapped[0].projectGroupKey, ownedGroup.key);
+  assert.equal(externalMapped[0].projectGroupLabel, ownedGroup.label);
+
+  // Real git URLs keep repo:<url> grouping unchanged.
+  const gitUrlGroup = resolveOwnedProjectGroup({
+    machine: 'local',
+    projectId: null,
+    repoUrl: 'https://github.com/jcoble/Assembly.git',
+    groupLabel: 'Assembly',
+    cwd: '/home/dev/work/Assembly',
+    projects: []
+  });
+  assert.equal(gitUrlGroup.key, 'repo:https://github.com/jcoble/Assembly.git');
+
+  // Building the view-model yields ONE single notes-repo project group for both rows.
+  const library = buildSessionLibrary(
+    [
+      sampleOwned({
+        ownedId: 'owned-notes-1',
+        agent: 'codex',
+        machine: 'workbox-test',
+        nativeSessionId: 'owned-native-notes-1',
+        cwd: '/home/blackcolours/notes-repo',
+        projectGroupKey: ownedGroup.key,
+        projectGroupLabel: ownedGroup.label
+      })
+    ],
+    externalMapped
+  );
+  const vm = buildSessionHistoryViewModel(library);
+  assert.equal(vm.projects.length, 1);
+  assert.equal(vm.projects[0].name, 'notes-repo');
+  assert.equal(vm.projects[0].count, 2);
 });

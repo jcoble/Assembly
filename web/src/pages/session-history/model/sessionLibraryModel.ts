@@ -54,6 +54,7 @@ export interface HistoryProviderSession {
   provider: string;
   icon?: string | null;
   machine?: string;
+  ownedSessionId?: string | null;
   projectPath: string;
   projectGroupKey: string;
   projectGroupLabel: string;
@@ -298,6 +299,7 @@ export function buildSessionLibrary(
 ): SessionLibraryRecord[] {
   const records: SessionLibraryRecord[] = [];
   const ownedIds = new Set<string>();
+  const ownedById = new Map<string, SessionLibraryRecord>();
   const identities = new Map<string, SessionLibraryRecord>();
 
   for (const session of owned) {
@@ -313,6 +315,7 @@ export function buildSessionLibrary(
       if (identities.has(dedupKey)) continue;
       identities.set(dedupKey, record);
     }
+    if (record.ownedId) ownedById.set(record.ownedId, record);
     records.push(record);
   }
 
@@ -324,6 +327,15 @@ export function buildSessionLibrary(
       provider: record.provider,
       nativeSessionId: record.nativeSessionId
     });
+    const linkedOwnedId = session.ownedSessionId?.trim() ?? '';
+    const linkedOwned = linkedOwnedId ? ownedById.get(linkedOwnedId) : undefined;
+    if (linkedOwned) {
+      linkedOwned.nativeSessionId ??= record.nativeSessionId;
+      linkedOwned.logPath ??= record.logPath;
+      linkedOwned.resumeCommand ??= record.resumeCommand;
+      if (dedupKey && !identities.has(dedupKey)) identities.set(dedupKey, linkedOwned);
+      continue;
+    }
     if (dedupKey) {
       const existing = identities.get(dedupKey);
       if (existing) {
