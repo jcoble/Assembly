@@ -47,13 +47,15 @@ test('a checkout with no lane still builds and launches, on data and ports of it
     assert.equal(result.status, 0, String(result.stderr));
     assert.doesNotMatch(String(result.stderr), /stop:/);
     const config = JSON.parse(readFileSync(join(root, 'desktop/target/dev-backend/lane.json'), 'utf8'));
-    assert.ok(config.home.startsWith(join(home, 'assembly-dev/worktrees', `${basename(root)}-`)), config.home);
+    assert.equal(config.home, join(root, '.assembly-profile'));
+    assert.equal(existsSync(join(home, 'assembly-dev')), false);
     assert.equal(config.tokenFile, join(config.home, 'env'));
     assert.equal(readFileSync(join(root, 'adapter-path'), 'utf8'), join(config.home, 'adapters'));
     assert.equal(readFileSync(join(config.home, 'agents.json'), 'utf8'), '[]');
-    assert.ok(config.port >= 20000 && config.port < 29000, String(config.port));
-    assert.ok(config.remotePort >= 30000 && config.remotePort < 39000, String(config.remotePort));
+    assert.ok(Number.isInteger(config.port) && config.port >= 20000 && config.port < 29000, String(config.port));
+    assert.ok(Number.isInteger(config.remotePort) && config.remotePort >= 30000 && config.remotePort < 39000, String(config.remotePort));
     assert.notEqual(config.remoteTokenFile, '.config/assembly-dotnet/env');
+    assert.match(config.remoteTokenFile, new RegExp(`^\\.config/assembly-dev-${basename(root)}-[0-9a-f]{16}/env$`));
     assert.ok(!config.remoteTokenFile.startsWith('/'), config.remoteTokenFile);
   } finally { rmSync(join(root, '..'), { recursive: true, force: true }); }
 });
@@ -66,32 +68,23 @@ test('the same checkout gets the same data and ports every time', () => {
   } finally { rmSync(join(root, '..'), { recursive: true, force: true }); }
 });
 
-test('a plain launch on an empty profile seeds it, asking only about its own profile, and later launches do not', () => {
-  const { root, run } = checkout();
-  const log = join(root, '../dotnet-log');
+test('a plain launch on an empty profile does not auto-seed and gives distinct worktrees distinct remote tokens', () => {
+  const first = checkout();
+  const second = checkout();
+  const log = join(first.root, '../dotnet-log');
   try {
-    assert.equal(run().status, 0);
-    const first = readFileSync(log, 'utf8');
-    const config = JSON.parse(readFileSync(join(root, 'desktop/target/dev-backend/lane.json'), 'utf8'));
-    const request = JSON.parse(first.split('\n').find(line => line.startsWith('request '))!.slice(8));
-    assert.equal(request.computedHome, config.home);
-    assert.equal(request.mode, 'if-empty');
-    assert.ok(first.indexOf('publish') < first.indexOf('Assembly.DevSeed'), 'the backend builds first');
-    assert.ok(existsSync(join(root, 'adapter-path.launched')), 'the app was not launched');
-    writeFileSync(log, '');
-    assert.equal(run().status, 0);
+    assert.equal(first.run().status, 0);
     assert.doesNotMatch(readFileSync(log, 'utf8'), /DevSeed/);
-  } finally { rmSync(join(root, '..'), { recursive: true, force: true }); }
-});
-
-test('the app still opens when it cannot be seeded, and says so', () => {
-  const { root, run } = checkout();
-  try {
-    const result = run({ SEED_FAIL: '1' });
-    assert.equal(result.status, 0, String(result.stderr));
-    assert.match(String(result.stderr), /without seed data/);
-    assert.ok(existsSync(join(root, 'adapter-path.launched')), 'the app was not launched');
-  } finally { rmSync(join(root, '..'), { recursive: true, force: true }); }
+    assert.ok(existsSync(join(first.root, 'adapter-path.launched')), 'the app was not launched');
+    assert.equal(second.run().status, 0);
+    const firstConfig = JSON.parse(readFileSync(join(first.root, 'desktop/target/dev-backend/lane.json'), 'utf8'));
+    const secondConfig = JSON.parse(readFileSync(join(second.root, 'desktop/target/dev-backend/lane.json'), 'utf8'));
+    assert.notEqual(firstConfig.home, secondConfig.home);
+    assert.notEqual(firstConfig.remoteTokenFile, secondConfig.remoteTokenFile);
+  } finally {
+    rmSync(join(first.root, '..'), { recursive: true, force: true });
+    rmSync(join(second.root, '..'), { recursive: true, force: true });
+  }
 });
 
 test('the app still opens when its agents cannot be installed, and says so', () => {

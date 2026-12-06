@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { lane, type Lane } from './dev-remote-identity.ts';
 import { command, quote, sshOptions } from './dev-remote-process.ts';
-import { profileFor, safePath } from './seed-dev.ts';
+import { freshProfileFor, profileFor, safePath } from './seed-dev.ts';
 
 export const MAC_EXTERNAL_LANES_ROOT = '/Volumes/Files/assembly-worktrees';
 
@@ -161,8 +161,8 @@ export async function cleanLane(root: string, staleStart = false, home = homedir
       catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
     }
   }
-  const profile = staleStart ? join(home, 'assembly-dev/worktrees', name + '-' + (await import('node:crypto')).createHash('sha256').update(root).digest('hex').slice(0, 16)) : profileFor(root, home).home;
-  const freshProfile = `${profile}-fresh`;
+  const profile = staleStart ? safePath(join(root, '.assembly-profile'), false) : profileFor(root).home;
+  const freshProfile = staleStart ? safePath(join(root, '.assembly-profile-fresh'), false) : freshProfileFor(root).home;
   const profiles = [profile, freshProfile];
   const data = laneDataDir(root, target.data, name, home), token = join(home, '.config', target.data);
   for (const profileDir of profiles) {
@@ -217,8 +217,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       const binding = JSON.parse(await fs.readFile(recordPath(name, home), 'utf8'));
       validateOwner(binding, resolve(root), home);
       if (!(await fs.readFile(join(root, '.lane'), 'utf8')).includes('LANE_ADOPTED=1')) throw Error('local-only cleanup is for an adopted checkout');
-      const profile = profileFor(root, home).home;
-      const freshProfile = `${profile}-fresh`;
+      const profile = profileFor(root).home;
+      const freshProfile = freshProfileFor(root).home;
       const profiles = [profile, freshProfile];
       for (const profileDir of profiles) {
         safePath(profileDir, false);

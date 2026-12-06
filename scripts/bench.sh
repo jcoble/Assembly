@@ -175,12 +175,10 @@ up() {
   say "build (${bench_mode}, $([ "$release_mode" = 1 ] && echo release || echo debug))"
   node scripts/drive/build.ts ${build_args[@]+"${build_args[@]}"}
 
-  local profile_root profile_name profile_hash expected_profile fresh_profile profile profile_real
+  local profile_root expected_profile fresh_profile profile profile_real
   profile_root=$(realpath -- "$root")
-  profile_name=$(basename "$profile_root" | LC_ALL=C sed 's/[^a-zA-Z0-9-]/-/g')
-  profile_hash=$(printf '%s' "$profile_root" | sha256sum)
-  expected_profile=$HOME/assembly-dev/worktrees/$profile_name-${profile_hash:0:16}
-  fresh_profile=${expected_profile}-fresh
+  expected_profile=$profile_root/.assembly-profile
+  fresh_profile=$profile_root/.assembly-profile-fresh
   if [ "$bench_mode" = fresh ]; then
     say 'fresh profile (--fresh)'
     profile=$fresh_profile

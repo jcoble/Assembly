@@ -1,26 +1,26 @@
-using System.Security.Cryptography;
-using System.Text;
-using System.Text.RegularExpressions;
-
 namespace Assembly.DevSeed;
 
 /// <summary>
-/// The one folder the seed may touch: assembly-dev/worktrees/&lt;name&gt;-&lt;hash&gt; under the user's home, derived from the
+/// The one folder the seed may touch: &lt;worktree&gt;/.assembly-profile, derived from the
 /// checkout. Anything else is refused before anything is created, so no path can reach live data.
 /// </summary>
 public static class SeedProfile
 {
-    public static string For(string worktree, string userHome)
+    public const string ProfileDirectoryName = ".assembly-profile";
+
+    public static string For(string worktree, string? userHome = null)
     {
+        _ = userHome;
         Plain(worktree);
+        var root = Path.TrimEndingDirectorySeparator(worktree);
         foreach (var marker in new[] { "desktop/Cargo.toml", "dotnet/Assembly.Desktop/Assembly.Desktop.csproj" })
-            if (!File.Exists(Path.Combine(worktree, marker))) throw new InvalidDataException("Not an Assembly worktree.");
-        var name = Regex.Replace(Path.GetFileName(worktree), "[^a-zA-Z0-9-]", "-");
-        var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(worktree)))[..16];
-        return Path.Combine(userHome, "assembly-dev", "worktrees", name + "-" + hash);
+            if (!File.Exists(Path.Combine(root, marker))) throw new InvalidDataException("Not an Assembly worktree.");
+        var profile = Path.Combine(root, ProfileDirectoryName);
+        Plain(profile);
+        return profile;
     }
 
-    public static string Check(string home, string worktree, string userHome)
+    public static string Check(string home, string worktree, string? userHome = null)
     {
         var expected = For(worktree, userHome);
         if (home != expected) throw new InvalidDataException($"The seed only writes to {expected}, not {home}.");

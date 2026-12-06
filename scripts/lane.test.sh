@@ -163,4 +163,10 @@ grep -q '^LANE_OWNER=' "$fresh/.lane"
 values=$(cd "$fresh" && HOME="$fixture_home" bash -ec '. scripts/lane-env.sh; echo "$DESKTOP_PORT $BOX_PORT $BOX_UNIT $DATA"')
 [ "$values" = "18817 9817 assembly-dotnet-fresh $fixture_home/assembly-dotnet-fresh" ]
 [ "$(git -C "$fresh" rev-parse HEAD)" = "$(git -C "$repo" rev-parse main)" ]
+mkdir -p "$fresh/.assembly-profile" "$fresh/.assembly-profile-fresh"
+printf db > "$fresh/.assembly-profile/assembly.db"
+printf db > "$fresh/.assembly-profile-fresh/assembly.db"
+[ -z "$(git -C "$fresh" status --short)" ] || { echo 'FAIL: worktree profile marked git status dirty despite info/exclude' >&2; exit 1; }
+grep -Fxq '.assembly-profile/' "$repo/.git/info/exclude"
+grep -Fxq '.assembly-profile-fresh/' "$repo/.git/info/exclude"
 echo 'PASS new native-only lane preserves main base, reserved numbering and isolation'

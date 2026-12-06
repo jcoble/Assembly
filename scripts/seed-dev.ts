@@ -1,9 +1,11 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, realpathSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+export const PROFILE_DIR_NAME = '.assembly-profile';
+export const FRESH_PROFILE_DIR_NAME = '.assembly-profile-fresh';
 
 const checkout = fileURLToPath(new URL('../', import.meta.url)).replace(/\/$/, '');
 
@@ -48,18 +50,23 @@ export function agentsNeedInstall(file: string): boolean {
     }));
   } catch { return false; }
 }
-export function profileFor(input: string, userHome = homedir()): { root: string; home: string } {
+export function worktreeProfileId(worktree: string): { root: string; hash: string; id: string; offset: number } {
+  const root = safePath(worktree, false);
+  const hash = createHash('sha256').update(root).digest('hex').slice(0, 16);
+  const name = basename(root).replace(/[^a-zA-Z0-9-]/g, '-');
+  const offset = Number.parseInt(hash.slice(-8), 16) % 9000;
+  return { root, hash, id: `${name}-${hash}`, offset };
+}
+export function profileFor(input: string, _userHome?: string): { root: string; home: string } {
   const root = realpathSync(safePath(input));
   for (const marker of ['desktop/Cargo.toml', 'dotnet/Assembly.Desktop/Assembly.Desktop.csproj']) {
     if (!existsSync(join(root, marker))) throw new Error(`Not an Assembly worktree (missing ${marker}).`);
   }
-  const key = createHash('sha256').update(root).digest('hex').slice(0, 16);
-  const name = basename(root).replace(/[^a-zA-Z0-9-]/g, '-');
-  return { root, home: safePath(join(userHome, 'assembly-dev', 'worktrees', `${name}-${key}`), false) };
+  return { root, home: safePath(join(root, PROFILE_DIR_NAME), false) };
 }
-export function freshProfileFor(input: string, userHome = homedir()): { root: string; home: string } {
-  const { root, home } = profileFor(input, userHome);
-  return { root, home: safePath(`${home}-fresh`, false) };
+export function freshProfileFor(input: string, _userHome?: string): { root: string; home: string } {
+  const { root } = profileFor(input);
+  return { root, home: safePath(join(root, FRESH_PROFILE_DIR_NAME), false) };
 }
 export function takeLauncherLock(home: string): () => void {
   safePath(home, false); mkdirSync(home, { recursive: true, mode: 0o700 });
@@ -84,9 +91,9 @@ export function waitForOwnedClose(owned: ReturnType<typeof spawn>): Promise<numb
 const help = `Usage: npm run seed:dev [-- --worktree PATH] [--profile PATH] [--if-empty]
 Resets this checkout's dev profile to the same synthetic state: sessions on every provider, projects with real
 small Git repos and worktrees, workflows, Board questions and a saved test machine that is offline.
-Destination: ~/assembly-dev/worktrees/<worktree-name>-<sha256(canonical-path)[0:16]>. Any other --profile is refused.
+Destination: <worktree>/.assembly-profile. Any other --profile is refused.
 Stop the app on that profile first. Installed adapters and agents.json are kept; everything else there is replaced.
---if-empty does nothing to a profile that already has work or was seeded before. app:dev runs that on each launch.
+--if-empty does nothing to a profile that already has work or was seeded before.
 It reads no database or backup, uses no network, and signs in to nothing.`;
 export const seedMarker = (home: string) => join(home, 'dev-seed.json');
 // What app:dev calls: a profile already decided on costs a stat, with no build.

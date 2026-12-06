@@ -181,3 +181,33 @@ test('adopted local cleanup refuses on -fresh lock and removes -fresh profile on
     rmSync(fixture, { recursive: true, force: true });
   }
 });
+
+test('staleStart cleanup removes worktree-contained .assembly-profile and .assembly-profile-fresh without requiring markers', async () => {
+  const fixture = mkdtempSync(join(realpathSync(tmpdir()), 'lane-clean-stale-'));
+  const home = join(fixture, 'local'), remoteHome = join(fixture, 'remote'), bin = join(fixture, 'bin');
+  const root = join(home, 'dev/work/worktrees/Assembly/stalelane');
+  const write = (file: string, text: string, mode = 0o600) => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, text, { mode }); };
+  const priorPath = process.env.PATH, priorRemote = process.env.CLEAN_TEST_REMOTE;
+  const owner: LaneOwner = { version: 1, name: 'stalelane', number: 6, owner: randomUUID(), host: hostname(), worktree: root };
+  try {
+    write(join(home, 'assembly-dev/lanes/stalelane.json'), JSON.stringify(owner));
+    const profile = join(root, '.assembly-profile');
+    const freshProfile = join(root, '.assembly-profile-fresh');
+    write(join(profile, 'assembly.db'), 'stale-profile');
+    write(join(freshProfile, 'assembly.db'), 'stale-fresh');
+    write(join(bin, 'lsof'), '#!/bin/sh\nexit 0\n', 0o755);
+    write(join(bin, 'ssh'), '#!/bin/bash\nexec env HOME="$CLEAN_TEST_REMOTE" bash -c "${@: -1}"\n', 0o755);
+    write(join(remoteHome, '.local/bin/node'), `#!/bin/sh\nexec '${process.execPath}' "$@"\n`, 0o755);
+    mkdirSync(remoteHome, { recursive: true });
+    process.env.PATH = bin + ':' + priorPath;
+    process.env.CLEAN_TEST_REMOTE = remoteHome;
+
+    await cleanLane(root, true, home);
+    assert.equal(existsSync(profile), false, 'stale .assembly-profile should be removed');
+    assert.equal(existsSync(freshProfile), false, 'stale .assembly-profile-fresh should be removed');
+  } finally {
+    process.env.PATH = priorPath;
+    if (priorRemote === undefined) delete process.env.CLEAN_TEST_REMOTE; else process.env.CLEAN_TEST_REMOTE = priorRemote;
+    rmSync(fixture, { recursive: true, force: true });
+  }
+});
