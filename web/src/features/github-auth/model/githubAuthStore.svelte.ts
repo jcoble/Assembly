@@ -1,6 +1,6 @@
 /**
- * Shared ref-counted GitHub OAuth account store (`github-settings` push topic + deep-link callback).
- * Zero timers, zero polling, zero raw Promises: acquired while Settings or Pull Requests is open.
+ * Shared ref-counted GitHub OAuth account store (`github-settings` push topic).
+ * Zero timers, zero frontend polling, zero raw Promises: acquired while Settings or Pull Requests is open.
  */
 
 import {
@@ -13,25 +13,26 @@ import {
 import { createAbortScope } from '@/shared/lib';
 import {
   abortGitHubOAuth,
-  finishGitHubOAuth,
+  copyGitHubUserCode,
   formatGitHubError,
   isGitHubConnected,
   openExternalGitHubUrl,
+  reconcileGitHubSettings,
+  shouldActivateAttempt,
   startGitHubOAuth,
-  subscribeGitHubOAuthCallback,
-  type ActiveGitHubOAuthAttempt,
-  type GitHubOAuthCallbackPayload
+  type ActiveGitHubOAuthAttempt
 } from './githubOAuthModel';
 
 class GitHubAuthStore {
   settings = $state<GitHubSettingsViewDto | null>(null);
   oauthAttempt = $state<ActiveGitHubOAuthAttempt | null>(null);
+  codeCopied = $state(false);
   busy = $state(false);
   error = $state<string | null>(null);
 
   private refCount = 0;
   private unsubTopic: (() => void) | null = null;
-  private unsubCallback: (() => void) | null = null;
+  private readonly seenAttemptIds = new Set<string>();
   private readonly scope = createAbortScope();
 
   get connected(): boolean {
@@ -71,34 +72,40 @@ class GitHubAuthStore {
         this.applySettings(event.item);
       }
     });
-    this.unsubCallback = subscribeGitHubOAuthCallback((payload) => {
-      void this.handleCallback(payload);
-    });
     void this.refresh();
   }
 
   private stop(): void {
     this.unsubTopic?.();
     this.unsubTopic = null;
-    this.unsubCallback?.();
-    this.unsubCallback = null;
     this.scope.next();
     if (this.oauthAttempt) {
       const active = this.oauthAttempt;
       this.oauthAttempt = null;
       void abortGitHubOAuth(active);
     }
+    this.seenAttemptIds.clear();
+    this.codeCopied = false;
     this.busy = false;
   }
 
   private applySettings(next: GitHubSettingsViewDto): void {
-    this.settings = next;
-    if (isGitHubConnected(next)) {
-      this.oauthAttempt = null;
-      this.error = null;
-    } else if (next.state === 'unauthorized') {
-      this.error = 'Your GitHub session expired or was revoked. Sign in again.';
+    if (next.pendingAttemptId) {
+      this.seenAttemptIds.add(next.pendingAttemptId);
     }
+    const reconciled = reconcileGitHubSettings(
+      {
+        settings: this.settings,
+        oauthAttempt: this.oauthAttempt,
+        codeCopied: this.codeCopied,
+        error: this.error
+      },
+      next
+    );
+    this.settings = next;
+    this.oauthAttempt = reconciled.oauthAttempt;
+    this.codeCopied = reconciled.codeCopied;
+    this.error = reconciled.error;
   }
 
   async refresh(): Promise<void> {
@@ -116,15 +123,19 @@ class GitHubAuthStore {
   async beginSignIn(): Promise<void> {
     if (this.busy) return;
     this.busy = true;
+    this.codeCopied = false;
     this.error = null;
     const signal = this.scope.next();
     try {
-      const attempt = await startGitHubOAuth(signal);
+      const { attempt, copied } = await startGitHubOAuth(signal);
       if (signal.aborted) {
         await abortGitHubOAuth(attempt);
         return;
       }
-      this.oauthAttempt = attempt;
+      if (shouldActivateAttempt(this.settings, this.seenAttemptIds, attempt)) {
+        this.oauthAttempt = attempt;
+        this.codeCopied = copied;
+      }
     } catch (reason) {
       if (!signal.aborted && !isSocketAbort(reason)) {
         this.error = formatGitHubError(reason);
@@ -132,6 +143,12 @@ class GitHubAuthStore {
     } finally {
       this.busy = false;
     }
+  }
+
+  async copyCode(): Promise<void> {
+    const code = this.oauthAttempt?.userCode;
+    if (!code) return;
+    this.codeCopied = await copyGitHubUserCode(code);
   }
 
   openAuthorizationAgain(): void {
@@ -142,6 +159,7 @@ class GitHubAuthStore {
   async cancelSignIn(): Promise<void> {
     const attempt = this.oauthAttempt;
     this.oauthAttempt = null;
+    this.codeCopied = false;
     this.error = null;
     this.scope.next();
     await abortGitHubOAuth(attempt);
@@ -150,6 +168,7 @@ class GitHubAuthStore {
   async signOut(): Promise<void> {
     if (this.busy) return;
     this.busy = true;
+    this.codeCopied = false;
     this.error = null;
     const signal = this.scope.next();
     try {
@@ -159,27 +178,6 @@ class GitHubAuthStore {
       this.applySettings(cleared);
     } catch (reason) {
       if (!signal.aborted && !isSocketAbort(reason)) {
-        this.error = formatGitHubError(reason);
-      }
-    } finally {
-      this.busy = false;
-    }
-  }
-
-  private async handleCallback(payload: GitHubOAuthCallbackPayload): Promise<void> {
-    const attempt = this.oauthAttempt;
-    if (!attempt || attempt.state !== payload.state) return;
-    this.busy = true;
-    this.error = null;
-    const signal = this.scope.next();
-    try {
-      const connected = await finishGitHubOAuth(attempt, payload.claimCode, signal);
-      if (signal.aborted) return;
-      this.oauthAttempt = null;
-      this.applySettings(connected);
-    } catch (reason) {
-      if (!signal.aborted && !isSocketAbort(reason)) {
-        this.oauthAttempt = null;
         this.error = formatGitHubError(reason);
       }
     } finally {

@@ -1,63 +1,61 @@
 /**
- * GitHub OAuth coordinator over `.NET` `github/{oauthBegin,oauthClaim,oauthCancel}`.
- * Zero timers, zero raw Promises: `.NET`'s `GitHubOAuth` owns the 300 s attempt lifetime.
+ * GitHub OAuth Device Flow coordinator over `.NET` `github/{oauthBegin,oauthCancel}`.
+ * Zero timers, zero polling, zero raw Promises: `.NET`'s `GitHubOAuth` owns the background poller
+ * and publishes completion, expiry, denial, or errors over the `github-settings` topic.
  */
 
 import {
   beginGitHubOAuth,
   cancelGitHubOAuth,
-  claimGitHubOAuth,
-  type GitHubOAuthStartDto,
-  type GitHubSettingsViewDto
+  type GitHubOAuthStartDto
 } from '@/shared/api';
 import { openExternalUrl } from '@/shared/native-host';
+import type { ActiveGitHubOAuthAttempt } from './githubAuthState';
 export {
   GITHUB_NOT_SIGNED_IN_CODE,
   formatGitHubError,
   isGitHubConnected,
   isGitHubNotSignedInError,
-  subscribeGitHubOAuthCallback,
+  reconcileGitHubSettings,
+  shouldActivateAttempt,
+  type ActiveGitHubOAuthAttempt,
   type GitHubAccountSnapshot,
-  type GitHubOAuthCallbackPayload
+  type GitHubAuthViewState
 } from './githubAuthState';
-
-export interface ActiveGitHubOAuthAttempt {
-  operationId: string;
-  authorizationUrl: string;
-  state: string;
-}
 
 export function openExternalGitHubUrl(url: string): void {
   openExternalUrl(url);
 }
 
-export async function startGitHubOAuth(signal?: AbortSignal): Promise<ActiveGitHubOAuthAttempt> {
-  const started: GitHubOAuthStartDto = await beginGitHubOAuth({ signal });
-  openExternalGitHubUrl(started.authorizationUrl);
-  return {
-    operationId: started.operationId,
-    authorizationUrl: started.authorizationUrl,
-    state: started.state
-  };
+export async function copyGitHubUserCode(code: string): Promise<boolean> {
+  if (!code || typeof navigator === 'undefined' || !navigator.clipboard?.writeText) return false;
+  try {
+    await navigator.clipboard.writeText(code);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
-export async function finishGitHubOAuth(
-  attempt: ActiveGitHubOAuthAttempt,
-  claimCode: string,
+export async function startGitHubOAuth(
   signal?: AbortSignal
-): Promise<GitHubSettingsViewDto> {
-  const trimmed = claimCode.trim();
-  if (!trimmed) {
-    throw new Error('GitHub sign-in did not include a confirmation code.');
-  }
-  return await claimGitHubOAuth(
-    {
-      operationId: attempt.operationId,
-      state: attempt.state,
-      claimCode: trimmed
+): Promise<{ attempt: ActiveGitHubOAuthAttempt; copied: boolean }> {
+  const started: GitHubOAuthStartDto = await beginGitHubOAuth({ signal });
+  const userCode = started.userCode || started.state;
+  const intervalSeconds = started.intervalSeconds ?? 5;
+  // Copy while Assembly still holds focus before handing off to the external browser.
+  const copied = await copyGitHubUserCode(userCode);
+  openExternalGitHubUrl(started.authorizationUrl);
+  return {
+    attempt: {
+      operationId: started.operationId,
+      authorizationUrl: started.authorizationUrl,
+      state: started.state,
+      userCode,
+      intervalSeconds
     },
-    { signal }
-  );
+    copied
+  };
 }
 
 export async function abortGitHubOAuth(attempt: ActiveGitHubOAuthAttempt | null): Promise<void> {

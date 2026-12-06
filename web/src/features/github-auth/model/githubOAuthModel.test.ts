@@ -3,11 +3,22 @@ import test from 'node:test';
 import { SocketCallError } from '../../../shared/api/socket/socketCallError.ts';
 import {
   GITHUB_NOT_SIGNED_IN_CODE,
+  formatGitHubError,
   isGitHubConnected,
   isGitHubNotSignedInError,
-  subscribeGitHubOAuthCallback,
-  type GitHubOAuthCallbackPayload
+  reconcileGitHubSettings,
+  shouldActivateAttempt,
+  type ActiveGitHubOAuthAttempt,
+  type GitHubAuthViewState
 } from './githubAuthState.ts';
+
+const sampleAttempt: ActiveGitHubOAuthAttempt = {
+  operationId: 'op-1',
+  authorizationUrl: 'https://github.com/login/device',
+  state: 'WXYZ-9876',
+  userCode: 'WXYZ-9876',
+  intervalSeconds: 5
+};
 
 test('isGitHubNotSignedInError detects structured github_not_signed_in errors and ignores unrelated errors', () => {
   assert.equal(
@@ -36,49 +47,126 @@ test('isGitHubConnected requires both hasToken and connected state', () => {
   );
 });
 
-test('subscribeGitHubOAuthCallback receives assembly:github-oauth CustomEvent and stops after unsubscribe', () => {
-  const listeners = new Map<string, Set<(event: Event) => void>>();
-  const fakeWindow = {
-    addEventListener(type: string, listener: (event: Event) => void) {
-      let set = listeners.get(type);
-      if (!set) {
-        set = new Set();
-        listeners.set(type, set);
-      }
-      set.add(listener);
-    },
-    removeEventListener(type: string, listener: (event: Event) => void) {
-      listeners.get(type)?.delete(listener);
-    },
-    dispatch(type: string, detail: unknown) {
-      for (const listener of listeners.get(type) ?? []) {
-        listener({ detail } as unknown as Event);
-      }
-    }
+test('reconcileGitHubSettings preserves active device-code attempt while matching pendingAttemptId is polling', () => {
+  const waiting: GitHubAuthViewState = {
+    settings: null,
+    oauthAttempt: sampleAttempt,
+    codeCopied: true,
+    error: null
   };
-  const previousWindow = (globalThis as { window?: unknown }).window;
-  (globalThis as { window?: unknown }).window = fakeWindow;
-  try {
-    const received: GitHubOAuthCallbackPayload[] = [];
-    const stop = subscribeGitHubOAuthCallback((payload) => received.push(payload));
 
-    fakeWindow.dispatch('assembly:github-oauth', { state: 's1', claimCode: 'c1' });
-    fakeWindow.dispatch('assembly:github-oauth', { state: 's2', code: 'c2' });
-    fakeWindow.dispatch('assembly:github-oauth', { state: '', claimCode: 'c3' });
-    fakeWindow.dispatch('assembly:github-oauth', null);
-    assert.deepEqual(received, [
-      { state: 's1', claimCode: 'c1' },
-      { state: 's2', claimCode: 'c2' }
-    ]);
+  const next = reconcileGitHubSettings(waiting, {
+    login: '',
+    hasToken: false,
+    generation: 0,
+    state: 'unconfigured',
+    error: null,
+    pendingAttemptId: 'op-1'
+  });
 
-    stop();
-    fakeWindow.dispatch('assembly:github-oauth', { state: 's3', claimCode: 'c3' });
-    assert.equal(received.length, 2);
-  } finally {
-    if (previousWindow === undefined) {
-      delete (globalThis as { window?: unknown }).window;
-    } else {
-      (globalThis as { window?: unknown }).window = previousWindow;
-    }
-  }
+  assert.deepEqual(next.oauthAttempt, sampleAttempt);
+  assert.equal(next.codeCopied, true);
+  assert.equal(next.error, null);
+});
+
+test('reconcileGitHubSettings clears spinner and waiting attempt on connected, oauth_expired, oauth_denied, transport failure, or cancel', () => {
+  const waiting: GitHubAuthViewState = {
+    settings: {
+      login: '',
+      hasToken: false,
+      generation: 0,
+      state: 'unconfigured',
+      error: null,
+      pendingAttemptId: 'op-1'
+    },
+    oauthAttempt: sampleAttempt,
+    codeCopied: true,
+    error: null
+  };
+
+  const connected = reconcileGitHubSettings(waiting, {
+    login: 'jesse',
+    hasToken: true,
+    generation: 1,
+    state: 'connected',
+    error: null,
+    pendingAttemptId: null
+  });
+  assert.equal(connected.oauthAttempt, null);
+  assert.equal(connected.codeCopied, false);
+  assert.equal(connected.error, null);
+
+  const expired = reconcileGitHubSettings(waiting, {
+    login: '',
+    hasToken: false,
+    generation: 0,
+    state: 'unconfigured',
+    error: 'oauth_expired',
+    pendingAttemptId: null
+  });
+  assert.equal(expired.oauthAttempt, null);
+  assert.equal(expired.codeCopied, false);
+  assert.equal(expired.error, formatGitHubError('oauth_expired'));
+
+  const denied = reconcileGitHubSettings(waiting, {
+    login: '',
+    hasToken: false,
+    generation: 0,
+    state: 'unconfigured',
+    error: 'oauth_denied',
+    pendingAttemptId: null
+  });
+  assert.equal(denied.oauthAttempt, null);
+  assert.equal(denied.error, formatGitHubError('oauth_denied'));
+
+  const transportFailed = reconcileGitHubSettings(waiting, {
+    login: '',
+    hasToken: false,
+    generation: 0,
+    state: 'unconfigured',
+    error: 'oauth_transport',
+    pendingAttemptId: null
+  });
+  assert.equal(transportFailed.oauthAttempt, null);
+  assert.equal(transportFailed.error, formatGitHubError('oauth_transport'));
+
+  const cancelled = reconcileGitHubSettings(waiting, {
+    login: '',
+    hasToken: false,
+    generation: 0,
+    state: 'unconfigured',
+    error: null,
+    pendingAttemptId: null
+  });
+  assert.equal(cancelled.oauthAttempt, null);
+  assert.equal(cancelled.codeCopied, false);
+  assert.equal(cancelled.error, null);
+});
+
+test('shouldActivateAttempt ignores an attempt that already completed or failed on the topic before oauthBegin returned', () => {
+  const seen = new Set<string>(['op-1']);
+  assert.equal(
+    shouldActivateAttempt(
+      { login: 'jesse', hasToken: true, generation: 1, state: 'connected', error: null, pendingAttemptId: null },
+      seen,
+      sampleAttempt
+    ),
+    false
+  );
+  assert.equal(
+    shouldActivateAttempt(
+      { login: '', hasToken: false, generation: 0, state: 'unconfigured', error: 'oauth_expired', pendingAttemptId: null },
+      seen,
+      sampleAttempt
+    ),
+    false
+  );
+  assert.equal(
+    shouldActivateAttempt(
+      { login: '', hasToken: false, generation: 0, state: 'unconfigured', error: null, pendingAttemptId: 'op-1' },
+      seen,
+      sampleAttempt
+    ),
+    true
+  );
 });

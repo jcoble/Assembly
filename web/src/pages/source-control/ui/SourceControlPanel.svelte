@@ -35,7 +35,9 @@
   import { Switch } from '@/shared/ui/switch';
   import { WorkingSpinner } from '@/shared/ui/working-spinner';
   import {
+    canRequestDiscard,
     describeDiscardQuestion,
+    reconcilePendingDiscard,
     type DiscardQuestion,
     type DiscardTarget
   } from '../model/discardConfirm';
@@ -93,6 +95,7 @@
   $effect(() => {
     const becameVisible = visible && !wasVisible;
     wasVisible = visible;
+    if (!visible) untrack(() => (pendingDiscard = reconcilePendingDiscard(pendingDiscard, visible)));
     const activeTarget = rootAvailable ? target : null;
     if (!visible || !activeTarget) {
       untrack(() => releaseHistorySurface());
@@ -282,7 +285,7 @@
   let pendingDiscard = $state<{ question: DiscardQuestion; run: () => void } | null>(null);
 
   function askToDiscard(file: GitWorkingFile): void {
-    if (!canChange || busy) return;
+    if (!canRequestDiscard({ visible, canChange, busy })) return;
     const discardTarget: DiscardTarget = {
       relativePath: file.relativePath,
       untracked: isGitFileUntracked(file)
@@ -294,7 +297,7 @@
   }
 
   function askToDiscardAll(): void {
-    if (!canDiscardAll) return;
+    if (!visible || !canDiscardAll) return;
     const untrackedCount = discardAllUntrackedCount(panel.status);
     pendingDiscard = {
       question: describeDiscardQuestion({ scope: 'all', targets: [], untrackedCount }),
@@ -305,7 +308,7 @@
   function confirmDiscard(): void {
     const pending = pendingDiscard;
     pendingDiscard = null;
-    if (!pending || !canChange) return;
+    if (!visible || !pending || !canChange) return;
     pending.run();
   }
 
@@ -551,14 +554,16 @@
   {/if}
 </div>
 
-<DiscardConfirmDialog
-  question={pendingDiscard?.question ?? null}
-  open={pendingDiscard !== null}
-  onOpenChange={(next) => {
-    if (!next) pendingDiscard = null;
-  }}
-  onConfirm={confirmDiscard}
-/>
+{#if visible && pendingDiscard}
+  <DiscardConfirmDialog
+    question={pendingDiscard.question}
+    open={true}
+    onOpenChange={(next) => {
+      if (!next) pendingDiscard = null;
+    }}
+    onConfirm={confirmDiscard}
+  />
+{/if}
 
 <AddRemoteDialog bind:open={addRemoteOpen} onAdd={addRemote} />
 

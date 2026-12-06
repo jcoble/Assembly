@@ -14,6 +14,9 @@ public sealed class GitHubSettings
     private readonly ISecretStore _secrets;
     private readonly IGitHubAccountHttp _http;
     private readonly SemaphoreSlim _lease = new(1);
+    private readonly Lock _oauthStateLock = new();
+    private string? _pendingAttemptId;
+    private string? _oauthError;
 
     public GitHubSettings(IAppDatabase db, ISecretStore secrets, IGitHubAccountHttp http)
     {
@@ -35,12 +38,27 @@ public sealed class GitHubSettings
             """));
     }
 
-    public GitHubSettingsView Read() => _db.QueryFirst(
-        "SELECT login,secret_account,generation,state,error FROM github_connection WHERE singleton=1",
-        r => new GitHubSettingsView(r.Text(0), !r.IsNull(1), r.Long(2), r.Text(3), r.IsNull(4) ? null : r.Text(4)),
-        default)!;
+    public GitHubSettingsView Read()
+    {
+        var row = _db.QueryFirst(
+            "SELECT login,secret_account,generation,state,error FROM github_connection WHERE singleton=1",
+            r => (Login: r.Text(0), HasToken: !r.IsNull(1), Generation: r.Long(2), State: r.Text(3), Error: r.IsNull(4) ? null : r.Text(4)),
+            default);
+        return BuildView(row.Login, row.HasToken, row.Generation, row.State, row.Error);
+    }
 
-    public GitHubSettingsView Commit(Change change) => _db.Writer.Write("github.oauthClaim", change.Commit);
+    public GitHubSettingsView Commit(Change change) => _db.Writer.Write("github.oauthCommit", change.Commit);
+
+    public GitHubSettingsView PublishOAuthState(string? pendingAttemptId, string? oauthError) =>
+        _db.Writer.Write("github.oauthState", s =>
+        {
+            lock (_oauthStateLock)
+            {
+                _pendingAttemptId = pendingAttemptId;
+                _oauthError = oauthError;
+            }
+            return Publish(s);
+        });
 
     public async Task<Change> StageAsync(string? token, CancellationToken ct)
     {
@@ -111,6 +129,11 @@ public sealed class GitHubSettings
         EnqueueOld(scope);
         scope.Execute(
             "UPDATE github_connection SET login='',secret_account=NULL,generation=generation+1,state='clearing',error=NULL WHERE singleton=1");
+        lock (_oauthStateLock)
+        {
+            _pendingAttemptId = null;
+            _oauthError = null;
+        }
         return Publish(scope);
     }
 
@@ -129,13 +152,26 @@ public sealed class GitHubSettings
     private static void EnqueueOld(IWriteScope s) => s.Execute(
         "INSERT OR IGNORE INTO github_secret_cleanup(account) SELECT secret_account FROM github_connection WHERE singleton=1 AND secret_account IS NOT NULL");
 
-    private static GitHubSettingsView Publish(IWriteScope s)
+    private GitHubSettingsView Publish(IWriteScope s)
     {
-        var view = s.QueryFirst(
+        var row = s.QueryFirst(
             "SELECT login,secret_account,generation,state,error FROM github_connection WHERE singleton=1",
-            r => new GitHubSettingsView(r.Text(0), !r.IsNull(1), r.Long(2), r.Text(3), r.IsNull(4) ? null : r.Text(4)))!;
+            r => (Login: r.Text(0), HasToken: !r.IsNull(1), Generation: r.Long(2), State: r.Text(3), Error: r.IsNull(4) ? null : r.Text(4)));
+        var view = BuildView(row.Login, row.HasToken, row.Generation, row.State, row.Error);
         s.Publish("github-settings", null, view, GitHubJson.Default.GitHubSettingsView);
         return view;
+    }
+
+    private GitHubSettingsView BuildView(string login, bool hasToken, long generation, string state, string? dbError)
+    {
+        string? pending;
+        string? oauthError;
+        lock (_oauthStateLock)
+        {
+            pending = _pendingAttemptId;
+            oauthError = _oauthError;
+        }
+        return new GitHubSettingsView(login, hasToken, generation, state, oauthError ?? dbError, pending);
     }
 
     public async Task ReconcileAsync(CancellationToken ct)
@@ -197,7 +233,12 @@ public sealed class GitHubSettings
                 new SqlArg("$l", login),
                 new SqlArg("$a", account));
             s.Execute("DELETE FROM github_secret_cleanup WHERE account=$a", new SqlArg("$a", account));
-            return Publish(s);
+            lock (owner._oauthStateLock)
+            {
+                owner._pendingAttemptId = null;
+                owner._oauthError = null;
+            }
+            return owner.Publish(s);
         }
         public void Dispose()
         {
