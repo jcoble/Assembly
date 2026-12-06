@@ -16,6 +16,7 @@ public sealed partial class AgentsFile : IReadOnlyList<AgentDescriptor>
 {
     private sealed record Snapshot(string Revision, IReadOnlyList<AgentDescriptor> Agents);
     private sealed record Owner(string Machine, ITopics Topics);
+    private readonly Lock _inProcessGate = new();
     private Snapshot _snapshot = new("", []);
     private Owner? _owner;
     private event Action<string>? _reloaded;
@@ -233,16 +234,37 @@ public sealed partial class AgentsFile : IReadOnlyList<AgentDescriptor>
         return new(Convert.ToHexStringLower(SHA256.HashData(bytes)), Array.AsReadOnly(frozen));
     }
 
-    private FileStream TakeLock()
+    private IDisposable TakeLock()
     {
+        _inProcessGate.Enter();
         try
         {
             var options = new FileStreamOptions { Mode = FileMode.OpenOrCreate, Access = FileAccess.ReadWrite, Share = FileShare.None };
             if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-            return new FileStream(LockPath, options);
+            return new HeldLock(_inProcessGate, new FileStream(LockPath, options));
         }
-        catch (IOException) { throw Refusal("runtime_settings_busy"); }
-        catch (UnauthorizedAccessException) { throw Refusal("runtime_settings_unavailable"); }
+        catch (IOException)
+        {
+            _inProcessGate.Exit();
+            throw Refusal("runtime_settings_busy");
+        }
+        catch (UnauthorizedAccessException)
+        {
+            _inProcessGate.Exit();
+            throw Refusal("runtime_settings_unavailable");
+        }
+    }
+
+    private sealed class HeldLock(Lock gate, FileStream stream) : IDisposable
+    {
+        private int _disposed;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            try { stream.Dispose(); }
+            finally { gate.Exit(); }
+        }
     }
 
     private void Publish(byte[] bytes, CancellationToken ct)

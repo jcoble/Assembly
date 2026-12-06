@@ -51,13 +51,19 @@
   let busyKey = $state<string | null>(null);
   let actionError = $state('');
 
+  function hostHasRuntimeAccess(host: UnifiedProviderHost): boolean {
+    return host.isInstalled || (host.state === 'error' && Boolean(host.entityId));
+  }
+
   const runtimeCandidateHosts = $derived(
-    entry.hosts.filter((host) => Boolean(host.engineMachine) && (host.isInstalled || host.state === 'installing'))
+    entry.hosts.filter(
+      (host) => Boolean(host.engineMachine) && (hostHasRuntimeAccess(host) || host.state === 'installing')
+    )
   );
 
   const selectedRuntimeHost = $derived<UnifiedProviderHost | null>(
     runtimeCandidateHosts.find((host) => host.machineName === (runtimeMachineKey ?? focusMachine)) ??
-      runtimeCandidateHosts.find((host) => host.isInstalled) ??
+      runtimeCandidateHosts.find((host) => hostHasRuntimeAccess(host)) ??
       runtimeCandidateHosts[0] ??
       null
   );
@@ -478,7 +484,7 @@
         </div>
       {/if}
 
-      {#if selectedRuntimeHost.isInstalled && selectedRuntimeHost.engineMachine}
+      {#if hostHasRuntimeAccess(selectedRuntimeHost) && selectedRuntimeHost.engineMachine}
         <ProviderRuntimeSection
           machine={selectedRuntimeHost.engineMachine}
           provider={entry.id}

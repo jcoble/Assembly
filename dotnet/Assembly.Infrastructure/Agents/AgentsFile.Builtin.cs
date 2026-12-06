@@ -147,8 +147,12 @@ public sealed partial class AgentsFile
             var (document, current) = ReadCurrent();
             var obj = document.OfType<JsonObject>().FirstOrDefault(node => node["id"]?.GetValue<string>() == providerId);
             if (obj is null) return current.Revision;
-            if (string.IsNullOrWhiteSpace(cliPath)) obj.Remove("cli");
-            else obj["cli"] = cliPath;
+            var normalizedCli = string.IsNullOrWhiteSpace(cliPath) ? null : cliPath;
+            var existingCli = obj["cli"]?.GetValue<string>();
+            if (string.Equals(existingCli, normalizedCli, StringComparison.Ordinal))
+                return current.Revision;
+            if (normalizedCli is null) obj.Remove("cli");
+            else obj["cli"] = normalizedCli;
 
             var bytes = Encoding.UTF8.GetBytes(document.ToJsonString() + "\n");
             var replacement = Parse(bytes);

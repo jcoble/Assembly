@@ -8,26 +8,34 @@ internal sealed partial class TwoTrackUpdateCoordinator
     private void StartTrack1(string? machine, IReadOnlyList<UpdateItem> items)
     {
         var key = machine ?? "local";
-        var adaptersBehind = items.Any(i => i.Kind == "adapter" && i.State == UpdateItem.Behind);
-        var enabledAdapters = adaptersBehind && BuiltinProviderCatalog.Ordered.Any(r => r.HasExternalAdapter && _isProviderProvisionedAndEnabled(r.Id));
+        var behindAdapters = items
+            .Where(i => i.Kind == "adapter" && i.State == UpdateItem.Behind)
+            .OrderBy(i => i.Name, StringComparer.Ordinal)
+            .ToArray();
+        var enabledAdapters = behindAdapters.Length > 0 && BuiltinProviderCatalog.Ordered.Any(r => r.HasExternalAdapter && _isProviderProvisionedAndEnabled(r.Id));
         if (enabledAdapters)
         {
+            var adapterFingerprint = string.Join('|', behindAdapters.Select(i => $"{i.Name}={i.Wanted ?? ""}"));
             lock (_gate)
             {
-                if (_activeAdapterUpdates.Add(key))
-                    _work.Start($"track1 adapters {key}", stop => RunSideBySideAdaptersAsync(machine, key, stop));
+                if (!_attemptedAdapterUpdates.Contains((key, adapterFingerprint)) && _activeAdapterUpdates.Add(key))
+                    _work.Start($"track1 adapters {key}", stop => RunSideBySideAdaptersAsync(machine, key, adapterFingerprint, stop));
             }
         }
 
         foreach (var cliItem in items.Where(i => i.Kind == "cli" && i.State == UpdateItem.Behind && i.Wanted is not null))
         {
             if (!_isProviderProvisionedAndEnabled(cliItem.Name)) continue;
+            lock (_gate)
+            {
+                if (_attemptedCliUpdates.Contains((key, cliItem.Name, cliItem.Wanted!))) continue;
+            }
             var managedBy = cliItem.ManagedBy;
             _work.Start($"track1 cli {key}:{cliItem.Name}", stop => TryRunCliUpdateAsync(machine, cliItem.Name, cliItem.Wanted!, stop, managedBy));
         }
     }
 
-    private async Task RunSideBySideAdaptersAsync(string? machine, string key, CancellationToken ct)
+    private async Task RunSideBySideAdaptersAsync(string? machine, string key, string adapterFingerprint, CancellationToken ct)
     {
         var started = false;
         try
@@ -43,6 +51,7 @@ internal sealed partial class TwoTrackUpdateCoordinator
             }
             if (!hasUnheldAdapter) return;
 
+            lock (_gate) _attemptedAdapterUpdates.Add((key, adapterFingerprint));
             started = true;
             UpdateAutoToolsStatus(machine, running: true, label: "Updating ACP adapters…");
             await _updateAdaptersSideBySideAsync(machine, new ToolsBehind(Adapters: true, Clis: []), _ => { }, ct);
@@ -95,7 +104,12 @@ internal sealed partial class TwoTrackUpdateCoordinator
                 UpdateAutoToolsStatus(machine, running: false);
                 return;
             }
-            lock (_gate) _deferredClis.Remove((machineKey, provider));
+            lock (_gate)
+            {
+                _deferredClis.Remove((machineKey, provider));
+                if (!_attemptedCliUpdates.Add((machineKey, provider, targetVersion)))
+                    return;
+            }
             UpdateAutoToolsStatus(machine, running: true, label: $"Updating {provider} CLI…");
             var failureReason = await _updateSingleCliAsync(machine, provider, targetVersion, ct);
             if (failureReason is "external_managed" or "homebrew")

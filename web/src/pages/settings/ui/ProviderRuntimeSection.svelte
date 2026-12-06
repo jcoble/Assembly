@@ -74,9 +74,9 @@
       savedNote = '';
       if (!targetMachine || !targetProvider) return;
       void loadRuntime(targetMachine, targetProvider, generation);
-      return subscribeProviderRuntime(targetMachine, () => {
-        if (!dirty && !saving) {
-          void loadRuntime(targetMachine, targetProvider, generation);
+      return subscribeProviderRuntime(targetMachine, (event) => {
+        if (event.type === 'change' && !dirty && !saving) {
+          void loadRuntime(targetMachine, targetProvider, generation, runtime !== null);
         }
       });
     });
@@ -93,12 +93,15 @@
   async function loadRuntime(
     targetMachine: string,
     targetProvider: string,
-    generation: number
+    generation: number,
+    background = false
   ): Promise<void> {
     const signal = readScope.next();
     const expectedTarget = `${targetMachine}::${targetProvider}`;
-    loading = true;
-    errorMessage = '';
+    if (!background) {
+      loading = true;
+      errorMessage = '';
+    }
     try {
       const data = await readProviderRuntime(
         { machine: targetMachine, provider: targetProvider },
@@ -108,12 +111,15 @@
       runtime = data;
       binaryPath = data.settings.binaryPath ?? '';
       configHome = data.settings.configHome ?? '';
+      errorMessage = '';
     } catch (error) {
       if (!signal.aborted && generation === targetGeneration && !isSocketAbort(error)) {
-        errorMessage = presentError(error).summary;
+        if (!background || runtime === null) {
+          errorMessage = presentError(error).summary;
+        }
       }
     } finally {
-      if (!signal.aborted && generation === targetGeneration) loading = false;
+      if (!signal.aborted && generation === targetGeneration && !background) loading = false;
     }
   }
 

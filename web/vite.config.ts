@@ -7,7 +7,10 @@ export default defineConfig({
   server: {
     host: '127.0.0.1',
     port: 5180,
-    strictPort: true
+    strictPort: true,
+    watch: {
+      ignored: ['**/.assembly-profile/**', '**/.assembly-profile-fresh/**']
+    }
   },
   preview: {
     host: '127.0.0.1',
