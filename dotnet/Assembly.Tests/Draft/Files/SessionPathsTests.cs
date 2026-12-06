@@ -1,5 +1,10 @@
 using Assembly.Application.Common.Calls;
+using Assembly.Application.Features.Chat.Rows;
+using Assembly.Application.Features.Chat.Sessions;
 using Assembly.Infrastructure.Chat;
+using Assembly.Infrastructure.Chat.Files;
+using Assembly.Infrastructure.Persistence;
+using Assembly.Tests.Support;
 
 namespace Assembly.Tests.Draft.Files;
 
@@ -8,6 +13,39 @@ public sealed class SessionPathsTests : IDisposable
     private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("session-paths-");
 
     public void Dispose() => _root.Delete(recursive: true);
+
+    [Fact]
+    public void RootOf_and_FileOwner_report_checkout_unavailable_for_deleted_materialized_worktree_and_keep_unmaterialized_message()
+    {
+        using var file = new TempDatabase();
+        using var db = AppDatabase.Open(file.Path, TimeProvider.System, new RecordingTopics());
+        RowStore.Open(db);
+        global::Assembly.Engine.Persistence.EngineSchema.Open(db, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        var checkouts = Path.Combine(_root.FullName, "checkouts");
+        var sessions = SessionStore.Open(db, TimeProvider.System, checkouts);
+        var owners = new FileOwner(sessions, db);
+
+        // 1. Unmaterialized legacy managed checkout still throws "made on its first message".
+        var unmaterialized = sessions.Create("claude", "https://github.com/o/r");
+        var waitingRootErr = Assert.Throws<CallFailed>(() => SessionPaths.RootOf(sessions, unmaterialized.SessionId));
+        Assert.Contains("made on its first message", waitingRootErr.Message);
+        Assert.Null(waitingRootErr.Reason);
+        var waitingFileErr = Assert.Throws<CallFailed>(() => owners.Resolve(unmaterialized.SessionId, default));
+        Assert.Contains("made on its first message", waitingFileErr.Message);
+
+        // 2. Materialized session whose active worktree folder was deleted externally throws checkout_unavailable.
+        var deletedWorktree = Directory.CreateDirectory(Path.Combine(_root.FullName, "deleted-wt")).FullName;
+        var materialized = sessions.Create("claude", deletedWorktree, workingFolder: deletedWorktree);
+        Directory.Delete(deletedWorktree, recursive: true);
+
+        var rootErr = Assert.Throws<CallFailed>(() => SessionPaths.RootOf(sessions, materialized.SessionId));
+        Assert.Equal("checkout_unavailable", rootErr.Reason);
+        Assert.Contains("missing on disk", rootErr.Message);
+
+        var fileErr = Assert.Throws<CallFailed>(() => owners.Resolve(materialized.SessionId, default));
+        Assert.Equal("checkout_unavailable", fileErr.Reason);
+        Assert.Contains("missing on disk", fileErr.Message);
+    }
 
     // Pins: files#10
     [Theory]

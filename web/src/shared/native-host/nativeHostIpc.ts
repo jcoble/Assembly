@@ -67,10 +67,11 @@ export function sendNativeFilesCommand(
   });
 }
 
-export function openNativeNewSession(projectId?: string | null): void {
+export function openNativeNewSession(projectId?: string | null, folder?: string | null): void {
   postHybridIpc({
     t: 'new_session',
-    project_id: projectId ?? null
+    project_id: projectId ?? null,
+    folder: folder ?? null
   });
 }
 
@@ -103,6 +104,15 @@ export function notifyProviderSignedIn(): void {
 
 export function notifyProvidersChanged(): void {
   postHybridIpc({ t: 'providers_changed' });
+}
+
+export function notifyProjectCreated(projectId: string, machine: string, title: string): void {
+  postHybridIpc({
+    t: 'project_created',
+    project_id: projectId,
+    machine,
+    title
+  });
 }
 
 /**
@@ -223,6 +233,14 @@ export type HybridHostEvent =
     }
   | {
       type: 'chatFocused';
+    }
+  | {
+      type: 'openNewProject';
+      machine: string | null;
+      source: 'composer' | 'command_palette';
+    }
+  | {
+      type: 'openProviderSettings';
     };
 
 export type NativeBrowserHostEvent =
@@ -455,6 +473,21 @@ export function parseHybridHostEvent(raw: unknown): HybridHostEvent | null {
   }
   if (candidate.type === 'chatFocused') {
     return { type: 'chatFocused' };
+  }
+  if (candidate.type === 'openNewProject') {
+    const source = candidate.source === 'command_palette' ? 'command_palette' : 'composer';
+    const machine =
+      typeof candidate.machine === 'string' && candidate.machine.trim().length > 0
+        ? candidate.machine.trim()
+        : null;
+    return {
+      type: 'openNewProject',
+      machine,
+      source
+    };
+  }
+  if (candidate.type === 'openProviderSettings') {
+    return { type: 'openProviderSettings' };
   }
   return null;
 }

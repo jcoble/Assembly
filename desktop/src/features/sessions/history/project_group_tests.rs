@@ -80,3 +80,40 @@ fn only_backend_classified_bare_sessions_share_one_group_per_machine() {
     assert_eq!(ids(&groups[0]), ["s3"]);
     assert_eq!(ids(&groups[3]), ["s4", "s0"]);
 }
+
+#[test]
+fn history_groups_prefer_custom_project_title_when_present_and_keep_machine_suffix() {
+    let titled = |id: &str,
+                  folder: &str,
+                  machine: Option<&str>,
+                  project_title: Option<&str>|
+     -> SessionItem {
+        serde_json::from_value(json!({
+            "sessionId": id,
+            "agent": "claude",
+            "repoUrl": folder,
+            "machine": machine,
+            "projectTitle": project_title,
+            "updatedAt": 1
+        }))
+        .expect("a session item")
+    };
+    let items = [
+        titled(
+            "s4",
+            "https://github.com/jcoble/Assembly",
+            None,
+            Some("Assembly Core"),
+        ),
+        titled("s3", "/srv/relay", Some("Workbox Test"), Some("Web Relay")),
+        titled("s2", "https://github.com/jcoble/Assembly", None, None),
+        titled("s1", "/w/plain", None, Some("   ")),
+    ];
+    let groups = ProjectGroup::all(&items);
+    let labels: Vec<String> = groups.iter().map(ProjectGroup::label).collect();
+    assert_eq!(
+        labels,
+        ["Assembly Core", "Web Relay · Workbox Test", "plain"]
+    );
+    assert_eq!(ids(&groups[0]), ["s4", "s2"]);
+}

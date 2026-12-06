@@ -23,6 +23,8 @@ pub struct StartRequest {
     project: Option<ProjectRecord>,
     machine: Option<String>,
     checkout: Option<CheckoutIntent>,
+    /// Optional linked worktree/checkout path belonging to `project`, forwarded as `checkoutPath`.
+    checkout_path: Option<String>,
     expected_source: ExpectedRowSource,
     initial_config: Value,
 }
@@ -64,9 +66,25 @@ impl StartRequest {
             project,
             machine,
             checkout,
+            checkout_path: None,
             expected_source,
             initial_config,
         })
+    }
+    /// Attaches a linked worktree path belonging to `project` to be sent as `checkoutPath`.
+    pub fn with_checkout_path(mut self, checkout_path: Option<String>) -> Result<Self, String> {
+        let checkout_path = checkout_path
+            .map(|path| path.trim().to_string())
+            .filter(|path| !path.is_empty());
+        if let Some(path) = checkout_path {
+            let Some(project) = &self.project else {
+                return Err("No project does not accept a checkout path.".into());
+            };
+            if path != project.root_path {
+                self.checkout_path = Some(path);
+            }
+        }
+        Ok(self)
     }
     pub fn source(&self) -> &ExpectedRowSource {
         &self.expected_source
@@ -87,8 +105,14 @@ impl StartRequest {
         self.machine.as_deref()
     }
     pub fn arguments(&self) -> Value {
-        json!({"agent":self.agent,"clientId":self.client_id,"projectId":self.project.as_ref().map(|p|p.id.as_str()),
-            "machine":self.machine,"checkout":self.checkout,"expectedSource":self.expected_source,"initialConfig":self.initial_config})
+        let mut args = json!({"agent":self.agent,"clientId":self.client_id,"projectId":self.project.as_ref().map(|p|p.id.as_str()),
+            "machine":self.machine,"checkout":self.checkout,"expectedSource":self.expected_source,"initialConfig":self.initial_config});
+        if let Some(checkout_path) = &self.checkout_path
+            && let Some(object) = args.as_object_mut()
+        {
+            object.insert("checkoutPath".into(), json!(checkout_path));
+        }
+        args
     }
     pub fn by_client_arguments(&self) -> Value {
         json!({"clientId":self.client_id,"machine":self.machine,"expectedSource":self.expected_source})

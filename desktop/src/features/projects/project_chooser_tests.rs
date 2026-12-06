@@ -1,4 +1,6 @@
-use super::{ProjectChooser, ProjectRecord, default_project};
+use super::{
+    ProjectChooser, ProjectChooserEvent, ProjectRecord, default_project, project_initials,
+};
 use crate::core::socket::{
     client::SocketClient,
     endpoint::Endpoint,
@@ -8,6 +10,8 @@ use crate::core::socket::{
 use futures_channel::mpsc::unbounded;
 use gpui::TestAppContext;
 use serde_json::json;
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 fn record(id: &str, machine: &str, used: i64) -> ProjectRecord {
     serde_json::from_value(json!({"id":id,"machine":machine,"rootPath":format!("/owned/{id}"),"title":"same title","repoKey":null,
@@ -126,4 +130,115 @@ async fn search_uses_sql_filter_and_an_old_answer_cannot_replace_the_current_cho
             .iter()
             .any(|frame| frame["feature"] == "sessions" || frame["method"] == "create")
     );
+}
+
+#[test]
+fn project_initials_matches_sveltekit_badge_convention() {
+    assert_eq!(project_initials("Assembly Core"), "AC");
+    assert_eq!(project_initials("mac-command-bar"), "MC");
+    assert_eq!(project_initials("web-relay"), "WR");
+    assert_eq!(project_initials("proto-lab"), "PL");
+    assert_eq!(project_initials("MyApp"), "MA");
+    assert_eq!(project_initials("Assembly"), "AS");
+    assert_eq!(project_initials("https://github.com/jcoble/Assembly"), "JA");
+    assert_eq!(project_initials("No project"), "");
+    assert_eq!(project_initials("   "), "");
+}
+
+#[gpui::test]
+fn new_project_row_emits_new_project_event_only_when_unlocked(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (chooser, cx) = cx.add_window_view(|window, cx| ProjectChooser::new(None, window, cx));
+    let requested = Rc::new(Cell::new(0usize));
+    let count = requested.clone();
+    let _sub = cx.update(|_, cx| {
+        cx.subscribe(&chooser, move |_, event: &ProjectChooserEvent, _| {
+            if matches!(event, ProjectChooserEvent::NewProject) {
+                count.set(count.get() + 1);
+            }
+        })
+    });
+    chooser.update(cx, |chooser, cx| chooser.request_new_project(cx));
+    cx.run_until_parked();
+    assert_eq!(requested.get(), 1);
+
+    chooser.update(cx, |chooser, cx| {
+        chooser.set_locked(true, cx);
+        chooser.request_new_project(cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(requested.get(), 1);
+}
+
+#[gpui::test]
+async fn background_registry_refresh_does_not_reemit_default_pick(cx: &mut TestAppContext) {
+    let (changed, mut changes) = unbounded();
+    let sent = changed.clone();
+    let backend = FakeBackend::start(move |frame| {
+        if let Some(answer) = hello(frame) {
+            return answer;
+        }
+        let _ = sent.unbounded_send(());
+        if frame["t"] == "sub" {
+            return vec![Reply::Frame(
+                json!({"t":"state","sub":frame["id"],"items":[]}),
+            )];
+        }
+        if frame["t"] != "call" {
+            return vec![];
+        }
+        let project = json!({"id":"existing","machine":"local","rootPath":"/owned/existing","title":"Existing","repoKey":null,"pinnedAt":null,"removedAt":null,"createdAt":1,"lastUsedAt":10});
+        vec![Reply::Frame(
+            json!({"t":"result","id":frame["id"],"result":{"projects":[project],"next":null}}),
+        )]
+    });
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        SocketClient::start(
+            Endpoint {
+                port: backend.port,
+                token: "secret".into(),
+            },
+            cx,
+        );
+    });
+    let (chooser, cx) = cx.add_window_view(|window, cx| ProjectChooser::new(None, window, cx));
+    let sent = changed.clone();
+    let _observe = cx.update(|_, cx| {
+        cx.observe(&chooser, move |_, _| {
+            let _ = sent.unbounded_send(());
+        })
+    });
+    until("initial auto-pick settles", &mut changes, &changed, || {
+        cx.run_until_parked();
+        chooser.read_with(cx, |c, _| {
+            !c.loading && c.choice == super::ProjectChoice::Project("existing".into())
+        })
+    })
+    .await;
+
+    // A later background unfiltered search (e.g. from a projects topic revision push) must not
+    // re-emit `Picked` and clobber a pending modal handoff revision.
+    let picks = Rc::new(Cell::new(0usize));
+    let picks_seen = picks.clone();
+    let _sub = cx.update(|_, cx| {
+        cx.subscribe(&chooser, move |_, event: &ProjectChooserEvent, _| {
+            if matches!(event, ProjectChooserEvent::Picked { .. }) {
+                picks_seen.set(picks_seen.get() + 1);
+            }
+        })
+    });
+    chooser.update(cx, |chooser, cx| chooser.search(String::new(), cx));
+    until(
+        "second unfiltered read completes",
+        &mut changes,
+        &changed,
+        || {
+            cx.run_until_parked();
+            chooser.read_with(cx, |c, _| !c.loading && c.rows.len() == 1)
+        },
+    )
+    .await;
+    assert_eq!(picks.get(), 0);
 }

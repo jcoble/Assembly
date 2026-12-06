@@ -2,11 +2,11 @@
   /**
    * FileExplorerPage.svelte — lean SvelteKit hybrid host for the native GPUIKit `HybridFilesPane`.
    *
-   * Mounts the transparent `#native-files-slot` cutout registered with `NativeChatSlotBridge`, syncs the active
-   * session or folder-view target and refresh revisions to GPUI, renders `[data-occludes-chat]` context menus and
-   * confirmation dialogs above the live GPUI tree, and keeps the optional collapsible `FileHistoryPane` footer.
+   * Mounts the transparent `#native-files-slot` cutout registered with `NativeChatSlotBridge`, syncs the
+   * unified workspace target (`Explicit Override > Agent CWD Follow FolderView > Session Checkout`)
+   * and refresh revisions to GPUI, renders `[data-occludes-chat]` context menus and confirmation
+   * dialogs above the live GPUI tree, and keeps the optional collapsible `FileHistoryPane` footer.
    */
-  import Folder from '@lucide/svelte/icons/folder';
   import { onDestroy, untrack } from 'svelte';
 
   import {
@@ -18,7 +18,6 @@
     describeOtherProjectReadOnlyReason,
     findSessionWorkingInFolder
   } from '@/features/other-project-picker';
-  import { createAbortScope } from '@/shared/lib';
   import {
     getNativeChatSlotBridge,
     hasNativeHostIpc,
@@ -34,14 +33,7 @@
     workbenchTargetKey,
     type WorkbenchTarget
   } from '@/shared/routing';
-  import { Button } from '@/shared/ui/button';
-  import * as Select from '@/shared/ui/select';
 
-  import {
-    applySessionCheckoutFromFiles,
-    fetchExplorerCheckouts,
-    type ExplorerCheckoutOption
-  } from '../api/fileExplorerSocket';
   import FileHistoryPane from './FileHistoryPane.svelte';
   import FilesConfirmDialog, {
     type FilesConfirmDialogRequest
@@ -57,19 +49,10 @@
 
   let { visible = true, isPathDirty }: Props = $props();
 
-  const READ_ONLY_CHECKOUT_MSG =
-    'This worktree is open for reading only — switch back to the session folder to change it.';
-
   const nativeBridge = getNativeChatSlotBridge();
   const nativeHost = hasNativeHostIpc();
-  const checkoutScope = createAbortScope();
 
   let slotEl = $state<HTMLDivElement | null>(null);
-  let inspectedCheckout = $state('');
-  let checkouts = $state<ExplorerCheckoutOption[]>([]);
-  let scopePickerOpen = $state(false);
-  let checkoutBusy = $state(false);
-  let checkoutError = $state<string | null>(null);
   let contextMenu = $state<NativeFilesContextMenuRequest | null>(null);
   let confirmDialog = $state<FilesConfirmDialogRequest | null>(null);
   let selectedPath = $state<string | null>(null);
@@ -80,42 +63,9 @@
   let lastSignalRevision = untrack(() => workbenchSignalsStore.fileTreeRevision);
   let lastBaseTargetKey = '';
 
-  function normalizePath(path: string): string {
-    return path.replace(/\/+$/, '') || (path.startsWith('/') ? '/' : '');
-  }
-
-  function folderLabel(path: string): string {
-    const clean = normalizePath(path);
-    const parts = clean.split('/').filter(Boolean);
-    return parts.at(-1) || clean || 'Session folder';
-  }
-
-  const baseTarget = $derived(sessionInspectedTargetStore.target);
-  const viewing = $derived(sessionInspectedTargetStore.folderOverride !== null);
-  const baseRoot = $derived(
-    baseTarget
-      ? (baseTarget.kind === 'session' ? (baseTarget.checkoutRoot ?? '') : baseTarget.folder).trim()
-      : ''
-  );
-
-  // Target pushed to GPUI `SetFilesTarget` (kept free of `resolvedCheckoutRoot` so owner resolution never
-  // bounces GPUI's `FilesTarget::identity_changed`).
-  const nativeTarget = $derived.by((): WorkbenchTarget | null => {
-    if (!baseTarget) return null;
-    if (
-      inspectedCheckout &&
-      normalizePath(inspectedCheckout) !== normalizePath(baseRoot) &&
-      baseTarget.projectId
-    ) {
-      return {
-        kind: 'folder-view',
-        machine: baseTarget.machine,
-        projectId: baseTarget.projectId,
-        folder: inspectedCheckout
-      };
-    }
-    return baseTarget;
-  });
+  // Unified priority target (`Explicit Override > Agent CWD Follow FolderView > Session Checkout`).
+  // Kept free of `resolvedCheckoutRoot` so owner resolution never bounces GPUI's `FilesTarget::identity_changed`.
+  const nativeTarget = $derived(sessionInspectedTargetStore.target);
 
   // Target used by SvelteKit features (`FileHistoryPane`, `gitFileHistory`, `isPathDirty`, `onOpenFile`),
   // enriching mirrored remote sessions with the `checkoutRoot` resolved locally by GPUI via `files/owner`.
@@ -131,46 +81,17 @@
   });
 
   const workingInFolder = $derived(
-    sessionInspectedTargetStore.folderOverride
+    nativeTarget?.kind === 'folder-view'
       ? findSessionWorkingInFolder(
-          sessionInspectedTargetStore.folderOverride.machine,
-          sessionInspectedTargetStore.folderOverride.folder,
+          nativeTarget.machine,
+          nativeTarget.folder,
           sessionDirectoryStore.list,
           sessionSelectionStore.selectedId
         )
       : null
   );
 
-  const inspectingOtherWorktree = $derived(
-    Boolean(inspectedCheckout) && normalizePath(inspectedCheckout) !== normalizePath(baseRoot)
-  );
-
-  const readOnlyReason = $derived(
-    describeOtherProjectReadOnlyReason(workingInFolder) ||
-      (inspectingOtherWorktree ? READ_ONLY_CHECKOUT_MSG : null)
-  );
-
-  const scopeOptions = $derived.by(() => {
-    if (viewing || !baseRoot || checkouts.length <= 1) return [];
-    const normBase = normalizePath(baseRoot);
-    return [
-      { path: normBase, label: `${folderLabel(baseRoot)} (session)` },
-      ...checkouts
-        .filter((item) => normalizePath(item.path) !== normBase)
-        .map((item) => ({
-          path: normalizePath(item.path),
-          label: item.branch.trim()
-            ? `${folderLabel(item.path)} — ${item.branch.trim()}`
-            : folderLabel(item.path)
-        }))
-    ];
-  });
-
-  const activeScopeValue = $derived(normalizePath(inspectedCheckout || baseRoot));
-  const activeScopeLabel = $derived.by(() => {
-    const found = scopeOptions.find((opt) => opt.path === activeScopeValue);
-    return found ? found.label : folderLabel(activeScopeValue);
-  });
+  const readOnlyReason = $derived(describeOtherProjectReadOnlyReason(workingInFolder));
 
   const activeEditorPath = $derived.by(() => {
     const tab = workbenchNavigationStore.activeSecondaryTab;
@@ -185,11 +106,9 @@
   );
 
   $effect(() => {
-    const key = baseTarget ? workbenchTargetKey(baseTarget) : '';
+    const key = nativeTarget ? workbenchTargetKey(nativeTarget) : '';
     if (key === lastBaseTargetKey) return;
     lastBaseTargetKey = key;
-    inspectedCheckout = '';
-    checkoutError = null;
     contextMenu = null;
     confirmDialog = null;
     selectedPath = null;
@@ -241,20 +160,6 @@
   });
 
   $effect(() => {
-    const activeBase = baseTarget;
-    const isVisible = visible;
-    const isViewing = viewing;
-    return untrack(() => {
-      const signal = checkoutScope.next();
-      if (!nativeHost || !isVisible || !activeBase || isViewing) {
-        checkouts = [];
-        return;
-      }
-      void loadCheckouts(activeBase, signal);
-    });
-  });
-
-  $effect(() => {
     const rev = workbenchSignalsStore.fileTreeRevision;
     if (!nativeHost || !visible || rev === lastSignalRevision) return;
     lastSignalRevision = rev;
@@ -292,30 +197,6 @@
       }
     });
   });
-
-  async function loadCheckouts(target: WorkbenchTarget, signal: AbortSignal): Promise<void> {
-    const list = await fetchExplorerCheckouts(target, signal);
-    if (signal.aborted) return;
-    const seen = new Map<string, ExplorerCheckoutOption>();
-    for (const item of list) {
-      const key = normalizePath(item.path);
-      if (key) seen.set(key, item);
-    }
-    checkouts = [...seen.values()];
-  }
-
-  async function handleUseSessionCheckout(): Promise<void> {
-    if (!inspectingOtherWorktree || checkoutBusy || !inspectedCheckout) return;
-    checkoutBusy = true;
-    checkoutError = null;
-    try {
-      await applySessionCheckoutFromFiles(inspectedCheckout);
-    } catch (error) {
-      checkoutError = error instanceof Error ? error.message : String(error);
-    } finally {
-      checkoutBusy = false;
-    }
-  }
 
   function handleMenuAction(actionId: string, active: NativeFilesContextMenuRequest): void {
     contextMenu = null;
@@ -367,68 +248,12 @@
   }
 
   onDestroy(() => {
-    checkoutScope.dispose();
     nativeBridge?.setFilesSlotElement(null);
   });
 </script>
 
 <div class="files-host" data-testid="files-panel">
   {#if nativeHost}
-    {#if scopeOptions.length > 0}
-      {#if scopePickerOpen}
-        <div
-          class="scope-backdrop"
-          data-occludes-chat
-          aria-hidden="true"
-          onpointerdown={(event) => {
-            event.stopPropagation();
-            scopePickerOpen = false;
-          }}
-        ></div>
-      {/if}
-      <div class="checkout-bar">
-        <Select.Root
-          type="single"
-          bind:open={scopePickerOpen}
-          value={activeScopeValue}
-          onValueChange={(value) => {
-            scopePickerOpen = false;
-            const chosen = normalizePath(value);
-            inspectedCheckout = !chosen || chosen === normalizePath(baseRoot) ? '' : chosen;
-          }}
-        >
-          <Select.Trigger
-            size="sm"
-            class="min-w-0 max-w-full flex-1 border-transparent bg-secondary pr-2 pl-2.5 text-[12.5px] data-[size=sm]:h-7 data-[size=sm]:rounded-full"
-            aria-label="Checkout folder"
-          >
-            <Folder class="size-[13px] shrink-0 text-muted-foreground" aria-hidden="true" />
-            <span class="min-w-0 truncate">{activeScopeLabel}</span>
-          </Select.Trigger>
-          <Select.Content class="min-w-[220px] z-[261] animate-none!" data-occludes-chat>
-            {#each scopeOptions as option (option.path)}
-              <Select.Item value={option.path} label={option.label} />
-            {/each}
-          </Select.Content>
-        </Select.Root>
-
-        {#if inspectingOtherWorktree}
-          <Button
-            size="sm"
-            variant="outline"
-            class="h-7 shrink-0 rounded-full px-2.5 text-[12px]"
-            disabled={checkoutBusy}
-            onclick={() => void handleUseSessionCheckout()}
-          >
-            {checkoutBusy ? 'Changing…' : 'Use as session folder'}
-          </Button>
-        {/if}
-      </div>
-      {#if checkoutError}
-        <p class="checkout-error">{checkoutError}</p>
-      {/if}
-    {/if}
-
     <div id="native-files-slot" class="native-files-slot" bind:this={slotEl}></div>
 
     {#if effectiveTarget}
@@ -484,33 +309,6 @@
     width: 100%;
     height: 100%;
     min-height: 0;
-    background: transparent;
-  }
-
-  .checkout-bar {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px;
-    padding: 6px 8px;
-    background: var(--color-surface);
-    border-bottom: 1px solid var(--color-border);
-    flex-shrink: 0;
-  }
-
-  .checkout-error {
-    margin: 0;
-    padding: 4px 10px;
-    background: var(--color-surface);
-    color: var(--color-bad);
-    font-size: 12px;
-    border-bottom: 1px solid var(--color-border);
-  }
-
-  .scope-backdrop {
-    position: fixed;
-    inset: 0;
-    z-index: 260;
     background: transparent;
   }
 

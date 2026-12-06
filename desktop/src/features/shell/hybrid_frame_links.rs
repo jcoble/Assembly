@@ -6,6 +6,7 @@ use gpui_kit::*;
 
 use crate::core::engine::EngineKey;
 use crate::core::intents::open_file::{OpenFile, OpenFileDiff};
+use crate::core::intents::open_new_project::OpenNewProject;
 use crate::core::intents::open_url::{OpenInBrowser, is_mail_link, is_web_page};
 use crate::core::native_views::passthrough_surface::{HybridHostEvent, is_allowed_external_url};
 use crate::core::native_views::shared_webview::SharedWebView;
@@ -159,6 +160,32 @@ pub(super) fn push_chat_focused(cx: &App) {
     if let Ok(payload) = serde_json::to_value(HybridHostEvent::ChatFocused) {
         SharedWebView::push_hybrid_event(&payload, cx);
     }
+}
+
+/// Opens SvelteKit's unified Project Setup modal (`openNewProject`) and moves keyboard focus into
+/// the WebView so typing lands immediately inside the modal.
+pub(super) fn push_open_new_project(intent: &OpenNewProject, cx: &App) {
+    SharedWebView::push_hybrid_event(
+        &serde_json::json!({
+            "type": "openNewProject",
+            "machine": intent.machine,
+            "source": intent.source.as_ref(),
+        }),
+        cx,
+    );
+    SharedWebView::focus_webview(cx);
+}
+
+/// Opens SvelteKit's Provider Settings screen (`openProviderSettings`) and focuses the WebView,
+/// used when the Composer's Agent menu has zero enabled providers.
+pub(super) fn push_open_provider_settings(cx: &App) {
+    SharedWebView::push_hybrid_event(
+        &serde_json::json!({
+            "type": "openProviderSettings",
+        }),
+        cx,
+    );
+    SharedWebView::focus_webview(cx);
 }
 
 /// Dispatches an `OpenInBrowser` action for validated `http://`/`https://` URLs received over hybrid IPC (such as

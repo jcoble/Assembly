@@ -1,5 +1,7 @@
 export {
+  connectedRemoteMachineNames,
   isMachineConnected,
+  isRemoteMachine,
   machineChipLabel,
   type MachineSummary
 } from './model/machineSummary';

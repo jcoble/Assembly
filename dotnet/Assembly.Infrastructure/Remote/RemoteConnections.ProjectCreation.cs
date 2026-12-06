@@ -1,3 +1,5 @@
+using System.Text.Json;
+using Assembly.Application.Common.Projects;
 using Assembly.Application.Features.Chat.Sessions;
 using Assembly.Application.Features.Projects;
 using Assembly.Infrastructure.Engine;
@@ -79,10 +81,32 @@ internal sealed partial class RemoteConnections
             if (project is null || project.RemovedAt is not null || project.Machine != route)
                 throw new CallFailed("The selected project is unavailable on this owner.", "wrong_machine");
         }
+        HashSet<string>? allowedRoots = null;
+        if (!string.IsNullOrWhiteSpace(args.CheckoutPath))
+        {
+            if (project is null || args.ParentSessionId is not null)
+                throw new CallFailed("checkoutPath requires a top-level project session.", "invalid_folder");
+            allowedRoots = new HashSet<string>(StringComparer.Ordinal) { project.RootPath };
+            if (!string.Equals(args.CheckoutPath, project.RootPath, StringComparison.Ordinal))
+            {
+                try
+                {
+                    var wtReply = await captured.Owner.Machine.CallAsync("folders", "worktreeRoots",
+                        JsonSerializer.SerializeToElement(new FolderRootArgs(project.RootPath), ProjectsJson.Default.FolderRootArgs),
+                        false, ct, captured.Owner.Engine, captured.Owner.Socket);
+                    foreach (var p in wtReply.Deserialize(ProjectsJson.Default.WorktreeRootsInfo)?.CheckoutPaths ?? [])
+                        allowedRoots.Add(p);
+                }
+                catch (CallFailed)
+                {
+                    // Non-git project has no linked worktrees; remote create_at_root enforces exact invalid_folder refusal.
+                }
+            }
+        }
         captured.Ensure();
         var request = args with { Machine = null, ExpectedSource = expected };
         var descriptor = project is null ? null : new SessionsFeature.CreateAtRootArgs(captured.Owner.Engine,
-            fromMachine, request, project.Id, project.RootPath);
+            fromMachine, request, project.Id, project.RootPath, args.CheckoutPath);
         SessionsFeature.Created accepted;
         try
         {
@@ -113,7 +137,7 @@ internal sealed partial class RemoteConnections
         {
             captured.EnsureCurrent();
             RequireProjectOwner(scope, captured.Owner);
-            TouchAcceptedProject(scope, projects, captured.Owner, projectId, root);
+            TouchAcceptedProject(scope, projects, captured.Owner, projectId, root, allowedRoots);
         }
     }
 
@@ -139,12 +163,14 @@ internal sealed partial class RemoteConnections
     }
 
     private static void TouchAcceptedProject(IWriteScope scope, ProjectStore projects, ProjectOwner owner,
-        string? projectId, string? acceptedRoot)
+        string? projectId, string? acceptedRoot, IReadOnlySet<string>? allowedRoots = null)
     {
         // Missing/pruned or child-only root evidence certifies no desktop registry association.
         if (projectId is null || acceptedRoot is null) return;
         var project = projects.Get(scope, projectId);
-        if (project is null || project.RemovedAt is not null || project.Machine != owner.Profile.Name || project.RootPath != acceptedRoot)
+        var rootMatches = project is not null && (project.RootPath == acceptedRoot
+            || (allowedRoots is not null && allowedRoots.Contains(acceptedRoot)));
+        if (project is null || project.RemovedAt is not null || project.Machine != owner.Profile.Name || !rootMatches)
             throw new CallFailed("The accepted project association changed; the owner session still exists.", "source_changed");
         projects.Touch(scope, project.Id);
     }

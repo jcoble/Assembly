@@ -7,11 +7,14 @@ using Assembly.Application.Features.Chat.Sessions.Rail;
 namespace Assembly.Infrastructure.Engine.Sessions;
 
 /// <summary>Stops and deletes all sessions attached to a project during atomic project removal.</summary>
-internal sealed class ProjectSessionCleanup(SessionRailMutations mutations, IAppDatabase db, ISessionRailRemote? remote = null)
+internal sealed class ProjectSessionCleanup(SessionRailMutations mutations, IAppDatabase db, ISessionRailRemote? remote = null,
+    Func<string, string, CancellationToken, Task>? closeViewTerminals = null)
     : IProjectSessionCleanup
 {
     public async Task<IReadOnlyList<string>> PrepareDeleteAsync(string projectId, string machine, CancellationToken ct)
     {
+        if (closeViewTerminals is not null)
+            await closeViewTerminals(projectId, machine, ct);
         var ids = new HashSet<string>(StringComparer.Ordinal);
         foreach (var id in db.Query("SELECT session_id FROM session_info WHERE project_id=$project",
             row => row.Text(0), ct, new SqlArg("$project", projectId)))

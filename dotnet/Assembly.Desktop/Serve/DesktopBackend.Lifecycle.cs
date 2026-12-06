@@ -1,23 +1,35 @@
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Assembly.Application.Common;
 using Assembly.Application.Common.Agents;
 using Assembly.Application.Common.Calls;
 using Assembly.Application.Common.Database;
 using Assembly.Application.Common.Machines;
+using Assembly.Application.Features.Agents;
+using Assembly.Application.Features.Chat.AgentCwd;
 using Assembly.Application.Features.Chat.Rows;
 using Assembly.Application.Features.Chat.Sessions;
 using Assembly.Application.Features.Preferences;
 using Assembly.Application.Features.Terminal;
+using Assembly.Domain.Rows;
 using Assembly.Engine.Contracts;
+using Assembly.Engine.Effects;
 using Assembly.Engine.Providers;
 using Assembly.Infrastructure.Agents;
+using Assembly.Infrastructure.Chat;
+using Assembly.Infrastructure.Chat.AgentCwd;
 using Assembly.Infrastructure.Engine;
+using Assembly.Infrastructure.Engine.Auth;
+using Assembly.Infrastructure.Engine.Checkouts;
+using Assembly.Infrastructure.Engine.Workflows;
+using Assembly.Infrastructure.Git;
 using Assembly.Infrastructure.Persistence;
 using Assembly.Infrastructure.Remote;
 using Assembly.Infrastructure.Remote.Install;
 using Assembly.Infrastructure.Topics;
 using Assembly.Infrastructure.Updates;
 using Assembly.Infrastructure.Updates.Providers;
+using Assembly.Infrastructure.Workflows;
 using Microsoft.Extensions.Hosting;
 
 namespace Assembly.Desktop.Serve;
@@ -31,7 +43,95 @@ public sealed partial class DesktopBackend
         ProviderProvisioningService Provisioning,
         Topics.Subscription TerminalActivitySub);
 
+    private AgentCwdTracker? _agentCwd;
+    private AgentCwdRemoteBridge? _agentCwdBridge;
+
+    internal static void RegisterInstallOnQuit(
+        IHostApplicationLifetime lifetime,
+        IAppInstall? appInstall,
+        StrongBox<bool> windowGone,
+        TextWriter log)
+    {
+        if (appInstall is null) return;
+        lifetime.ApplicationStopping.Register(() =>
+        {
+            if (windowGone.Value) return;
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            try { appInstall.InstallOnQuitAsync(limit.Token).GetAwaiter().GetResult(); }
+            catch (Exception error) when (error is CallFailed or IOException or UnauthorizedAccessException or OperationCanceledException or System.ComponentModel.Win32Exception)
+            { log.WriteLine($"update on quit: {error.Message}"); }
+        });
+    }
+
+    internal static bool IsConfiguredProvider(IAgentLauncher launcher, string provider, string account)
+    {
+        try
+        {
+            var capture = ConfigTargetIdentity.Capture(launcher, provider);
+            var current = ConfigTargetIdentity.RequireSameConfiguration(launcher, capture.Descriptor, capture.Environment);
+            return AccountContext.Of(current, key => capture.Environment.GetValueOrDefault(key)) == account;
+        }
+        catch (CallFailed) { return false; }
+    }
+
+    internal static IEngineEffects CreateDefaultEngineEffects(
+        AppDatabase db,
+        SessionRegistry sessions,
+        SessionStore sessionStore,
+        RowStore store,
+        TerminalHost terminals,
+        IAgentLauncher launcher,
+        ChallengeBoard challenges,
+        EngineRuntime runtime,
+        GitCli git,
+        CheckoutWrites checkoutWrites,
+        WorkflowReceiptServices workflowReceipts,
+        string home,
+        string probeFolder,
+        TextWriter log)
+    {
+        var catalogue = new AgentCatalogue(sessions, probeFolder, TimeProvider.System);
+        var runner = new SignInRunner(challenges, terminals, launcher, probeFolder, TimeProvider.System, log);
+        var signIn = new SignInEffects(db, runner, launcher, sessions, challenges, runtime, TimeProvider.System);
+        var proofRoot = Path.Combine(home, "workflow-proof");
+        var workspace = new WorkspaceEffects(db, runtime.Commands, runtime.Machine, proofRoot,
+            new WorkflowWorkspace(proofRoot, git), TimeProvider.System, git);
+        var commands = new CommandStepEffects(db, runtime.Commands, runtime.Machine, proofRoot, TimeProvider.System,
+            async (folder, ct) => (await new ReceiptCheckout(git).Capture(folder, ct)).Fingerprint);
+        return new EffectRouter(new AdapterEffects(db, sessions, sessionStore, store))
+            .Add("checkout", new CheckoutEffects(db, git, checkoutWrites, sessions,
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "dev", "work", "worktrees")))
+            .Add("probe_provider", new ProviderEffects(db, catalogue, launcher, runtime, TimeProvider.System))
+            .Add("begin_sign_in", signIn)
+            .Add("cancel_sign_in", signIn)
+            .Add("workflow_setup", workspace)
+            .Add("workflow_workspace", workspace)
+            .Add("workflow_command", commands)
+            .Add("workflow_receipt", workflowReceipts.Effects);
+    }
+
     public Task WaitForShutdownAsync() => _app.WaitForShutdownAsync();
+
+    internal static ValueTask CloseViewTerminalsInFolderAsync(TerminalHost terminals, string folder, CancellationToken ct)
+    {
+        var resolvedFolder = FolderViews.Resolved(folder);
+        return terminals.CloseMatchingOwnersAsync(info =>
+        {
+            if (info.Command is not null || !FolderView.IsView(info.Owner)) return false;
+            var resolvedCwd = FolderViews.Resolved(info.Cwd);
+            if (FolderViews.Overlap(resolvedCwd, resolvedFolder, FolderViews.DefaultPathComparison)) return true;
+            var viewFolder = FolderViews.Resolved(FolderView.Parse(info.Owner!).Folder);
+            return FolderViews.Overlap(viewFolder, resolvedFolder, FolderViews.DefaultPathComparison);
+        }, ct);
+    }
+
+    private static async IAsyncEnumerable<JsonElement> OpenRemoteAgentCwdAsync(
+        RemoteConnections connections, string machineName, [EnumeratorCancellation] CancellationToken ct)
+    {
+        var owner = await connections.CaptureProjectOwnerAsync(machineName, ct);
+        await foreach (var frame in owner.Machine.TopicFramesAsync(AgentCwdFeature.Topic, owner.Binding, ct))
+            yield return frame;
+    }
 
     private static string? ReadPreferenceString(PreferenceStore preferences, string key)
     {
@@ -343,6 +443,7 @@ public sealed partial class DesktopBackend
         await _gitOperations.DisposeAsync();
         _hostStop.Dispose();
         // Before the remote, so no probe is still out on it.
+        if (_agentCwdBridge is not null) await _agentCwdBridge.DisposeAsync();
         await _providerRuntimeSubscriptions.DisposeAsync();
         await _routedTerminals.DisposeAsync();
         await _signInRelay.DisposeAsync();
@@ -351,6 +452,7 @@ public sealed partial class DesktopBackend
         await _terminals.DisposeAsync();
         await _helperCards.DisposeAsync();
         await _sessions.DisposeAsync();
+        if (_agentCwd is not null) await _agentCwd.DisposeAsync();
         if (_branches is not null) await _branches.DisposeAsync();
         // After the sessions, so a stop's cancel fails fast; before the database, which a write still finishing needs.
         await _work.DisposeAsync();

@@ -126,6 +126,13 @@ export {
   type BranchSwitchHandle
 } from './model/gitSessionBranchSwitch';
 export {
+  createEngineCheckoutObserver,
+  observeEngineCheckoutRow,
+  type EngineCheckoutObserver,
+  type EngineCheckoutObserverOptions,
+  type EngineCheckoutRowOutcome
+} from './model/engineCheckoutObserver';
+export {
   placeSourceControlContextMenu,
   snapshotSourceControlCommitFileMenu,
   snapshotSourceControlCommitMenu,

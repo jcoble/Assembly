@@ -75,7 +75,7 @@ fn main() {
         features::source_control::source_control_pane::SourceControlPane::register(cx);
         features::source_control::history_pane::HistoryPane::register(cx);
         features::source_control::pull_requests::pr_pane::PrPane::register(cx);
-        features::projects::new_project_dialog::register(cx);
+        features::shell::hybrid_frame::HybridFrame::register(cx);
         features::worktrees::worktrees_pane::WorktreesPane::register(cx);
         features::changes::changes_pane::ChangesPane::register(cx);
         cx.set_app_identity("dev.jcoble.assembly", "Assembly");

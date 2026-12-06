@@ -42,10 +42,12 @@ internal sealed partial class SourceControlFeature(SessionStore sessions, IAppDa
         calls.Read("git", "branchDiff", SourceControlJson.Default.Args, SourceControlJson.Default.GitBranchDiff, (args, call) =>
             ReadCheckoutAsync(args.Session, args.CheckoutPath, args.ExpectedCheckoutRoot, call,
                 root => new GitBranchDiffReader(git).ReadAsync(root, call.Cancellation)));
-        calls.Read("git", "branches", SourceControlJson.Default.Args, SourceControlJson.Default.GitBranchList, async (args, call) =>
-            await new GitBranches(git).ListAsync(SessionPaths.RootOf(sessions, args.Session), call.Cancellation));
-        calls.Read("git", "stashes", SourceControlJson.Default.Args, SourceControlJson.Default.IReadOnlyListGitStash, async (args, call) =>
-            await new GitStashes(git, TimeProvider.System).ListAsync(SessionPaths.RootOf(sessions, args.Session), call.Cancellation));
+        calls.Read("git", "branches", SourceControlJson.Default.Args, SourceControlJson.Default.GitBranchList, (args, call) =>
+            ReadCheckoutAsync(args.Session, args.CheckoutPath, args.ExpectedCheckoutRoot, call,
+                root => new GitBranches(git).ListAsync(root, call.Cancellation)));
+        calls.Read("git", "stashes", SourceControlJson.Default.Args, SourceControlJson.Default.IReadOnlyListGitStash, (args, call) =>
+            ReadCheckoutAsync(args.Session, args.CheckoutPath, args.ExpectedCheckoutRoot, call,
+                root => new GitStashes(git, TimeProvider.System).ListAsync(root, call.Cancellation)));
         calls.Read("git", "history", SourceControlJson.Default.HistoryArgs, SourceControlJson.Default.GitHistoryPage, (args, call) =>
             ReadCheckoutAsync(args.Session, args.CheckoutPath, args.ExpectedCheckoutRoot, call, async root =>
         {

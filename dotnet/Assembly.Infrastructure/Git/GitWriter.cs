@@ -12,10 +12,24 @@ public sealed partial class GitWriter(IGit git)
         var entry = new FileInfo(Path.Combine(root, ".git"));
         if (entry.Exists || entry.LinkTarget is not null || Directory.Exists(entry.FullName))
             throw new CallFailed("This folder already has a git repository.");
-        var run = await git.RunAsync(root, ["init"], null, null, ct);
-        if (run.ExitCode != 0) throw GitErrors.From("init", run);
+        var run = await git.RunAsync(root, ["init", "-b", "main"], null, null, ct);
+        if (run.ExitCode != 0 && IsUnsupportedInitBranchFlag(run))
+        {
+            run = await git.RunAsync(root, ["init"], null, null, ct);
+            if (run.ExitCode != 0) throw GitErrors.From("init", run);
+            var head = await git.RunAsync(root, ["symbolic-ref", "HEAD", "refs/heads/main"], null, null, ct);
+            if (head.ExitCode != 0) throw GitErrors.From("symbolic-ref", head);
+        }
+        else if (run.ExitCode != 0)
+        {
+            throw GitErrors.From("init", run);
+        }
         return new("Initialized repository", await new GitStatusReader(git).ReadAsync(root, ct));
     }
+
+    private static bool IsUnsupportedInitBranchFlag(GitRun run) =>
+        run.Error.Contains("unknown switch", StringComparison.OrdinalIgnoreCase)
+        || run.Error.Contains("unknown option", StringComparison.OrdinalIgnoreCase);
 
     public async Task<GitWriteResult> CloneAsync(string source, string destination, CancellationToken ct)
     {

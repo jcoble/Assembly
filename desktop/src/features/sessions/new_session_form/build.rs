@@ -30,6 +30,19 @@ impl NewSessionForm {
                     form.chooser_open = false;
                     form.select_project(project.clone(), window, cx);
                 }
+                crate::features::projects::project_chooser::ProjectChooserEvent::NewProject => {
+                    form.chooser_open = false;
+                    let machine = form.machine.clone();
+                    window.dispatch_action(
+                        Box::new(
+                            crate::core::intents::open_new_project::OpenNewProject::from_composer(
+                                machine,
+                            ),
+                        ),
+                        cx,
+                    );
+                    cx.notify();
+                }
                 crate::features::projects::project_chooser::ProjectChooserEvent::Cancelled => {
                     form.chooser_open = false;
                     window.focus(&form.chooser_focus, cx);
@@ -141,6 +154,7 @@ impl NewSessionForm {
             project_selection_revision: 0,
             attempt: None,
             selected_project: None,
+            preferred_folder: None,
             _project_created: None,
             machine: None,
             agent: None,

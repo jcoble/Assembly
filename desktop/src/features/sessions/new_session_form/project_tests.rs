@@ -123,3 +123,32 @@ fn stale_async_project_preselection_does_not_overwrite_newer_choice(cx: &mut Tes
     });
     form.read_with(cx, |form, _| assert!(form.selected_project.is_none()));
 }
+
+#[gpui::test]
+fn fill_project_with_folder_keeps_worktree_override_until_project_changes(cx: &mut TestAppContext) {
+    let (form, _client, cx) = opened(cx);
+    form.update_in(cx, |form, window, cx| {
+        form.fill_project_with_folder(
+            project("proj-1", "local", "/dev/Assembly"),
+            Some("/dev/worktrees/feat-verify-wt".into()),
+            window,
+            cx,
+        );
+    });
+    form.read_with(cx, |form, _| {
+        assert_eq!(form.selected_project_id(), Some("proj-1"));
+        assert_eq!(
+            form.preferred_folder(),
+            Some("/dev/worktrees/feat-verify-wt")
+        );
+    });
+
+    // Manually switching projects clears the linked worktree override.
+    form.update_in(cx, |form, window, cx| {
+        form.select_project(Some(project("proj-2", "local", "/dev/Other")), window, cx);
+    });
+    form.read_with(cx, |form, _| {
+        assert_eq!(form.selected_project_id(), Some("proj-2"));
+        assert_eq!(form.preferred_folder(), None);
+    });
+}

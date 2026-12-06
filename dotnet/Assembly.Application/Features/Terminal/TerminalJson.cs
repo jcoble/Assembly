@@ -15,4 +15,5 @@ namespace Assembly.Application.Features.Terminal;
 [JsonSerializable(typeof(OutputRow))]
 [JsonSerializable(typeof(Empty))]
 [JsonSerializable(typeof(ListArgs))]
+[JsonSerializable(typeof(CloseOwnerArgs))]
 internal sealed partial class TerminalJson : JsonSerializerContext;
