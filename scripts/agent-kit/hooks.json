@@ -1,0 +1,16 @@
+{
+  "jcoble-global-safety-guards": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command|call_mcp_tool|mcp_tool|API-post-page|API-patch-page|notion-create-pages|notion-update-page|mcp__.*notion.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./hooks/global-guard.ts",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

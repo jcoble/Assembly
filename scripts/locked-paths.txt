@@ -10,5 +10,16 @@ app/scripts/guards-allowed.txt
 web/scripts/guard-frontend.ts
 # Lint and format, run before every commit and on every push to main
 scripts/lint.sh
+# Repo rule files and hard AGY/git guard hooks (TSK-1761; Jesse approved Q3 on 2026-12-04)
+AGENTS.md
+web/AGENTS.md
+desktop/AGENTS.md
+dotnet/AGENTS.md
+scripts/AGENTS.md
+.agents/hooks.json
+scripts/hooks/agy-pre-tool.ts
+scripts/hooks/merge-guard.ts
+scripts/hooks/agy-stop-guard.ts
+scripts/check-commit-msg.sh
 # This list
 scripts/locked-paths.txt

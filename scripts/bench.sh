@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # The verification bench: this lane's window on a private Xvfb display with accessibility on, its Workbox Test host,
 # seeded (--ready) or clean unseeded (--fresh) profile, debug or embedded --release binary, and provider summary banner.
-#   scripts/bench.sh up [--ready|--fresh] [--release]   builds/restores cached binaries and starts the bench
-#   scripts/bench.sh down                               stops everything up started and verifies clean remote cgroup
+#   scripts/bench.sh up [--ready|--fresh] [--release] [--peek]   builds/restores cached binaries and starts the bench
+#   scripts/bench.sh down                                        stops everything up started and verifies clean remote cgroup
 # Run on the Workbox from a lane worktree (.lane). Exit codes: 0 up (blocked logins listed), 1 failed.
 # Each resource is written to $DATA/bench/pids as it starts, so a failure or a signal unwinds only what started.
 # Logins are checked but don't stop up: a case whose agent can't sign in is reported BLOCKED by the journey.
@@ -68,10 +68,36 @@ stop_pid() {
   say "$name (pid $pid) killed after it ignored TERM"
 }
 
+# Gracefully stop a running verify-clip ffmpeg recorder before Xvfb closes so the MP4 finalizes cleanly.
+stop_clip_recorder() {
+  local clip_state=$bench/clip-state.json clip_pid=''
+  [ -f "$clip_state" ] || return 0
+  clip_pid=$(grep -oE '"pid"[[:space:]]*:[[:space:]]*[1-9][0-9]*' "$clip_state" 2>/dev/null | head -n 1 | grep -oE '[0-9]+' || true)
+  if [[ "$clip_pid" =~ ^[1-9][0-9]*$ ]]; then
+    if ! kill -0 "$clip_pid" 2>/dev/null; then
+      say "verify-clip ffmpeg (pid $clip_pid) was already gone"
+    else
+      kill -INT "$clip_pid" 2>/dev/null || true
+      for _ in {1..25}; do
+        kill -0 "$clip_pid" 2>/dev/null || break
+        sleep 0.2
+      done
+      if kill -0 "$clip_pid" 2>/dev/null; then
+        stop_pid 'verify-clip ffmpeg' "$clip_pid" || return 1
+      else
+        say "verify-clip ffmpeg (pid $clip_pid) stopped"
+      fi
+    fi
+  fi
+  rm -f "$clip_state"
+}
+
 down() {
-  local failed=0 dbus='' atspi='' host='' app='' backend='' vite='' xvfb='' tunnel='' openbox=''
+  local failed=0 dbus='' atspi='' host='' app='' backend='' vite='' xvfb='' tunnel='' openbox='' peek=''
   [ -f "$pids" ] && . "$pids"
   [ -z "$openbox" ] || stop_pid 'window manager' "$openbox" || failed=1
+  [ -z "$peek" ] || stop_pid 'screen-relay peek' "$peek" || failed=1
+  stop_clip_recorder || failed=1
   # The window: ui-check.sh's own stop when its state is there, else the pids we copied from it.
   if [ -f "$DATA/ui-check/state" ]; then scripts/ui-check.sh stop || failed=1
   else
@@ -98,7 +124,7 @@ down() {
 }
 
 up() {
-  local bench_mode='' release_mode=0
+  local bench_mode='' release_mode=0 peek_mode=0 PEEK_PORT=''
   if [ "${ASSEMBLY_UI_CHECK_RELEASE:-0}" = 1 ] || [ "${ASSEMBLY_UI_CHECK_RELEASE:-}" = true ]; then
     release_mode=1
   fi
@@ -115,6 +141,9 @@ up() {
       --release)
         release_mode=1
         ;;
+      --peek)
+        peek_mode=1
+        ;;
       *)
         echo "unknown bench up flag: $1" >&2
         exit 2
@@ -123,6 +152,12 @@ up() {
     shift
   done
   [ -n "$bench_mode" ] || bench_mode=ready
+
+  if [ "$peek_mode" = 1 ] && ! command -v screen-relay >/dev/null 2>&1; then
+    echo 'screen-relay is required for --peek; install it manually with:' >&2
+    echo '  npm install -g screen-relay && screen-relay install --backend x11 --yes' >&2
+    exit 1
+  fi
 
   [ ! -f "$pids" ] || { echo 'bench is up; run scripts/bench.sh down first' >&2; exit 1; }
   [ ! -f "$DATA/ui-check/state" ] || { echo 'ui-check is already running on this lane; run scripts/ui-check.sh stop first' >&2; exit 1; }
@@ -213,6 +248,15 @@ XML
   for _ in {1..50}; do DISPLAY=$display xwininfo -id "$(head -1 "$DATA/ui-check/window")" | grep -q 'Absolute upper-left Y:  0' && break; sleep 0.1; done
   DISPLAY=$display xwininfo -id "$(head -1 "$DATA/ui-check/window")" | grep -q 'Absolute upper-left Y:  0'
 
+  if [ "$peek_mode" = 1 ]; then
+    PEEK_PORT=$((8180 + ${LANE_NUMBER:-0}))
+    say "peek (screen-relay on 127.0.0.1:$PEEK_PORT)"
+    setsid screen-relay up --bind 127.0.0.1 --port "$PEEK_PORT" --backend x11 --display "$display" --desktop none > "$bench/peek.log" 2>&1 < /dev/null &
+    printf 'peek=%s\n' "$!" >> "$pids"
+    say "Mac tunnel: ssh -N -L $PEEK_PORT:127.0.0.1:$PEEK_PORT workbox"
+    say "Peek URL: http://127.0.0.1:$PEEK_PORT"
+  fi
+
   say 'machine, projects and provider summary'
   BENCH_STATE=$state BENCH_PIDS=$pids BENCH_DISPLAY=$display BENCH_DBUS=$DBUS_SESSION_BUS_ADDRESS BENCH_APP_LOG=$profile/backend.log \
     BENCH_MODE=$bench_mode BENCH_RELEASE=$release_mode BENCH_PROFILE=$profile BOX_UNIT=$BOX_UNIT \
@@ -220,12 +264,17 @@ XML
     DATA=$DATA node scripts/drive/bench-setup.ts
   trap - ERR INT TERM
   say "bench up; state $state"
-  printf 'export BENCH_STATE=%q DISPLAY=%q DBUS_SESSION_BUS_ADDRESS=%q BENCH_MODE=%q BENCH_RELEASE=%q\n' \
-    "$state" "$display" "$DBUS_SESSION_BUS_ADDRESS" "$bench_mode" "$release_mode" > "$bench/env"
+  if [ "$peek_mode" = 1 ]; then
+    printf 'export BENCH_STATE=%q DISPLAY=%q DBUS_SESSION_BUS_ADDRESS=%q BENCH_MODE=%q BENCH_RELEASE=%q PEEK_PORT=%q\n' \
+      "$state" "$display" "$DBUS_SESSION_BUS_ADDRESS" "$bench_mode" "$release_mode" "$PEEK_PORT" > "$bench/env"
+  else
+    printf 'export BENCH_STATE=%q DISPLAY=%q DBUS_SESSION_BUS_ADDRESS=%q BENCH_MODE=%q BENCH_RELEASE=%q\n' \
+      "$state" "$display" "$DBUS_SESSION_BUS_ADDRESS" "$bench_mode" "$release_mode" > "$bench/env"
+  fi
 }
 
 case "${1:-}" in
   up) shift; up "$@" ;;
   down) down ;;
-  *) echo 'usage: scripts/bench.sh up [--ready|--fresh] [--release]|down' >&2; exit 2 ;;
+  *) echo 'usage: scripts/bench.sh up [--ready|--fresh] [--release] [--peek]|down' >&2; exit 2 ;;
 esac
