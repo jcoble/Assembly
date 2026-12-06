@@ -214,7 +214,8 @@
     untrack(() => {
       projectSetupRequestStore.syncAddRemoteModal(
         isAddRemoteOpen,
-        connectedRemoteMachineNames(machineDirectoryStore.list)
+        connectedRemoteMachineNames(machineDirectoryStore.list),
+        workbenchNavigationStore.fullFrameScreen
       );
     });
   });

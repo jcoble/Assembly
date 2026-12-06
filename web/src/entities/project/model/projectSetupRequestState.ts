@@ -147,7 +147,8 @@ export function suspendProjectSetupForManageRemotes(
 export function syncProjectSetupAddRemoteModal(
   state: ProjectSetupRequestState,
   isAddRemoteOpen: boolean,
-  connectedRemoteNames: Iterable<string>
+  connectedRemoteNames: Iterable<string>,
+  fullFrameScreen: string | null = null
 ): ProjectSetupRequestState {
   if (state.current === null || state.suspended?.reason !== 'add-remote') return state;
 
@@ -163,6 +164,20 @@ export function syncProjectSetupAddRemoteModal(
   }
 
   if (!state.suspended.sawTargetOpen) return state;
+
+  // If closing AddMachineModal routed straight into Settings → Connections (e.g. "Install
+  // Assembly now"), hand off suspension so Settings stays unobstructed and setup resumes on close.
+  if (fullFrameScreen === 'settings') {
+    return {
+      ...state,
+      suspended: {
+        reason: 'manage-remotes',
+        sawTargetOpen: true,
+        baselineConnectedRemotes: EMPTY_REMOTE_SET
+      },
+      pendingAutoSelectMachine: null
+    };
+  }
 
   return {
     ...state,

@@ -201,3 +201,37 @@ test('explicit Cancel/Close clears current, suspended, and pending auto-select s
   assert.equal(state.requestId, firstId + 1);
   assert.equal(isProjectSetupVisible(state), true);
 });
+
+test('add-remote closing into Settings hands off to manage-remotes until Settings closes, while Projects resumes directly', () => {
+  const request = makeSetupRequest({ source: 'projects', initialTab: 'new' });
+  let state = openProjectSetupRequest(createInitialProjectSetupRequestState(), request);
+  const initialRequestId = state.requestId;
+
+  // AddMachineModal closes directly into Settings → Connections (e.g. "Install Assembly now").
+  state = suspendProjectSetupForAddRemote(state, ['existing-box']);
+  state = syncProjectSetupAddRemoteModal(state, true, ['existing-box'], 'projects');
+  state = syncProjectSetupAddRemoteModal(state, false, ['existing-box'], 'settings');
+
+  assert.equal(isProjectSetupVisible(state), false);
+  assert.equal(state.current, request);
+  assert.equal(state.requestId, initialRequestId);
+  assert.equal(state.suspended?.reason, 'manage-remotes');
+  assert.equal(state.suspended?.sawTargetOpen, true);
+  assert.equal(state.pendingAutoSelectMachine, null);
+
+  // Closing Settings returns fullFrameScreen to null and resumes ProjectSetupDialog intact.
+  state = syncProjectSetupFullFrameScreen(state, null);
+  assert.equal(isProjectSetupVisible(state), true);
+  assert.equal(state.current, request);
+  assert.equal(state.requestId, initialRequestId);
+
+  // Opening AddMachineModal from the Projects screen and closing normally still resumes immediately.
+  state = suspendProjectSetupForAddRemote(state, ['existing-box']);
+  state = syncProjectSetupAddRemoteModal(state, true, ['existing-box'], 'projects');
+  state = syncProjectSetupAddRemoteModal(state, false, ['existing-box', 'workbox-test'], 'projects');
+
+  assert.equal(isProjectSetupVisible(state), true);
+  assert.equal(state.current, request);
+  assert.equal(state.requestId, initialRequestId);
+  assert.equal(consumeProjectSetupAutoSelectMachine(state).machine, 'workbox-test');
+});

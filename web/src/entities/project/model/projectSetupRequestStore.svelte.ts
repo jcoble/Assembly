@@ -77,11 +77,16 @@ class ProjectSetupRequestStore {
     if (next !== this.#state) this.#state = next;
   }
 
-  syncAddRemoteModal(isAddRemoteOpen: boolean, connectedRemoteNames: Iterable<string>): void {
+  syncAddRemoteModal(
+    isAddRemoteOpen: boolean,
+    connectedRemoteNames: Iterable<string>,
+    fullFrameScreen: string | null = null
+  ): void {
     const next = syncProjectSetupAddRemoteModal(
       this.#state,
       isAddRemoteOpen,
-      connectedRemoteNames
+      connectedRemoteNames,
+      fullFrameScreen
     );
     if (next !== this.#state) this.#state = next;
   }
