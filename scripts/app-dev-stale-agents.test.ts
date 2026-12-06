@@ -97,3 +97,44 @@ test('agents whose adapter is in place are left as they are', () => {
     assert.ok(existsSync(launched), 'the app was not launched');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test('unseeded profile (dev-seed.json seeded:false) creates empty agents.json and skips auto-installing providers, while still repairing broken adapters', () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'assembly-unseeded-agents-')));
+  try {
+    for (const folder of ['scripts', 'desktop', 'dotnet/scripts', 'bin', 'data/mac']) mkdirSync(join(root, folder), { recursive: true });
+    for (const script of ['app-dev.ts', 'app-dev-owner.ts', 'app-dev-remote.ts', 'seed-dev.ts']) {
+      copyFileSync(new URL(`./${script}`, import.meta.url), join(root, 'scripts', script));
+    }
+    writeFileSync(join(root, 'scripts/lane-env.sh'), 'DATA="$PWD/data"\nDESKTOP_PORT=18887\nTOKEN_FILE=test\nBOX_PORT=9887\nBOX_TOKEN_FILE=test\n');
+    writeFileSync(join(root, 'dotnet/scripts/agents-file.sh'), 'printf "%s" "${ASSEMBLY_REPAIR_ONLY:-whole}" > "$ASKED"\nprintf "installed" > "$2"\n');
+    writeFileSync(join(root, 'bin/dotnet'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    writeFileSync(join(root, 'bin/cargo'), '#!/bin/sh\nprintf "ok" > "$LAUNCHED"\n', { mode: 0o755 });
+    writeFileSync(join(root, 'data/mac/dev-seed.json'), '{"seeded":false}\n');
+
+    const agentsPath = join(root, 'data/mac/agents.json');
+    const asked = join(root, 'asked');
+    const launched = join(root, 'launched');
+    const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${join(root, 'bin')}:${process.env.PATH}`, LAUNCHED: launched, ASKED: asked };
+    delete env.ADAPTERS;
+
+    // 1. Missing agents.json on unseeded profile -> creates []\n and does NOT invoke agents-file.sh.
+    const first = spawnSync(process.execPath, [join(root, 'scripts/app-dev.ts')], { cwd: root, env, encoding: 'utf8' });
+    assert.equal(first.status, 0, first.stderr);
+    assert.equal(readFileSync(agentsPath, 'utf8'), '[]\n');
+    assert.equal(existsSync(asked), false, 'unseeded fresh profile must not auto-populate providers via agents-file.sh');
+
+    // 2. Second launch with existing empty []\n -> still does NOT invoke agents-file.sh.
+    const second = spawnSync(process.execPath, [join(root, 'scripts/app-dev.ts')], { cwd: root, env, encoding: 'utf8' });
+    assert.equal(second.status, 0, second.stderr);
+    assert.equal(existsSync(asked), false);
+
+    // 3. Once a provider adapter is present but stale/missing on disk -> repair still runs!
+    writeFileSync(agentsPath, agentAt(process.execPath, adapterIn(join(root, 'removed'))));
+    const third = spawnSync(process.execPath, [join(root, 'scripts/app-dev.ts')], { cwd: root, env, encoding: 'utf8' });
+    assert.equal(third.status, 0, third.stderr);
+    assert.equal(readFileSync(asked, 'utf8'), '1');
+    assert.equal(readFileSync(agentsPath, 'utf8'), 'installed');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

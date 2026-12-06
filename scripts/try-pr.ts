@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } fr
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { agentsNeedInstall, seedMarker } from './seed-dev.ts';
+import { agentsNeedInstall, ensureEmptyAgentsIfUnseeded, seedMarker } from './seed-dev.ts';
 import {
   FRESH_PROFILE_DIR_NAME, PREVIEW_STATE_FILE, assertCheckoutSupportsWorktreeProfile,
   assertPreviewProfilePath, assertTargetSupportsWorktreeProfile, checkPreviewLocks,
@@ -108,7 +108,7 @@ async function ensureWebDependencies(previewDir: string): Promise<void> {
 
 async function ensureAdaptersForRelease(previewDir: string, settings: OwnSettings, baseEnv: NodeJS.ProcessEnv): Promise<void> {
   const agentsFile = join(settings.home, 'agents.json');
-  if (!agentsNeedInstall(agentsFile)) return;
+  if (!agentsNeedInstall(agentsFile, ensureEmptyAgentsIfUnseeded(settings.home))) return;
   const installEnv: NodeJS.ProcessEnv = { ...baseEnv };
   if (existsSync(agentsFile)) installEnv.ASSEMBLY_REPAIR_ONLY = '1';
   const installerArgs = ['dotnet/scripts/agents-file.sh', process.env.ADAPTERS ?? settings.adapters, agentsFile];
@@ -212,6 +212,7 @@ async function launchDebugHybrid(worktreeDir: string, settings: OwnSettings): Pr
 function writeUnseededMarker(home: string): void {
   mkdirSync(home, { recursive: true, mode: 0o700 });
   writeFileSync(seedMarker(home), `${JSON.stringify({ seeded: false })}\n`, 'utf8');
+  if (!existsSync(join(home, 'agents.json'))) writeFileSync(join(home, 'agents.json'), '[]\n', 'utf8');
 }
 
 async function runPreview(options: {

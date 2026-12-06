@@ -77,7 +77,10 @@ internal sealed partial class ProviderInstallerExecutor(
         if (CheckPrerequisites(recipe) is { } prereqFailure)
             return prereqFailure;
 
-        var preCheck = (await detector.DetectAllAsync(machineKey, refreshEnvironment: false, targetProvider: recipe.Id, ct: ct))[0];
+        var wantedClis = !string.IsNullOrWhiteSpace(targetVersionOverride)
+            ? new Dictionary<string, string?>(StringComparer.Ordinal) { [recipe.Id] = targetVersionOverride }
+            : null;
+        var preCheck = (await detector.DetectAllAsync(machineKey, refreshEnvironment: false, wantedClis: wantedClis, targetProvider: recipe.Id, ct: ct))[0];
 
         var needNode = recipe.HasExternalAdapter && component != "cli" && preCheck.NodeStatus != "available";
         var needCli = component is "all" or "cli" or "missing" &&
@@ -104,15 +107,20 @@ internal sealed partial class ProviderInstallerExecutor(
 
             if (needCli)
             {
-                if (preCheck.CliStatus == "installed" && preCheck.Manager == "homebrew" && !forceRepair)
+                if (preCheck.CliStatus is "installed" or "outdated" && preCheck.Manager == "homebrew" && !forceRepair)
                     return new(false, cliInstalledByAssembly, preCheck.CliPath, preCheck.Manager, "external_managed",
                         $"Run 'brew upgrade --cask {recipe.HomebrewCask}' to update {recipe.Name}.", "external_managed");
 
-                if (preCheck.CliStatus == "outdated" && preCheck.Manager is "homebrew" or "npm" or "standalone" or "native" && !forceRepair)
+                if (preCheck.CliStatus == "outdated" && preCheck.Manager is "npm" or "standalone" or "native" && !forceRepair)
                 {
                     report(new("running", "cli", stepIndex, stepCount, $"Updating {recipe.Name} CLI…", 45, Cancellable: true));
                     var desc = CreateTempDescriptor(recipe, preCheck.CliPath);
                     await new CliCommand(time).UpdateAsync(launcher, desc, loginEnv.EnvironmentOverlay(), targetVersionOverride, ct);
+                }
+                else if (preCheck.CliStatus == "outdated" && !forceRepair)
+                {
+                    return new(false, cliInstalledByAssembly, preCheck.CliPath, preCheck.Manager, "external_managed",
+                        $"{recipe.Name} CLI at {preCheck.CliPath ?? recipe.CliBinaryName} is managed outside Assembly; update it manually or reinstall it from Settings.", "external_managed");
                 }
                 else
                 {
@@ -163,10 +171,13 @@ internal sealed partial class ProviderInstallerExecutor(
             }
 
             report(new("verifying", "verify", stepCount, stepCount, $"Verifying {recipe.Name}…", 96, Cancellable: false));
-            var post = (await detector.DetectAllAsync(machineKey, refreshEnvironment: false, targetProvider: recipe.Id, ct: ct))[0];
+            var post = (await detector.DetectAllAsync(machineKey, refreshEnvironment: false, wantedClis: wantedClis, targetProvider: recipe.Id, ct: ct))[0];
             if (component != "adapter" && post.CliStatus == "missing")
                 return new(false, cliInstalledByAssembly, post.CliPath, post.Manager, "verify_failed",
                     $"{recipe.Name} CLI was not found on PATH after installation.", "retry");
+            if (component == "cli" && updateOutdated && !forceRepair && post.CliStatus == "outdated")
+                return new(false, cliInstalledByAssembly, post.CliPath, post.Manager, "update_unchanged",
+                    $"{recipe.Name} CLI is still at {post.CliVersion ?? "an older version"} after updating.", "retry");
             if (component != "cli" && post.AdapterStatus == "missing")
                 return new(false, cliInstalledByAssembly, post.CliPath, post.Manager, "verify_failed",
                     $"{recipe.Name} ACP configuration was not registered after installation.", "retry");

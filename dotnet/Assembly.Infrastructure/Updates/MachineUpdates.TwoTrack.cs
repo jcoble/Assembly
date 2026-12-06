@@ -43,6 +43,8 @@ internal sealed partial class TwoTrackUpdateCoordinator
     private readonly Dictionary<(string Machine, string Provider), DeferredCli> _deferredClis = [];
     private readonly HashSet<(string Machine, string Provider)> _activeCliUpdates = [];
     private readonly HashSet<string> _activeAdapterUpdates = new(StringComparer.Ordinal);
+    private readonly HashSet<(string Machine, string Provider, string TargetVersion)> _attemptedCliUpdates = [];
+    private readonly HashSet<(string Machine, string Fingerprint)> _attemptedAdapterUpdates = [];
     private bool _waitApplyActive;
     private string? _waitApplyScope;
     private bool _waitApplyAllowTerminals;
@@ -260,8 +262,14 @@ internal sealed partial class TwoTrackUpdateCoordinator
 
     internal void ClearStageSuppression(string? machine)
     {
-        var key = (machine ?? "local") + ":";
-        lock (_gate) _cancelledStageKeys.RemoveWhere(k => k.StartsWith(key, StringComparison.Ordinal));
+        var key = machine ?? "local";
+        var prefix = key + ":";
+        lock (_gate)
+        {
+            _cancelledStageKeys.RemoveWhere(k => k.StartsWith(prefix, StringComparison.Ordinal));
+            _attemptedCliUpdates.RemoveWhere(k => k.Machine == key);
+            _attemptedAdapterUpdates.RemoveWhere(k => k.Machine == key);
+        }
     }
 
     internal void NotifyActivityChanged()

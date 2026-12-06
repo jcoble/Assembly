@@ -35,20 +35,39 @@ export function safePath(input: string, mustExist = true): string {
   while (!existsSync(ancestor)) { suffix.unshift(basename(ancestor)); ancestor = dirname(ancestor); }
   return join(realpathSync(ancestor), ...suffix);
 }
-// Whether a launch should ask the installer to look: there is no agents file, it lists no agents, or an ACP adapter it
-// lists, or the program that runs one, is gone. Which entries are the installer's to rewrite is the installer's own
-// knowledge, so a launch over an existing file asks it for a repair only (app-dev.ts). A file that cannot be read is
-// the owner's and is left alone.
-export function agentsNeedInstall(file: string): boolean {
+// Whether a launch should ask the installer to look: there is no agents file, it lists no agents (unless this is an
+// explicitly unseeded profile where brand-new-user onboarding starts empty), or an ACP adapter it lists, or the program
+// that runs one, is gone. Which entries are the installer's to rewrite is the installer's own knowledge, so a launch
+// over an existing file asks it for a repair only (app-dev.ts). A file that cannot be read is the owner's and left alone.
+export function agentsNeedInstall(file: string, allowEmpty = false): boolean {
   if (!existsSync(file)) return true;
   const gone = (path: unknown) => typeof path === 'string' && isAbsolute(path) && !existsSync(path);
   try {
     const agents = JSON.parse(readFileSync(file, 'utf8')) as { command?: unknown; args?: unknown[] }[];
-    return Array.isArray(agents) && (agents.length === 0 || agents.some(agent => {
+    return Array.isArray(agents) && ((!allowEmpty && agents.length === 0) || agents.some(agent => {
       const entry = agent?.args?.[0];
       return typeof entry === 'string' && entry.includes('/node_modules/@agentclientprotocol/') && (gone(entry) || gone(agent.command));
     }));
   } catch { return false; }
+}
+export function isUnseededProfile(home: string): boolean {
+  const marker = seedMarker(home);
+  if (!existsSync(marker)) return false;
+  try {
+    const parsed = JSON.parse(readFileSync(marker, 'utf8')) as { seeded?: unknown };
+    return parsed?.seeded === false;
+  } catch { return false; }
+}
+// For explicitly unseeded/fresh profiles (dev-seed.json seeded:false), initialize an empty agents.json rather than
+// auto-discovering every CLI on the machine so brand-new-user zero state starts with zero provisioned providers.
+export function ensureEmptyAgentsIfUnseeded(home: string): boolean {
+  if (!isUnseededProfile(home)) return false;
+  const agentsFile = join(home, 'agents.json');
+  if (!existsSync(agentsFile)) {
+    mkdirSync(home, { recursive: true, mode: 0o700 });
+    writeFileSync(agentsFile, '[]\n', 'utf8');
+  }
+  return true;
 }
 export function worktreeProfileId(worktree: string): { root: string; hash: string; id: string; offset: number } {
   const root = safePath(worktree, false);
