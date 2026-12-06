@@ -53,7 +53,7 @@ internal sealed partial class MachineUpdates(IUpdateSource source, MachineStatus
         calls.Read("updates", "install", UpdatesJson.Default.InstallArgs, UpdatesJson.Default.UpdateStarted, (args, call) =>
         {
             if (call.Peer is not OwnerPeer) throw new CallFailed("Owner access is required.", "forbidden");
-            return Task.FromResult(new UpdateStarted(Install(args.Machine)));
+            return Task.FromResult(new UpdateStarted(Install(args.Machine, args.ResetUnrecognized)));
         });
         calls.Read("updates", "restart", UpdatesJson.Default.InstalledArgs, UpdatesJson.Default.UpdateStarted, (_, call) =>
         {
@@ -214,24 +214,25 @@ internal sealed partial class MachineUpdates(IUpdateSource source, MachineStatus
     /// A saved machine with no remote gets one, and then it's in the normal rule: its hello is checked like any other's.
     /// Takes the same place as that machine's update.
     /// </summary>
-    internal bool Install(string machine)
+    internal bool Install(string machine, bool resetUnrecognized = false)
     {
         if (status.Items.All(item => item.Name != machine)) throw new CallFailed("Unknown remote machine.", "unknown_machine");
         if (!Take(machine)) return false;
         work.Start("remote install", async stop =>
         {
             string? ending = null;
+            string? errorReason = null;
             try
             {
                 status.Updating(machine, true, null);
-                await source.InstallAsync(machine, note => status.Updating(machine, true, note), stop);
+                await source.InstallAsync(machine, note => status.Updating(machine, true, note), stop, resetUnrecognized);
             }
-            catch (CallFailed error) { ending = "Install failed: " + error.Message; }
-            catch (Exception error) when (error is IOException or System.ComponentModel.Win32Exception) { ending = "Install failed: " + error.Message; }
+            catch (CallFailed error) { ending = "Install failed: " + error.Message; errorReason = error.Reason; }
+            catch (Exception error) when (error is IOException or System.ComponentModel.Win32Exception) { ending = "Install failed: " + error.Message; errorReason = "io_error"; }
             finally
             {
                 Free(machine);
-                status.Updating(machine, false, ending);
+                status.Updating(machine, false, ending, errorReason);
             }
         });
         return true;
@@ -323,6 +324,7 @@ internal sealed partial class MachineUpdates(IUpdateSource source, MachineStatus
     {
         var machine = item.Name;
         string? ending = null;
+        string? errorReason = null;
         var cancelled = false;
         var place = machine is null ? UpdateProgress.ThisMachine : item.Ssh ?? machine;
         var downloaded = (item.Updates ?? []).Count(update => update.State == UpdateItem.Behind && update.Kind is "desktop" or "backend");
@@ -347,14 +349,14 @@ internal sealed partial class MachineUpdates(IUpdateSource source, MachineStatus
             // What this run got ready goes with it, so there's no Restart to Update for an update someone called off.
             if (machine is null && source.AppReady != readyBefore) source.DropAppReady();
         }
-        catch (CallFailed error) { ending = "Update failed: " + error.Message; }
-        catch (Exception error) when (error is IOException or System.ComponentModel.Win32Exception) { ending = "Update failed: " + error.Message; }
+        catch (CallFailed error) { ending = "Update failed: " + error.Message; errorReason = error.Reason; }
+        catch (Exception error) when (error is IOException or System.ComponentModel.Win32Exception) { ending = "Update failed: " + error.Message; errorReason = "io_error"; }
         finally
         {
             _progress.End(place);
             Free(machine);
             if (machine is null) status.RestartReady(source.AppReady);
-            status.Updating(machine, false, ending);
+            status.Updating(machine, false, ending, errorReason);
         }
         if (cancelled) return;
         if (ending is null) Updated();

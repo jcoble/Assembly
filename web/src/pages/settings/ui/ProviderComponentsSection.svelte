@@ -29,6 +29,11 @@
   const isHomebrewManaged = $derived(
     (host.manager ?? '').toLowerCase() === 'homebrew' || (host.manager ?? '').toLowerCase() === 'system'
   );
+  const displayManager = $derived.by(() => {
+    const mgr = (host.manager ?? '').trim();
+    if (!mgr || mgr.toLowerCase() === 'unknown') return null;
+    return mgr;
+  });
   const adapterMissing = $derived(
     host.state === 'adapter_missing' || host.detection?.adapterStatus === 'missing'
   );
@@ -165,8 +170,8 @@
             <Chip tone={cliMissing ? 'bad' : 'neutral'} class="text-[11px]">
               {cliMissing ? 'Removed' : host.cliVersion || 'Installed'}
             </Chip>
-            {#if host.manager}
-              <Chip tone="neutral" class="text-[11px]">{host.manager}</Chip>
+            {#if displayManager}
+              <Chip tone="neutral" class="text-[11px]">{displayManager}</Chip>
             {/if}
             {#if cliHasUpdate && !isHomebrewManaged}
               <Chip tone="good" class="text-[11px]">Update {host.latestCliVersion}</Chip>
@@ -216,8 +221,8 @@
             <Chip tone={cliMissing ? 'bad' : 'good'} class="text-[11px]">
               {cliMissing ? 'Removed' : host.cliVersion || host.adapterVersion || 'Installed'}
             </Chip>
-            {#if host.manager}
-              <Chip tone="neutral" class="text-[11px]">{host.manager}</Chip>
+            {#if displayManager}
+              <Chip tone="neutral" class="text-[11px]">{displayManager}</Chip>
             {/if}
             {#if cliHasUpdate && !isHomebrewManaged}
               <Chip tone="good" class="text-[11px]">Update {host.latestCliVersion}</Chip>

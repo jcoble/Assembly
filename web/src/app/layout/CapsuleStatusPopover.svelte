@@ -112,20 +112,26 @@
   }
 
   async function handleHideOnboarding(): Promise<void> {
+    errorMessage = '';
     try {
       await preferencesStore.set(PREFERENCE_KEYS.onboardingDismissed, true);
       activeTab = 'status';
-    } catch {
-      // Preference persistence errors are non-fatal.
+    } catch (error) {
+      if (!isSocketAbort(error)) {
+        errorMessage = presentError(error).summary;
+      }
     }
   }
 
   async function handleRestoreOnboarding(): Promise<void> {
+    errorMessage = '';
     try {
       await preferencesStore.set(PREFERENCE_KEYS.onboardingDismissed, false);
       activeTab = 'setup';
-    } catch {
-      // Preference persistence errors are non-fatal.
+    } catch (error) {
+      if (!isSocketAbort(error)) {
+        errorMessage = presentError(error).summary;
+      }
     }
   }
 
@@ -265,8 +271,12 @@
     try {
       if (connect) {
         const res = await connectMachine(machine.name, { signal });
-        if (!signal.aborted && !isMachineConnected(res) && res.reason) {
-          errorMessage = res.reason;
+        if (!signal.aborted && !isMachineConnected(res)) {
+          if (res.reasonCode === 'host_not_installed') {
+            errorMessage = `Assembly isn't installed on ${machine.name} yet — open Settings → Connections to install.`;
+          } else if (res.reason) {
+            errorMessage = res.reason;
+          }
         }
       } else {
         await disconnectMachine(machine.name, { signal });
@@ -463,7 +473,13 @@
                 <div class="flex min-w-0 flex-col">
                   <span class="truncate text-[13px] font-medium text-[var(--color-text)]">{machine.name}</span>
                   <span class="truncate text-[12px] text-[var(--color-text-2)]">
-                    {connected ? 'Connected' : machine.reason ? 'Offline' : 'Disconnected'}
+                    {connected
+                      ? 'Connected'
+                      : machine.reasonCode === 'host_not_installed'
+                        ? 'Not installed'
+                        : machine.reason
+                          ? 'Offline'
+                          : 'Disconnected'}
                   </span>
                 </div>
               </div>

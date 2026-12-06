@@ -179,6 +179,42 @@ public sealed class Tier3RemoteUninstallTests : IDisposable
         Assert.Contains("\"$HOME/.local/share/assembly\"", recordingShell.Commands[0], StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task Tier3_InspectAsync_probes_real_ssh_reachability_when_tunnel_is_offline()
+    {
+        var topics = new Topics();
+        using var db = AppDatabase.Open(Path.Combine(_root, "inspect.db"), TimeProvider.System, topics);
+        var store = RowStore.Open(db);
+        var summaries = SessionSummaries.Load(store);
+        var sessions = SessionStore.Open(db, TimeProvider.System, Path.Combine(_root, "checkouts-inspect"), summaries);
+        await using var work = new BackgroundWork(TimeProvider.System, TextWriter.Null);
+        using var hub = new LiveHub(store, topics: topics, summaries: summaries);
+        await using var registry = new SessionRegistry(hub, sessions, new FakeLauncher(), TimeProvider.System, TextWriter.Null, work);
+        var status = new MachineStatus(topics, ["workbox-offline"]);
+        var machines = new MachineSet(new LocalMachine(hub, sessions, registry, new Assembly.Infrastructure.Chat.Attachments.AttachmentStore(Path.Combine(_root, "att-inspect"))));
+        var profiles = new MachineStore(db);
+        profiles.Import(new SavedMachine("workbox-offline", "workbox-offline.example", 9797, SavedMachine.InstalledTokenFile));
+        var machinesFeature = new MachinesFeature(machines, status, () => { }, TimeProvider.System, store: profiles);
+        await using var connections = new RemoteConnections(profiles, db.Writer, machines, status, hub, sessions, topics, TextWriter.Null, machinesFeature);
+        var safety = new ProviderSafetyService(db, sessions, summaries, registry, null, null, null);
+        var policyStore = new ProviderPolicyStore(new PreferenceStore(db), db.Writer);
+        var releaseFeed = new RemoteReleaseFeed(new HttpClient(new DelegateHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound)))));
+
+        // Tunnel is offline (connections.ByName is null), yet SSH succeeds -> SshUnreachable must be false.
+        var okShell = new RecordingRemoteShell();
+        var okSvc = new RemoteHostUninstallService(db, profiles, connections,
+            new RemoteReleaseInstall(releaseFeed, okShell, TimeProvider.System), safety, policyStore, TimeProvider.System);
+        var reachableInspect = await okSvc.InspectAsync("workbox-offline", CancellationToken.None);
+        Assert.False(reachableInspect.SshUnreachable);
+        Assert.Contains("true", okShell.Commands);
+
+        // Tunnel is offline AND SSH probe fails -> SshUnreachable must be true.
+        var failingSvc = new RemoteHostUninstallService(db, profiles, connections,
+            new RemoteReleaseInstall(releaseFeed, new FailingRemoteShell(), TimeProvider.System), safety, policyStore, TimeProvider.System);
+        var unreachableInspect = await failingSvc.InspectAsync("workbox-offline", CancellationToken.None);
+        Assert.True(unreachableInspect.SshUnreachable);
+    }
+
     private sealed class FailingRemoteShell : RemoteReleaseShell
     {
         internal override Task<string> RunAsync(string target, string command, Action<string>? line, CancellationToken ct) =>

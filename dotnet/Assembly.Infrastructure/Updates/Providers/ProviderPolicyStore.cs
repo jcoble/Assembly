@@ -43,6 +43,23 @@ internal sealed class ProviderPolicyStore(PreferenceStore preferences, IAtomicWr
         lock (_gate) return ReadStringList(ProvisionedKey);
     }
 
+    /// <summary>Returns globally provisioned built-ins minus any explicit per-machine holds for <paramref name="machine"/>.</summary>
+    internal IReadOnlyList<string> ReadEffectiveProvisionedForMachine(string? machine)
+    {
+        var key = string.IsNullOrEmpty(machine) ? "local" : machine;
+        lock (_gate)
+        {
+            var provisioned = ReadStringList(ProvisionedKey);
+            var holds = ReadDictionaryList(MachineHoldsKey);
+            if (!holds.TryGetValue(key, out var held) || held.Count == 0)
+                return provisioned;
+            return [.. provisioned.Where(id => !held.Contains(id, StringComparer.Ordinal))];
+        }
+    }
+
+    internal string ReadEffectiveProvisionedCsvForMachine(string? machine) =>
+        string.Join(',', ReadEffectiveProvisionedForMachine(machine));
+
     internal IReadOnlyList<string> ReadDisabled()
     {
         lock (_gate) return ReadStringList(DisabledKey);

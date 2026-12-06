@@ -50,6 +50,7 @@
   let pendingUninstall = $state<ProviderUninstallRequest | null>(null);
   let removing = $state(false);
   let removeError = $state('');
+  let loadError = $state('');
 
   const remoteMachines = $derived(
     machineDirectoryStore.list.filter(
@@ -240,6 +241,7 @@
 
   async function refreshAll(connectedRemoteNames: string[]): Promise<void> {
     const signal = loadScope.next();
+    loadError = '';
     try {
       await Promise.all([
         providerDirectoryStore.refreshAgents(''),
@@ -260,7 +262,7 @@
       }
     } catch (error) {
       if (!signal.aborted && !isSocketAbort(error)) {
-        // Store keeps prior catalog; inline machine state handles offline recovery.
+        loadError = presentError(error).summary;
       }
     }
   }
@@ -312,8 +314,10 @@
         machine: engineMachine,
         expectedVersion: record?.version ?? 0
       });
-    } catch {
-      // Initial probe runs best-effort; card shows live state.
+    } catch (error) {
+      if (!isSocketAbort(error)) {
+        loadError = `Saved provider, but initial status check failed: ${presentError(error).summary}`;
+      }
     }
   }
 
@@ -373,6 +377,12 @@
   </div>
 
   <DetectedProvidersBanner {providers} />
+
+  {#if loadError || providerOpsStore.catalogError}
+    <p class="text-destructive px-0.5 text-[12px]" role="alert">
+      {loadError || providerOpsStore.catalogError}
+    </p>
+  {/if}
 
   {#if !providerOpsStore.catalogLoaded && providers.length === 0}
     <div class="flex items-center gap-2 px-1 py-4 text-[13px] text-[var(--color-text-3)]">

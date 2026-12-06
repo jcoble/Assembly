@@ -7,6 +7,9 @@ using System.Runtime.InteropServices;
 
 namespace Assembly.Infrastructure.Remote;
 
+/// <summary>SSH connected to the remote host, but the Assembly remote host token file is not installed there yet.</summary>
+public sealed class RemoteHostNotInstalledException(string message) : InvalidOperationException(message);
+
 /// <summary>
 /// The ssh forward to a remote machine's API, run by this process: <c>127.0.0.1:localPort</c> here reaches
 /// <c>127.0.0.1:remotePort</c> there. ssh runs under a perl wrapper that leads its own process group, so a terminal's
@@ -117,6 +120,10 @@ public sealed class RemoteTunnel : IAsyncDisposable
         }
     }
 
+    internal const string ReasonCodeKey = "ReasonCode";
+    internal const string HostNotInstalledReason = "host_not_installed";
+    internal const string SshUnreachableReason = "ssh_unreachable";
+
     /// <summary>
     /// The remote's API token, from its token file, over ssh. Kept in memory only: it is never in an argument, a URL,
     /// a log line or a file here.
@@ -141,11 +148,27 @@ public sealed class RemoteTunnel : IAsyncDisposable
             await ssh.WaitForExitAsync(CancellationToken.None);
             await errors;
         }
-        if (ssh.ExitCode == 255)
-            throw new InvalidOperationException($"couldn't reach {host} over ssh (ssh exit 255)");
+        return ParseTokenOrThrow(host, tokenFile, ssh.ExitCode, output);
+    }
+
+    internal static string ParseTokenOrThrow(string host, string tokenFile, int exitCode, string output)
+    {
+        if (exitCode == 255)
+        {
+            var unreachable = new InvalidOperationException($"couldn't reach {host} over ssh (ssh exit 255)");
+            unreachable.Data[ReasonCodeKey] = SshUnreachableReason;
+            throw unreachable;
+        }
         const string prefix = "ASSEMBLY_TOKEN=";
-        return output.Split('\n').Select(line => line.Trim()).FirstOrDefault(line => line.StartsWith(prefix, StringComparison.Ordinal))?[prefix.Length..]
-            ?? throw new InvalidOperationException($"{host} has no token in ~/{tokenFile} (ssh exit {ssh.ExitCode})");
+        if (output.Split('\n').Select(line => line.Trim()).FirstOrDefault(line => line.StartsWith(prefix, StringComparison.Ordinal)) is { } line)
+            return line[prefix.Length..];
+        if (exitCode == 1)
+        {
+            var notInstalled = new RemoteHostNotInstalledException($"SSH connected to {host}, but Assembly host isn't installed there yet.");
+            notInstalled.Data[ReasonCodeKey] = HostNotInstalledReason;
+            throw notInstalled;
+        }
+        throw new InvalidOperationException($"{host} has no token in ~/{tokenFile} (ssh exit {exitCode})");
     }
 
     /// <summary>Waits until the forward accepts connections.</summary>

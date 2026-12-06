@@ -73,11 +73,13 @@ internal sealed class ProviderUninstaller(
         }
         catch (CallFailed error)
         {
-            return new Result(false, error.Reason ?? "uninstall_failed", error.Message);
+            var summary = CliErrorSanitizer.SummarizeMessage(error.Message, $"Couldn't uninstall {recipe.Name}.");
+            return new Result(false, error.Reason ?? "uninstall_failed", summary);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return new Result(false, ex is UnauthorizedAccessException ? "permission_denied" : "uninstall_failed", ex.Message);
+            var summary = CliErrorSanitizer.SummarizeMessage(ex.Message, $"Couldn't uninstall {recipe.Name}.");
+            return new Result(false, ex is UnauthorizedAccessException ? "permission_denied" : "uninstall_failed", summary);
         }
     }
 

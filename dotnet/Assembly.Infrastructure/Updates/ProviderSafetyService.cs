@@ -140,10 +140,10 @@ internal sealed class ProviderSafetyService(
                     SELECT DISTINCT r.id, COALESCE(NULLIF(r.title,''), r.id)
                     FROM engine_run r
                     JOIN engine_step s ON s.run_id = r.id
-                    LEFT JOIN session_info si ON si.session_id = s.session_id
+                    JOIN session_info si ON si.session_id = s.session_id
                     WHERE r.machine=$machine AND r.ended_ms IS NULL
                       AND r.state NOT IN ('succeeded','failed','cancelled','completed')
-                      AND (si.agent=$provider OR si.agent IS NULL)
+                      AND si.agent=$provider
                     """,
                     row => new ActiveSessionBlockRef(row.Text(0), row.Text(1), machineKey, providerId, "workflow", "workflow_running"),
                     ct, new SqlArg("$machine", engineMachine), new SqlArg("$provider", providerId));

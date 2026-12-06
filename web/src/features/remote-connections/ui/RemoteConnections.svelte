@@ -39,21 +39,27 @@
     canInstallRemoteBackend,
     hasRemoteUpdatesBehind,
     presentMachineStatus,
-    remoteUpdateButtonLabel
+    remoteUpdateButtonLabel,
+    shouldClearMachineStatusNotice,
+    type MachineStatusNotice,
+    type MachineUpdateSnapshot
   } from '../model/remoteMachineEdits';
   import type { PhoneTarget } from '../model/phonePairing';
   import PairPhonePanel from './PairPhonePanel.svelte';
   import RemoteUninstallModal from './RemoteUninstallModal.svelte';
+  import ResetUnrecognizedInstallModal from './ResetUnrecognizedInstallModal.svelte';
 
   const scope = createAbortScope();
   $effect(() => untrack(() => () => scope.dispose()));
 
   let confirmingRemove = $state<string | null>(null);
+  let confirmingResetUnrecognized = $state<string | null>(null);
   let uninstallingMachine = $state<string | null>(null);
   let busyKey = $state<string | null>(null);
-  let statusNotice = $state<{ about: string | null; text: string } | null>(null);
+  let statusNotice = $state<MachineStatusNotice | null>(null);
   let errorNotice = $state<{ about: string | null; text: string } | null>(null);
   let pairingTarget = $state<PhoneTarget | null>(null);
+  let previousMachineUpdateState = new Map<string, MachineUpdateSnapshot>();
 
   const localLabel = $derived(providerOpsStore.localMachineLabel);
   const remoteMachines = $derived(
@@ -69,12 +75,34 @@
   const defaultPhoneTarget = $derived<PhoneTarget>(phoneTargets[0] ?? { name: localLabel });
   const isBusy = $derived(busyKey !== null);
 
+  // Clear stale "Started installing/updating" notices as soon as backend progress/failure/completion arrives.
+  $effect(() => {
+    const notice = statusNotice;
+    const nextMap = new Map<string, MachineUpdateSnapshot>();
+    for (const machine of remoteMachines) {
+      const prev = previousMachineUpdateState.get(machine.name);
+      nextMap.set(machine.name, {
+        updating: Boolean(machine.updating),
+        updateNote: machine.updateNote ?? null
+      });
+      if (shouldClearMachineStatusNotice(notice, machine, prev)) {
+        untrack(() => {
+          if (statusNotice?.about === machine.name) {
+            statusNotice = null;
+          }
+        });
+      }
+    }
+    previousMachineUpdateState = nextMap;
+  });
+
   async function runRowAction(
     key: string,
     machineName: string,
     action: (signal: AbortSignal) => Promise<void>,
     successMessage: string,
-    failurePrefix: string
+    failurePrefix: string,
+    noticeKind: 'info' | 'install_started' | 'update_started' = 'info'
   ): Promise<void> {
     if (busyKey !== null) return;
     const signal = scope.next();
@@ -84,7 +112,7 @@
     try {
       await action(signal);
       if (signal.aborted) return;
-      statusNotice = { about: machineName, text: successMessage };
+      statusNotice = { about: machineName, text: successMessage, kind: noticeKind };
     } catch (err) {
       if (signal.aborted || isSocketAbort(err)) return;
       errorNotice = { about: machineName, text: `${failurePrefix}: ${presentError(err).summary}` };
@@ -100,8 +128,13 @@
         machineName,
         async (signal) => {
           const result = await connectMachine(machineName, { signal });
-          if (!isMachineConnected(result) && result.reason) {
-            throw new Error(result.reason);
+          if (!isMachineConnected(result)) {
+            if (result.reasonCode === 'host_not_installed') {
+              throw new Error(`Assembly isn't installed on ${machineName} yet — click Install Assembly.`);
+            }
+            if (result.reason) {
+              throw new Error(result.reason);
+            }
           }
         },
         `Connected to ${machineName}.`,
@@ -132,15 +165,19 @@
     );
   }
 
-  async function handleInstall(machineName: string): Promise<void> {
+  async function handleInstall(machineName: string, resetUnrecognized = false): Promise<void> {
     await runRowAction(
       `install:${machineName}`,
       machineName,
       async (signal) => {
-        await installMachineUpdate(machineName, { signal });
+        await installMachineUpdate(machineName, { resetUnrecognized, signal });
+        confirmingResetUnrecognized = null;
       },
-      `Started installing Assembly on ${machineName}.`,
-      `Couldn't install Assembly on ${machineName}`
+      resetUnrecognized
+        ? `Wiping ~/assembly-host and reinstalling Assembly on ${machineName}…`
+        : `Started installing Assembly on ${machineName}.`,
+      `Couldn't install Assembly on ${machineName}`,
+      'install_started'
     );
   }
 
@@ -152,7 +189,8 @@
         await startMachineUpdates({ machine: machineName, signal });
       },
       `Started updating ${machineName}.`,
-      `Couldn't update ${machineName}`
+      `Couldn't update ${machineName}`,
+      'update_started'
     );
   }
 
@@ -391,9 +429,26 @@
               </div>
             {/if}
             {#if machine.updateNote || machine.restartNote}
-              <p class="text-[12px] text-[var(--color-text-2)]">
-                {machine.updateNote ?? machine.restartNote}
-              </p>
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <p
+                  class="text-[12px] {machine.updateErrorReason
+                    ? 'text-destructive'
+                    : 'text-[var(--color-text-2)]'}"
+                >
+                  {machine.updateNote ?? machine.restartNote}
+                </p>
+                {#if !machine.updating && machine.updateErrorReason === 'install_unrecognized'}
+                  <Button
+                    variant="destructive"
+                    size="xs"
+                    disabled={isBusy}
+                    onclick={() => (confirmingResetUnrecognized = machine.name)}
+                    data-testid={`wipe-reinstall-btn-${machine.name}`}
+                  >
+                    Wipe ~/assembly-host &amp; Reinstall…
+                  </Button>
+                {/if}
+              </div>
             {/if}
 
             {#if confirmingRemove === machine.name}
@@ -458,6 +513,17 @@
   machineName={uninstallingMachine}
   onClose={() => (uninstallingMachine = null)}
   onCompleted={(summary) => {
-    statusNotice = { about: uninstallingMachine, text: summary };
+    statusNotice = { about: uninstallingMachine, text: summary, kind: 'info' };
+  }}
+/>
+
+<ResetUnrecognizedInstallModal
+  machineName={confirmingResetUnrecognized}
+  busy={isBusy}
+  onCancel={() => (confirmingResetUnrecognized = null)}
+  onConfirm={() => {
+    if (confirmingResetUnrecognized) {
+      void handleInstall(confirmingResetUnrecognized, true);
+    }
   }}
 />

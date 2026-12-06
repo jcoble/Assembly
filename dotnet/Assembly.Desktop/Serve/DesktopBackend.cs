@@ -406,9 +406,10 @@ public sealed partial class DesktopBackend : IAsyncDisposable
             var remoteReleaseInstall = new RemoteReleaseInstall(releaseFeed, remoteShell, TimeProvider.System, Assembly.Infrastructure.Socket.BackendBuild.Version,
                 UpdateSources.Checkout is { } checkout ? new CheckoutPackages(remoteShell, CheckoutBuild.For(checkout, home)) : null, updateProgress);
             var localReleaseTools = agentsFile is null ? null : new LocalReleaseTools(releaseFeed, new ThisMachineShell(), agentsFile.Path, Path.Combine(home, "adapters"),
-                () => HasLocalRunOpen(), updateProgress: updateProgress, pinnedBundles: registry.PinnedAdapterPaths, wantProviders: () => string.Join(',', providerPolicies.ReadProvisioned()));
+                () => HasLocalRunOpen(), updateProgress: updateProgress, pinnedBundles: registry.PinnedAdapterPaths, wantProviders: () => providerPolicies.ReadEffectiveProvisionedCsvForMachine("local"));
             remoteReleases = new RemoteReleaseJobs(remoteReleaseInstall,
-                connections.SavedProfile, (name, ct) => connections.ConnectionAsync(name, true, ct), releaseFeed, localReleaseTools);
+                connections.SavedProfile, (name, ct) => connections.ConnectionAsync(name, true, ct), releaseFeed, localReleaseTools,
+                machine => providerPolicies.ReadEffectiveProvisionedCsvForMachine(machine));
             connections.Start(savedRemote ?? (remote is null ? null : new SavedMachine(remote.Name, remote.Name)));
             // Direct test endpoints use the same owner; their callers historically expect routing ready on return.
             var startupName = savedRemote?.Name ?? remote?.Name;

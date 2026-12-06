@@ -238,9 +238,16 @@ internal sealed class CliCommand(TimeProvider time)
 
     private static bool IsStandaloneBinary(BuiltinProviderRecipe recipe, CliFile file)
     {
+        var path = file.Path.Replace('\\', '/');
         var resolved = file.Resolved.Replace('\\', '/');
-        return recipe.StandalonePathMarkers.Any(marker => resolved.Contains(marker, StringComparison.Ordinal));
+        return recipe.StandalonePathMarkers.Any(marker => MatchesPathMarker(path, marker) || MatchesPathMarker(resolved, marker));
     }
+
+    private static bool MatchesPathMarker(string normalizedPath, string marker) =>
+        marker.EndsWith('/')
+            ? normalizedPath.Contains(marker, StringComparison.Ordinal)
+            : normalizedPath.EndsWith(marker, StringComparison.Ordinal)
+              || normalizedPath.Contains(marker + "/", StringComparison.Ordinal);
 
     // This local check retains the original explicit map; auth callers may intentionally carry a flattened map.
     internal static void RequireSelectedConfiguration(IAgentLauncher launcher, AgentDescriptor captured,

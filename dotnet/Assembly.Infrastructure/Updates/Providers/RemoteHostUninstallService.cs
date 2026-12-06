@@ -29,6 +29,7 @@ internal sealed class RemoteHostUninstallService(
         var blockers = await safety.FindMachineBlockersAsync(machineName, includeTerminals: true, ct);
         var openTerminals = blockers.Count(b => b.Kind == "terminal");
         var connected = connections.ByName(machineName) is not null;
+        var sshReachable = connected || await remoteInstall.ProbeSshReachableAsync(profile, ct);
 
         var impact = new ProviderUninstallMachineImpactDto(
             machineName,
@@ -49,7 +50,7 @@ internal sealed class RemoteHostUninstallService(
             OfflineMachines: connected ? [] : [machineName],
             PreservedPaths:
             [
-                "Provider CLIs on the remote host (claude, codex, agy)",
+                "Provider CLIs and chat transcripts on the remote host (~/.claude, ~/.codex, etc.)",
                 "Cached session history in local assembly.db (unless purged)"
             ],
             OptionalWipePaths:
@@ -62,9 +63,9 @@ internal sealed class RemoteHostUninstallService(
             CliManager: null,
             CliPath: null,
             HasExternalAdapter: false,
-            KeptConfigNote: "Provider CLIs and credentials on the remote machine are untouched.",
+            KeptConfigNote: "Provider CLIs, chat transcripts, git repositories, and ~/.ssh/config on the remote machine are untouched.",
             ShellCommandName: null,
-            SshUnreachable: !connected);
+            SshUnreachable: !sshReachable);
     }
 
     internal async Task<UninstallRemoteReply> UninstallAsync(UninstallRemoteArgs args, CancellationToken ct)

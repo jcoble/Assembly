@@ -50,6 +50,7 @@ export interface MachineDto {
   reachable?: boolean;
   local?: boolean;
   reason?: string | null;
+  reasonCode?: string | null;
   checked?: boolean;
   ssh?: string | null;
   port?: number | null;
@@ -59,6 +60,7 @@ export interface MachineDto {
   updates?: UpdateItemDto[];
   updating?: boolean;
   updateNote?: string | null;
+  updateErrorReason?: string | null;
   quit?: boolean;
   offlineSinceMs?: number | null;
   restartReady?: string | null;

@@ -337,15 +337,16 @@ internal sealed partial class ProviderProvisioningService(
                     }
                     else
                     {
+                        var friendly = CliErrorSanitizer.SummarizeMessage(result.ErrorDetail, $"{recipe.Name} installation failed.");
                         opsStore.Update(op.OpId, current => current with
                         {
                             State = result.ErrorCode == "external_managed" ? "blocked" : "failed",
                             Cancellable = false,
                             ErrorCode = result.ErrorCode ?? "install_failed",
-                            ErrorDetail = result.ErrorDetail,
+                            ErrorDetail = friendly,
                             RecoveryAction = result.RecoveryAction ?? "retry",
                             PrereqCommand = result.PrereqCommand,
-                            StepText = result.ErrorDetail ?? $"{recipe.Name} installation failed"
+                            StepText = friendly
                         });
                     }
                 }
@@ -363,14 +364,15 @@ internal sealed partial class ProviderProvisioningService(
             catch (Exception ex) when (ex is CallFailed or IOException)
             {
                 var code = ex is CallFailed cf ? cf.Reason ?? "install_failed" : "install_failed";
+                var friendly = CliErrorSanitizer.SummarizeMessage(ex.Message, $"{recipe.Name} installation failed.");
                 opsStore.Update(op.OpId, current => current with
                 {
                     State = "failed",
                     Cancellable = false,
                     ErrorCode = code,
-                    ErrorDetail = ex.Message,
+                    ErrorDetail = friendly,
                     RecoveryAction = "retry",
-                    StepText = ex.Message
+                    StepText = friendly
                 });
             }
         });
@@ -393,7 +395,7 @@ internal sealed partial class ProviderProvisioningService(
 
         var executor = new ProviderInstallerExecutor(
             loginEnv, agentsFile, launcher, home, owningHome, http, time, pinnedBundles,
-            () => string.Join(',', policyStore.ReadProvisioned()), releaseFeed, policyStore: policyStore);
+            () => policyStore.ReadEffectiveProvisionedCsvForMachine("local"), releaseFeed, policyStore: policyStore);
 
         var outcome = await executor.InstallAsync(
             recipe,
@@ -405,7 +407,7 @@ internal sealed partial class ProviderProvisioningService(
             adapterTagOverride: null,
             adapterManifestShaOverride: null,
             targetVersionOverride: targetVersion,
-            wantProvidersOverride: string.Join(',', policyStore.ReadProvisioned()),
+            wantProvidersOverride: policyStore.ReadEffectiveProvisionedCsvForMachine("local"),
             sample => opsStore.Update(opId, cur => cur with
             {
                 State = sample.State,
@@ -485,7 +487,7 @@ internal sealed partial class ProviderProvisioningService(
             tag,
             manifestSha,
             targetVersion,
-            string.Join(',', policyStore.ReadProvisioned()));
+            policyStore.ReadEffectiveProvisionedCsvForMachine(machineName));
 
         try
         {

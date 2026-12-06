@@ -229,11 +229,13 @@
   }
 
   async function handleCopyCommand(cmd: string): Promise<void> {
+    actionError = '';
     try {
       await navigator.clipboard.writeText(cmd);
       copiedCommand = true;
-    } catch {
+    } catch (error) {
       copiedCommand = false;
+      actionError = `Could not copy command to clipboard: ${presentError(error).summary}`;
     }
   }
 </script>

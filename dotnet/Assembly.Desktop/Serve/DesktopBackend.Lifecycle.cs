@@ -222,7 +222,7 @@ public sealed partial class DesktopBackend
                             UpdateOutdated: true,
                             AdapterTag: adapters.Tag,
                             AdapterManifestSha256: adapters.ManifestSha256,
-                            WantProvidersCsv: string.Join(',', policyStore.ReadProvisioned()));
+                            WantProvidersCsv: policyStore.ReadEffectiveProvisionedCsvForMachine(machineName));
                         try
                         {
                             var raw = await remoteMachine.CallFeatureAsync("providers", "runProvisionOp",
@@ -253,15 +253,15 @@ public sealed partial class DesktopBackend
                     {
                         if (agentsFile is null) return "local_update_unavailable";
                         var exec = new ProviderInstallerExecutor(loginEnv, agentsFile, launcher, home, owningHome, cliHttp, TimeProvider.System,
-                            registry.PinnedAdapterPaths, () => string.Join(',', policyStore.ReadProvisioned()), releaseFeed);
+                            registry.PinnedAdapterPaths, () => policyStore.ReadEffectiveProvisionedCsvForMachine("local"), releaseFeed);
                         var res = await exec.InstallAsync(recipe, "local", "cli", false, true, false, null, null, targetVersion,
-                            string.Join(',', policyStore.ReadProvisioned()), _ => { }, ct);
+                            policyStore.ReadEffectiveProvisionedCsvForMachine("local"), _ => { }, ct);
                         return res.Succeeded ? null : (res.ErrorCode ?? res.ErrorDetail ?? "update_failed");
                     }
                     if (connections.ByName(machineName) is { } remoteMachine)
                     {
                         var args = new RemoteLocalInstallArgs(recipe.Id, "cli", UpdateOutdated: true, TargetVersion: targetVersion,
-                            WantProvidersCsv: string.Join(',', policyStore.ReadProvisioned()));
+                            WantProvidersCsv: policyStore.ReadEffectiveProvisionedCsvForMachine(machineName));
                         var raw = await remoteMachine.CallFeatureAsync("providers", "runProvisionOp",
                             JsonSerializer.SerializeToElement(args, ProviderOpsJson.Default.RemoteLocalInstallArgs), ct);
                         var reply = raw.Deserialize(ProviderOpsJson.Default.RemoteLocalOpReply);
@@ -280,7 +280,7 @@ public sealed partial class DesktopBackend
                 }
             },
             (machine, progress, ct) => remoteReleases.StageAsync(machine, progress, ct),
-            (machine, staged, progress, ct) => remoteReleases.ApplyStagedAsync(machine, staged, progress, ct, keepAdapters: false, wantProviders: string.Join(',', policyStore.ReadProvisioned())),
+            (machine, staged, progress, ct) => remoteReleases.ApplyStagedAsync(machine, staged, progress, ct, keepAdapters: false, wantProviders: policyStore.ReadEffectiveProvisionedCsvForMachine(machine)),
             (version, progress, ct) => appInstall is not null
                 ? appInstall.StageAsync(version, progress, ct)
                 : throw new CallFailed("No desktop installer is available in this build.", "app_update_unavailable"),

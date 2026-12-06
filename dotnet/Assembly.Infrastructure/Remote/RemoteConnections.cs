@@ -306,7 +306,13 @@ internal sealed partial class RemoteConnections : IAsyncDisposable
                             catch (MachineUnreachable) { }
                     }
                     catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
-                    catch (Exception error) { scoped.Unreachable(name, error.Message); }
+                    catch (Exception error)
+                    {
+                        var reasonCode = error is RemoteHostNotInstalledException
+                            ? RemoteTunnel.HostNotInstalledReason
+                            : error.Data[RemoteTunnel.ReasonCodeKey] as string;
+                        scoped.Unreachable(name, error.Message, reasonCode);
+                    }
                     finally { if (tunnel is not null) await tunnel.DisposeAsync(); }
                 }
                 catch (OperationCanceledException) when (stop.IsCancellationRequested) { }

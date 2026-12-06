@@ -26,7 +26,7 @@ internal sealed record CancelArgs(string? Machine = null);
 internal sealed record StartArgs(string? Machine = null);
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-internal sealed record InstallArgs([property: JsonRequired] string Machine);
+internal sealed record InstallArgs([property: JsonRequired] string Machine, bool ResetUnrecognized = false);
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 internal sealed record CheckArgs(string? Machine = null);

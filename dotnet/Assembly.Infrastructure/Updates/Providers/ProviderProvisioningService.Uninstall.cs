@@ -201,8 +201,9 @@ internal sealed partial class ProviderProvisioningService
             }
             catch (CallFailed error)
             {
-                opsStore.Update(op.OpId, cur => cur with { State = "failed", ErrorCode = error.Reason ?? "uninstall_failed", ErrorDetail = error.Message, StepText = error.Message });
-                throw;
+                var friendly = CliErrorSanitizer.SummarizeMessage(error.Message, $"Couldn't uninstall {recipe.Name}.");
+                opsStore.Update(op.OpId, cur => cur with { State = "failed", ErrorCode = error.Reason ?? "uninstall_failed", ErrorDetail = friendly, StepText = friendly });
+                throw new CallFailed(friendly, error.Reason);
             }
             finally
             {

@@ -58,11 +58,16 @@
 
 <div class="bg-secondary/35 flex flex-col gap-1.5 rounded-lg px-2.5 py-2">
   <div class="flex items-center justify-between gap-2">
-    <div class="flex min-w-0 items-center gap-2">
-      <ProviderIcon icon={entry.icon} size={15} />
-      <div class="flex min-w-0 flex-col">
+    <div class="flex min-w-0 flex-1 items-center gap-2">
+      <span class="shrink-0">
+        <ProviderIcon icon={entry.icon} size={15} />
+      </span>
+      <div class="flex min-w-0 flex-1 flex-col">
         <span class="truncate text-[13px] font-medium text-[var(--color-text)]">{entry.name}</span>
-        <span class="truncate text-[11.5px] text-[var(--color-text-2)]">
+        <span
+          class="line-clamp-2 break-words text-[11.5px] leading-[1.35] text-[var(--color-text-2)]"
+          title={entry.summaryText}
+        >
           {entry.summaryText}
         </span>
       </div>

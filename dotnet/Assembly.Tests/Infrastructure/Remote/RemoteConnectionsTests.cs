@@ -416,6 +416,77 @@ public sealed class RemoteConnectionsTests
         topics.Unsubscribe(subscription);
     }
 
+    [Fact]
+    public void MachineStore_rejects_duplicate_ssh_port_across_distinct_names_while_allowing_edits_and_different_ports()
+    {
+        using var file = new TempDatabase();
+        using var db = TestDatabase.Open(file.Path);
+        var store = new MachineStore(db);
+
+        store.Import(new("workbox", "Workbox-Test", 9797));
+
+        // Same normalized (ssh, port) under a different name must be rejected with duplicate_machine.
+        var dup = Assert.Throws<Assembly.Application.Common.Calls.CallFailed>(() =>
+            store.Import(new("workbox-dup", "  workbox-test  ", 9797)));
+        Assert.Equal("duplicate_machine", dup.Reason);
+        Assert.Contains("workbox", dup.Message, StringComparison.Ordinal);
+
+        // Editing the same machine name is allowed.
+        store.Import(new("workbox", "workbox-test", 9797));
+
+        // Same SSH host on a different port is allowed.
+        store.Import(new("workbox-alt-port", "workbox-test", 9807));
+        Assert.Equal(2, store.All(CancellationToken.None).Count);
+    }
+
+    [Fact]
+    public async Task RemoteTunnel_and_RemoteConnections_distinguish_host_not_installed_from_ssh_unreachable()
+    {
+        var notInstalled = Assert.Throws<RemoteHostNotInstalledException>(() =>
+            RemoteTunnel.ParseTokenOrThrow("workbox-test", SavedMachine.InstalledTokenFile, exitCode: 1, output: ""));
+        Assert.Equal(RemoteTunnel.HostNotInstalledReason, notInstalled.Data[RemoteTunnel.ReasonCodeKey]);
+        Assert.Contains("isn't installed", notInstalled.Message, StringComparison.OrdinalIgnoreCase);
+
+        var unreachable = Assert.Throws<InvalidOperationException>(() =>
+            RemoteTunnel.ParseTokenOrThrow("workbox-test", SavedMachine.InstalledTokenFile, exitCode: 255, output: ""));
+        Assert.Equal(RemoteTunnel.SshUnreachableReason, unreachable.Data[RemoteTunnel.ReasonCodeKey]);
+
+        Assert.Equal("secret-tok", RemoteTunnel.ParseTokenOrThrow("workbox-test", SavedMachine.InstalledTokenFile, exitCode: 0, output: "ASSEMBLY_TOKEN=secret-tok\n"));
+
+        using var file = new TempDatabase();
+        var topics = new Topics();
+        using var db = AppDatabase.Open(file.Path, TimeProvider.System, topics);
+        using var hub = new LiveHub(RowStore.Open(db));
+        var sessions = SessionStore.Open(db, TimeProvider.System, "checkouts");
+        global::Assembly.Engine.Persistence.EngineSchema.Open(db, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        var machines = new MachineSet(new FakeMachine(null, sessions));
+        var status = new MachineStatus(topics, []);
+        var store = new MachineStore(db);
+        await using var feature = new MachinesFeature(machines, status, () => { }, TimeProvider.System);
+        await using var connections = new RemoteConnections(store, db.Writer, machines, status, hub, sessions, topics, TextWriter.Null,
+            feature, open: (profile, _) =>
+            {
+                if (profile.Ssh == "fresh-host")
+                    throw new RemoteHostNotInstalledException($"SSH connected to {profile.Ssh}, but Assembly host isn't installed there yet.");
+                var ex = new InvalidOperationException($"couldn't reach {profile.Ssh} over ssh (ssh exit 255)");
+                ex.Data[RemoteTunnel.ReasonCodeKey] = RemoteTunnel.SshUnreachableReason;
+                throw ex;
+            });
+
+        store.Import(new("fresh", "fresh-host"));
+        store.Import(new("dead", "dead-host"));
+        await connections.ConnectionAsync("fresh", true, CancellationToken.None);
+        await connections.ConnectionAsync("dead", true, CancellationToken.None);
+
+        var freshItem = status.Items.Single(item => item.Name == "fresh");
+        Assert.False(freshItem.Reachable);
+        Assert.Equal("host_not_installed", freshItem.ReasonCode);
+
+        var deadItem = status.Items.Single(item => item.Name == "dead");
+        Assert.False(deadItem.Reachable);
+        Assert.Equal("ssh_unreachable", deadItem.ReasonCode);
+    }
+
     private sealed class DisposalReceipt(TaskCompletionSource done) : IAsyncDisposable
     {
         public ValueTask DisposeAsync() { done.TrySetResult(); return ValueTask.CompletedTask; }

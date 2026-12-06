@@ -6,6 +6,7 @@
 		ref = $bindable(null),
 		class: className,
 		checked = $bindable(false),
+		onCheckedChange,
 		size = "default",
 		...restProps
 	}: WithoutChildrenOrChild<SwitchPrimitive.RootProps> & {
@@ -15,7 +16,16 @@
 
 <SwitchPrimitive.Root
 	bind:ref
-	bind:checked
+	bind:checked={
+		() => Boolean(checked),
+		(next) => {
+			if (onCheckedChange) {
+				onCheckedChange(next);
+			} else {
+				checked = next;
+			}
+		}
+	}
 	data-slot="switch"
 	data-size={size}
 	class={cn(

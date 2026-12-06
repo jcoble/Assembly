@@ -37,7 +37,9 @@ public sealed record MachineItem(string? Name, string Kind, bool Reachable, stri
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] int? LocalActiveRuns = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] int? LocalOpenTerminals = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] long? BytesDownloaded = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] long? BytesTotal = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] long? BytesTotal = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] string? ReasonCode = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] string? UpdateErrorReason = null);
 
 public sealed record AutoToolsStatus(bool Running, int DeferredCount,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] string? CurrentLabel = null,
@@ -154,9 +156,9 @@ public sealed class MachineStatus(ITopics topics, IEnumerable<string> remotes, T
     }
 
     /// <summary>Whether the one update is running, and what it's doing or why it failed.</summary>
-    public void Updating(string? machine, bool updating, string? note) => Change(machine, item => updating
-        ? item with { Updating = true, UpdateNote = note }
-        : item with { Updating = false, UpdateNote = note, UpdatePercent = null, UpdateCancellable = false });
+    public void Updating(string? machine, bool updating, string? note, string? errorReason = null) => Change(machine, item => updating
+        ? item with { Updating = true, UpdateNote = note, UpdateErrorReason = null }
+        : item with { Updating = false, UpdateNote = note, UpdateErrorReason = errorReason, UpdatePercent = null, UpdateCancellable = false });
 
     /// <summary>The run's one figure on a machine that's part of it.</summary>
     public void UpdateFigure(string? machine, int? percent, bool cancellable) => Change(machine, item => item with { UpdatePercent = percent, UpdateCancellable = cancellable });
@@ -214,24 +216,24 @@ public sealed class MachineStatus(ITopics topics, IEnumerable<string> remotes, T
         }
     }
 
-    public void Reachable(string machine) => Set(machine, true, null);
+    public void Reachable(string machine) => Set(machine, true, null, reasonCode: null);
 
-    public void Unreachable(string machine, string reason) => Set(machine, false, reason);
+    public void Unreachable(string machine, string reason, string? reasonCode = null) => Set(machine, false, reason, reasonCode: reasonCode);
 
     // A name it doesn't hold is ignored, and an unchanged item isn't swapped.
-    private void Set(string machine, bool reachable, string? reason, bool checkedState = true)
+    private void Set(string machine, bool reachable, string? reason, bool checkedState = true, string? reasonCode = null)
     {
         if (_parent is { } parent)
         {
             lock (parent._gate)
-                if (_active) parent.Set(machine, reachable, reason, checkedState);
+                if (_active) parent.Set(machine, reachable, reason, checkedState, reasonCode);
             return;
         }
         lock (_gate)
         {
             var items = _items;
             var index = Array.FindIndex(items, item => item.Name == machine);
-            if (index < 0 || (items[index].Checked == checkedState && items[index].Reachable == reachable && items[index].Reason == reason))
+            if (index < 0 || (items[index].Checked == checkedState && items[index].Reachable == reachable && items[index].Reason == reason && items[index].ReasonCode == reasonCode))
                 return;
             var next = (MachineItem[])items.Clone();
             next[index] = items[index] with
@@ -239,6 +241,7 @@ public sealed class MachineStatus(ITopics topics, IEnumerable<string> remotes, T
                 Reachable = reachable,
                 Checked = checkedState,
                 Reason = reason,
+                ReasonCode = reasonCode,
                 OfflineSinceMs = reachable ? null : items[index].OfflineSinceMs ?? (time ?? TimeProvider.System).GetUtcNow().ToUnixTimeMilliseconds()
             };
             _items = next;

@@ -255,18 +255,17 @@
               />
               <div class="flex flex-col gap-0.5">
                 <span class="font-semibold text-rose-300">
-                  Complete wipe (delete remote data &amp; local cache)
+                  Complete wipe (delete Assembly remote data &amp; local cache)
                 </span>
                 <span class="text-[11.5px] text-[var(--color-text-2)]">
-                  Removes Assembly's remote data folder and clears all locally cached remote chats
-                  for {machineName}.
+                  Deletes Assembly's remote host folder and local remote cache for {machineName}.
                 </span>
               </div>
             </label>
           </div>
 
           <div class="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-[11.5px] text-emerald-200">
-            <strong>Guaranteed untouched:</strong> Your git repositories, <code class="font-mono">~/.ssh/config</code>, and shared terminal CLIs remain intact.
+            <strong>Guaranteed untouched:</strong> Provider CLI chat transcripts (<code class="font-mono">~/.claude</code>, <code class="font-mono">~/.codex</code>, etc.), git repositories, <code class="font-mono">~/.ssh/config</code>, and shared terminal CLIs remain intact.
           </div>
 
           {#if hasActiveWork}

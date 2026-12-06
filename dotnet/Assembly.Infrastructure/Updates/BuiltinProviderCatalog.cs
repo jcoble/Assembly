@@ -230,7 +230,7 @@ internal static class BuiltinProviderCatalog
                 InstallSummary: "Installs Antigravity CLI with built-in ACP server",
                 KeptConfigNote: "~/.gemini settings & chat history",
                 LaunchArgs: ["acp"],
-                StandalonePathMarkers: ["/.local/share/antigravity/"],
+                StandalonePathMarkers: ["/.local/share/antigravity/", "/.local/bin/agy", "/usr/local/bin/agy", "/.antigravity/"],
                 NativeManagerName: "standalone",
                 SafeUninstallBinaries: ["~/.local/bin/agy"],
                 // NEVER include ~/.gemini root; only Antigravity-specific subpaths and explicit auth files.

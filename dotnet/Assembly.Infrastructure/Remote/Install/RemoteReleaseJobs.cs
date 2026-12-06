@@ -16,7 +16,8 @@ internal sealed partial class RemoteReleaseJson : JsonSerializerContext;
 /// <summary>One install per machine at a time. Started and stopped with the backend.</summary>
 internal sealed class RemoteReleaseJobs(RemoteReleaseInstall install,
     Func<string, CancellationToken, SavedMachine?> profile, Func<string, CancellationToken, Task> connect,
-    RemoteReleaseFeed? feed = null, LocalReleaseTools? local = null) : IReleaseInstall, IAsyncDisposable
+    RemoteReleaseFeed? feed = null, LocalReleaseTools? local = null,
+    Func<string, string?>? wantProvidersForMachine = null) : IReleaseInstall, IAsyncDisposable
 {
     private sealed class Entry(RemoteReleaseJob job)
     {
@@ -33,7 +34,11 @@ internal sealed class RemoteReleaseJobs(RemoteReleaseInstall install,
 
     /// <summary>An update's way in, waited for: one job per machine.</summary>
     public Task InstallAsync(string machine, Action<string> progress, CancellationToken ct, bool keepAdapters = false) =>
-        WaitedAsync(machine, progress, async (saved, phase, stop) => await install.InstallLatestAsync(saved, phase, stop, keepAdapters), ct);
+        InstallAsync(machine, progress, ct, keepAdapters, resetUnrecognized: false);
+
+    public Task InstallAsync(string machine, Action<string> progress, CancellationToken ct, bool keepAdapters, bool resetUnrecognized) =>
+        WaitedAsync(machine, progress, async (saved, phase, stop) =>
+            await install.InstallLatestAsync(saved, phase, stop, keepAdapters, wantProvidersForMachine?.Invoke(machine), resetUnrecognized), ct);
 
     internal async Task<StagedRemoteRelease> StageAsync(string machine, Action<string> progress, CancellationToken ct, bool keepAdapters = false)
     {
@@ -47,12 +52,17 @@ internal sealed class RemoteReleaseJobs(RemoteReleaseInstall install,
     }
 
     internal Task ApplyStagedAsync(string machine, StagedRemoteRelease staged, Action<string> progress, CancellationToken ct, bool keepAdapters = false, string? wantProviders = null) =>
-        WaitedAsync(machine, progress, async (saved, phase, stop) => await install.ApplyStagedAsync(saved, staged, phase, stop, keepAdapters, wantProviders), ct, reconnectAfter: true);
+        WaitedAsync(machine, progress, async (saved, phase, stop) =>
+            await install.ApplyStagedAsync(saved, staged, phase, stop, keepAdapters, wantProviders ?? wantProvidersForMachine?.Invoke(machine)), ct, reconnectAfter: true);
 
     public Task UpdateToolsAsync(string? machine, ToolsBehind tools, Action<string> progress, CancellationToken ct)
     {
         if (machine is not null)
-            return WaitedAsync(machine, progress, async (saved, phase, stop) => { await install.UpdateToolsAsync(saved, tools, phase, stop); return null; }, ct);
+            return WaitedAsync(machine, progress, async (saved, phase, stop) =>
+            {
+                await install.UpdateToolsAsync(saved, tools, phase, stop, wantProvidersForMachine?.Invoke(machine));
+                return null;
+            }, ct);
         return local is null ? throw new CallFailed("This app can't update its own adapters and CLIs.", "local_update_unavailable") : local.UpdateAsync(tools, progress, ct);
     }
 

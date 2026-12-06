@@ -67,9 +67,10 @@ export async function cancelMachineUpdates(
 
 export async function installMachineUpdate(
   machine: string,
-  options: { signal?: AbortSignal } = {}
+  options: { resetUnrecognized?: boolean; signal?: AbortSignal } = {}
 ): Promise<{ started: boolean }> {
-  return await socketClient.call('updates', 'install', { machine }, options);
+  const payload = options.resetUnrecognized ? { machine, resetUnrecognized: true } : { machine };
+  return await socketClient.call('updates', 'install', payload, { signal: options.signal });
 }
 
 export async function restartUpdatedProviders(
