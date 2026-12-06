@@ -1,9 +1,9 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startRemoteUpdate } from './app-dev-remote.ts';
-import { agentsNeedInstall, profileFor, seedIfEmpty } from './seed-dev.ts';
+import { agentsNeedInstall, profileFor, worktreeProfileId } from './seed-dev.ts';
 import { claimHome } from './app-dev-owner.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -58,13 +58,13 @@ async function buildAgents(): Promise<string | undefined> {
 }
 
 // Main and a lane worktree keep the settings they already have. Every other checkout runs on its own, so building
-// never depends on setting anything up: its data sits in its seed-dev profile and its ports follow from that profile.
+// never depends on setting anything up: its data sits in <worktree>/.assembly-profile and its ports follow from the worktree hash.
 function ownSettings(): [port: string, home: string, tokenFile: string, remotePort: string, remoteTokenFile: string, adapters: string] {
-  const home = profileFor(root).home;
-  const offset = Number.parseInt(home.slice(-8), 16) % 9000;
+  const { root: canonicalRoot, home } = profileFor(root);
+  const { id, offset } = worktreeProfileId(canonicalRoot);
   return [
     String(20000 + offset), home, join(home, 'env'), String(30000 + offset),
-    `.config/assembly-dev-${basename(home)}/env`, join(home, 'adapters'),
+    `.config/assembly-dev-${id}/env`, join(home, 'adapters'),
   ];
 }
 const lane = spawnSync('bash', ['-c', `
@@ -108,14 +108,6 @@ try {
   ]);
   if (cache) await cache.ensureBuild(root, 'backend', [join(backend, 'Assembly.Desktop.dll'), join(backend, 'Assembly.Infrastructure.dll')], publish);
   else await publish();
-  // A checkout on its own profile opens with data. Main and a hand-made lane keep theirs and are never written to.
-  if (managed || lane.status !== 0) {
-    try { await seedIfEmpty(root, Boolean(managed)); }
-    catch (error) {
-      launch.signal.throwIfAborted();
-      console.warn(`app:dev: opening without seed data: ${error instanceof Error ? error.message : String(error)}`);
-    }
-  }
   mkdirSync(backend, { recursive: true });
   const laneFile = join(backend, 'lane.json');
   const temporaryLane = `${laneFile}.${process.pid}`;

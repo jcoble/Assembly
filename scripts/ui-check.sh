@@ -115,10 +115,8 @@ case "${1:-}" in
     done
     trap 'echo "ui-check: start failed at: $BASH_COMMAND (logs: $home/xvfb.log, $home/vite.log, $home/app.log)" >&2' ERR
     profile_root=$(realpath -- "$root")
-    profile_name=$(basename "$profile_root" | LC_ALL=C sed 's/[^a-zA-Z0-9-]/-/g')
-    profile_hash=$(printf '%s' "$profile_root" | sha256sum)
-    expected_profile=$HOME/assembly-dev/worktrees/$profile_name-${profile_hash:0:16}
-    expected_fresh_profile=${expected_profile}-fresh
+    expected_profile=$profile_root/.assembly-profile
+    expected_fresh_profile=$profile_root/.assembly-profile-fresh
     profile=$home/mac
     if [ -n "${ASSEMBLY_UI_CHECK_PROFILE:-}" ]; then
       if [ "$ASSEMBLY_UI_CHECK_PROFILE" != "$expected_profile" ] && [ "$ASSEMBLY_UI_CHECK_PROFILE" != "$expected_fresh_profile" ]; then

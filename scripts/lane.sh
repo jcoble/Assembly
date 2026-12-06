@@ -34,8 +34,20 @@ dir=$lanes/$name
 if [ "$mode" = remove ] || [ "$mode" = clean ]; then
   if [ ! -e "$dir" ] && [ -e "$legacy_lanes/$name" ]; then dir=$legacy_lanes/$name; fi
 fi
-main=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
+git_common=$(git rev-parse --path-format=absolute --git-common-dir)
+main=$(dirname "$git_common")
 reserved() { ssh workbox-test 'cat ~/assembly-dotnet-*/lane-number 2>/dev/null' || true; }
+ensure_profile_exclude() {
+  local exclude="$git_common/info/exclude" entry
+  mkdir -p "$(dirname "$exclude")"
+  [ -f "$exclude" ] || : > "$exclude"
+  for entry in '.assembly-profile/' '.assembly-profile-fresh/'; do
+    if ! grep -Fxq "$entry" "$exclude"; then
+      [ ! -s "$exclude" ] || [ -z "$(tail -c 1 "$exclude")" ] || printf '\n' >> "$exclude"
+      printf '%s\n' "$entry" >> "$exclude"
+    fi
+  done
+}
 
 case "$mode" in
   new)
@@ -52,6 +64,7 @@ case "$mode" in
     [ -n "$number" ] || { echo "all 9 lane numbers are taken on Workbox Test; remove a lane first" >&2; exit 1; }
     owner=$(node "$script_root/scripts/dev-lane-clean.ts" init "$dir" "$number")
     git -C "$main" worktree add -q -b "lane/$name" "$dir" main
+    ensure_profile_exclude
     git -C "$dir" config core.hooksPath .githooks
     printf 'LANE_NAME=%s\nLANE_NUMBER=%s\nLANE_OWNER=%s\n' "$name" "$number" "$owner" > "$dir/.lane"
     (cd "$dir" && . scripts/lane-env.sh && echo "lane $name (number $number) is at $dir on lane/$name:
@@ -74,6 +87,7 @@ case "$mode" in
       git -C "$main" worktree add -q -b "lane/$name" "$dir" FETCH_HEAD
     fi
     git -C "$dir" branch -q --set-upstream-to="origin/lane/$name"
+    ensure_profile_exclude
     git -C "$dir" config core.hooksPath .githooks
     printf 'LANE_NAME=%s\nLANE_NUMBER=%s\nLANE_ADOPTED=1\nLANE_OWNER=%s\n' "$name" "$number" "$owner" > "$dir/.lane"
     echo "adopted lane $name (number $number) at $dir on lane/$name" ;;

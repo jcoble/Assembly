@@ -81,25 +81,36 @@ public sealed class DevSeedTests : IDisposable
     }
 
     [Fact]
-    public void It_refuses_when_the_assembly_dev_folder_is_a_link_to_somewhere_else()
+    public void It_refuses_when_the_worktree_ancestor_is_a_link_to_somewhere_else()
     {
-        var elsewhere = Path.Combine(_user, "assembly-dotnet");
-        Directory.CreateDirectory(elsewhere);
-        Directory.CreateSymbolicLink(Path.Combine(_user, "assembly-dev"), elsewhere);
+        var alias = Path.Combine(_scratch, "checkout-link");
+        Directory.CreateSymbolicLink(alias, _worktree);
+        var linkedHome = Path.Combine(alias, SeedProfile.ProfileDirectoryName);
 
-        Assert.Throws<InvalidDataException>(() => Seed());
+        Assert.Throws<InvalidDataException>(() => Seeder.Run(new SeedRequest(alias, linkedHome, SeedMode.Reset, Now), _user));
 
-        Assert.Empty(Directory.GetFileSystemEntries(elsewhere));
+        Assert.False(Directory.Exists(_home));
     }
 
     [Fact]
     public void It_writes_nothing_outside_its_profile()
     {
         Seed();
-        Assert.Equal(["assembly-dev"], Directory.GetFileSystemEntries(_user).Select(Path.GetFileName));
-        Assert.Equal([Path.GetFileName(_home)], Directory.GetFileSystemEntries(Path.GetDirectoryName(_home)!).Select(Path.GetFileName));
+        Assert.Equal(Path.Combine(_worktree, SeedProfile.ProfileDirectoryName), _home);
+        Assert.Empty(Directory.GetFileSystemEntries(_user));
+        Assert.Equal(
+            [SeedProfile.ProfileDirectoryName, "desktop", "dotnet"],
+            Directory.GetFileSystemEntries(_worktree).Select(Path.GetFileName).OrderBy(name => name, StringComparer.Ordinal));
         foreach (var path in Scalars("SELECT working_folder FROM session_info WHERE working_folder IS NOT NULL UNION SELECT root_path FROM projects UNION SELECT folder FROM engine_session"))
             Assert.StartsWith(_home + Path.DirectorySeparatorChar, path);
+    }
+
+    [Fact]
+    public void It_refuses_fresh_sibling_profile_inside_worktree()
+    {
+        var fresh = Path.Combine(_worktree, ".assembly-profile-fresh");
+        Assert.Throws<InvalidDataException>(() => Seed(home: fresh));
+        Assert.False(Directory.Exists(fresh));
     }
 
     [Fact]
@@ -132,6 +143,28 @@ public sealed class DevSeedTests : IDisposable
         Assert.Equal(0, Number("SELECT COUNT(*) FROM session_info WHERE title IS NULL OR title=''"));
         Assert.Equal(0, Number("SELECT COUNT(*) FROM session_info WHERE acp_session_id IS NOT NULL"));
         Assert.Equal(0, Number("SELECT COUNT(*) FROM engine_session WHERE provider_session_id IS NOT NULL"));
+    }
+
+    [Fact]
+    public void Read_and_edit_tool_summaries_match_relative_paths_for_file_and_diff_buttons()
+    {
+        Seed();
+        var pairs = Scalars("""
+            SELECT json_extract(payload,'$.kind') || '|' || json_extract(payload,'$.summary') || '|' || json_extract(payload,'$.path')
+            FROM rows
+            WHERE kind='tool' AND json_extract(payload,'$.kind') IN ('read','edit')
+            """);
+        Assert.True(pairs.Count >= 16);
+        foreach (var entry in pairs)
+        {
+            var parts = entry.Split('|');
+            Assert.Equal(3, parts.Length);
+            var (toolKind, summary, fullPath) = (parts[0], parts[1], parts[2]);
+            Assert.False(summary.StartsWith("Read ", StringComparison.Ordinal), $"{toolKind}: {summary}");
+            Assert.False(summary.StartsWith("Edit ", StringComparison.Ordinal), $"{toolKind}: {summary}");
+            Assert.False(Path.IsPathRooted(summary), $"{toolKind}: {summary}");
+            Assert.EndsWith(Path.DirectorySeparatorChar + summary.Replace('/', Path.DirectorySeparatorChar), fullPath, StringComparison.Ordinal);
+        }
     }
 
     [Fact]
