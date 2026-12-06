@@ -131,10 +131,12 @@ internal sealed class ProviderConversationDiscoveryFeature : IFeature
     {
         ct.ThrowIfCancellationRequested();
         var discovered = new List<DiscoveredExternalSession>();
-        var scannedHomes = new HashSet<(string Family, string Home)>();
         var ownedByNative = LoadLocalOwnedSessionsByNativeId(ct);
         var baseEnv = ReadProcessEnvironment();
         var truncated = false;
+
+        var homeGroups = new List<(AgentDescriptor Primary, string Family, string ProviderHome, List<AgentDescriptor> Descriptors)>();
+        var groupIndexByKey = new Dictionary<(string Family, string Home), int>();
 
         foreach (var descriptor in _launcher.Agents)
         {
@@ -146,14 +148,23 @@ internal sealed class ProviderConversationDiscoveryFeature : IFeature
             var providerHome = ResolveProviderHome(descriptor, family, baseEnv);
             if (providerHome is null) continue;
 
-            var dedupKey = (family.Trim().ToLowerInvariant(), providerHome);
-            if (!scannedHomes.Add(dedupKey))
+            var key = (family.Trim().ToLowerInvariant(), providerHome);
+            if (groupIndexByKey.TryGetValue(key, out var existingIndex))
+            {
+                homeGroups[existingIndex].Descriptors.Add(descriptor);
                 continue;
+            }
+            groupIndexByKey[key] = homeGroups.Count;
+            homeGroups.Add((descriptor, family, providerHome, [descriptor]));
+        }
 
+        foreach (var (primary, family, providerHome, descriptors) in homeGroups)
+        {
+            ct.ThrowIfCancellationRequested();
             var adapter = ProviderTranscriptRegistry.ForVendorFamily(family);
             var icon = ProviderGlyph.Of(family);
             // Ask for limit + 1 so we know accurately whether more sessions exist beyond the cap.
-            var found = adapter.DiscoverExternalSessions(providerHome, descriptor.Id, icon, limit + 1, ct);
+            var found = adapter.DiscoverExternalSessions(providerHome, primary.Id, icon, limit + 1, ct);
             if (found.Count > limit)
                 truncated = true;
 
@@ -161,15 +172,31 @@ internal sealed class ProviderConversationDiscoveryFeature : IFeature
             for (var i = 0; i < take; i++)
             {
                 var item = found[i];
-                var resumeCommand = !string.IsNullOrWhiteSpace(descriptor.Cli)
-                    ? ProviderTranscriptRegistry.FormatResumeCommand(family, descriptor.Cli, item.NativeSessionId, item.Cwd) ?? item.ResumeCommand
+                var nativeKey = item.NativeSessionId.Trim();
+                OwnedNativeMatch? ownedMatch = null;
+                AgentDescriptor effectiveDescriptor = primary;
+
+                foreach (var candidateDescriptor in descriptors)
+                {
+                    var agentKey = candidateDescriptor.Id.Trim().ToLowerInvariant();
+                    if (ownedByNative.TryGetValue((agentKey, nativeKey), out var candidate) &&
+                        (ownedMatch is null || candidate.UpdatedAt > ownedMatch.Value.UpdatedAt))
+                    {
+                        ownedMatch = candidate;
+                        effectiveDescriptor = candidateDescriptor;
+                    }
+                }
+
+                var resumeCommand = !string.IsNullOrWhiteSpace(effectiveDescriptor.Cli)
+                    ? ProviderTranscriptRegistry.FormatResumeCommand(family, effectiveDescriptor.Cli, item.NativeSessionId, item.Cwd) ?? item.ResumeCommand
                     : item.ResumeCommand;
-                var ownedSessionId = ownedByNative.TryGetValue(
-                    (item.Provider.Trim().ToLowerInvariant(), item.NativeSessionId.Trim()),
-                    out var matchedOwnedId)
-                    ? matchedOwnedId
-                    : null;
-                discovered.Add(item with { Machine = "local", ResumeCommand = resumeCommand, OwnedSessionId = ownedSessionId });
+                discovered.Add(item with
+                {
+                    Machine = "local",
+                    Provider = ownedMatch?.Agent ?? item.Provider,
+                    ResumeCommand = resumeCommand,
+                    OwnedSessionId = ownedMatch?.SessionId
+                });
             }
         }
 
@@ -182,25 +209,59 @@ internal sealed class ProviderConversationDiscoveryFeature : IFeature
         return (ordered, truncated);
     }
 
-    private Dictionary<(string AgentLower, string NativeSessionId), string> LoadLocalOwnedSessionsByNativeId(CancellationToken ct)
+    private readonly record struct OwnedNativeMatch(string SessionId, string Agent, long UpdatedAt);
+
+    private Dictionary<(string AgentLower, string NativeSessionId), OwnedNativeMatch> LoadLocalOwnedSessionsByNativeId(CancellationToken ct)
     {
-        var map = new Dictionary<(string AgentLower, string NativeSessionId), string>();
+        var map = new Dictionary<(string AgentLower, string NativeSessionId), OwnedNativeMatch>();
         var rows = _db.Query("""
-            SELECT session_id, agent, acp_session_id
+            SELECT session_id, agent, acp_session_id, updated_at
             FROM session_info
             WHERE COALESCE(machine, '') = ''
               AND acp_session_id IS NOT NULL
               AND acp_session_id <> ''
             ORDER BY updated_at DESC
-            """, r => (SessionId: r.Text(0), Agent: r.Text(1), NativeId: r.Text(2)), ct);
-        foreach (var (sessionId, agent, nativeId) in rows)
+            """, r => (SessionId: r.Text(0), Agent: r.Text(1), NativeId: r.Text(2), UpdatedAt: r.Long(3)), ct);
+        foreach (var (sessionId, agent, nativeId, updatedAt) in rows)
         {
-            var agentKey = agent.Trim().ToLowerInvariant();
+            var trimmedAgent = agent.Trim();
+            var agentKey = trimmedAgent.ToLowerInvariant();
             var nativeKey = nativeId.Trim();
             if (agentKey.Length > 0 && nativeKey.Length > 0)
-                map.TryAdd((agentKey, nativeKey), sessionId);
+                map.TryAdd((agentKey, nativeKey), new OwnedNativeMatch(sessionId, trimmedAgent, updatedAt));
         }
         return map;
+    }
+
+    internal static HashSet<string> SiblingAgentIds(
+        IReadOnlyList<AgentDescriptor> agents,
+        AgentDescriptor target)
+    {
+        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (!string.IsNullOrWhiteSpace(target.Id))
+            ids.Add(target.Id.Trim());
+
+        var targetFamily = (string.IsNullOrWhiteSpace(target.VendorFamily) ? target.Id : target.VendorFamily).Trim();
+        if (string.IsNullOrEmpty(targetFamily))
+            return ids;
+
+        var baseEnv = ReadProcessEnvironment();
+        var targetHome = ResolveProviderHome(target, targetFamily, baseEnv);
+        if (targetHome is null)
+            return ids;
+
+        foreach (var candidate in agents)
+        {
+            if (candidate.IsOpenAi || string.IsNullOrWhiteSpace(candidate.Id))
+                continue;
+            var candidateFamily = (string.IsNullOrWhiteSpace(candidate.VendorFamily) ? candidate.Id : candidate.VendorFamily).Trim();
+            if (!string.Equals(candidateFamily, targetFamily, StringComparison.OrdinalIgnoreCase))
+                continue;
+            var candidateHome = ResolveProviderHome(candidate, candidateFamily, baseEnv);
+            if (candidateHome is not null && string.Equals(candidateHome, targetHome, StringComparison.Ordinal))
+                ids.Add(candidate.Id.Trim());
+        }
+        return ids;
     }
 
     private IReadOnlyList<(string Name, RemoteListQuery Query)> ResolveRemoteTargets(

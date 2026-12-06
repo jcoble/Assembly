@@ -235,6 +235,7 @@ internal static class ProviderTranscriptRegistry
 
     internal const int DiscoveryMaxWalkDepth = 6;
     internal const int DiscoveryHeadBytes = 64 * 1024;
+    internal const int DiscoveryMaxFirstLineBytes = 2 * 1024 * 1024;
     internal const int DiscoveryTailBytes = 32 * 1024;
     internal const int DiscoveryMaxTitleChars = 120;
     internal const int DiscoveryMaxPreviewChars = 200;
@@ -321,10 +322,7 @@ internal static class ProviderTranscriptRegistry
     }
 
     internal static (IReadOnlyList<string> HeadLines, IReadOnlyList<string> TailLines) ReadBoundedHeadAndTailLines(
-        string path,
-        int headBytes,
-        int tailBytes,
-        CancellationToken ct)
+        string path, int headBytes, int tailBytes, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
@@ -332,18 +330,39 @@ internal static class ProviderTranscriptRegistry
         if (length <= 0) return ([], []);
 
         if (length <= (long)headBytes + tailBytes)
-        {
-            var fullBuffer = ReadExactUpTo(stream, (int)length, ct);
-            return (SplitLines(fullBuffer, dropFirst: false, dropLastIfPartial: false), []);
-        }
+            return (SplitLines(ReadExactUpTo(stream, (int)length, ct), dropFirst: false, dropLastIfPartial: false), []);
 
         var headBuffer = ReadExactUpTo(stream, headBytes, ct);
-        var headLines = SplitLines(headBuffer, dropFirst: false, dropLastIfPartial: true);
+        var hasNewline = Array.IndexOf(headBuffer, (byte)'\n') >= 0;
+        if (!hasNewline && stream.Position < length && headBytes < DiscoveryMaxFirstLineBytes)
+        {
+            // An opening record (e.g., session_meta with large instructions) can exceed 64 KiB; grow in bounded chunks up to 2 MiB.
+            using var extended = new MemoryStream(Math.Min((int)Math.Min(length, DiscoveryMaxFirstLineBytes), headBytes * 2));
+            extended.Write(headBuffer, 0, headBuffer.Length);
+            while (extended.Length < DiscoveryMaxFirstLineBytes && stream.Position < length)
+            {
+                var chunk = ReadExactUpTo(stream, (int)Math.Min(headBytes, DiscoveryMaxFirstLineBytes - extended.Length), ct);
+                if (chunk.Length == 0) break;
+                extended.Write(chunk, 0, chunk.Length);
+                if (Array.IndexOf(chunk, (byte)'\n') >= 0) { hasNewline = true; break; }
+            }
+            headBuffer = extended.ToArray();
+        }
 
-        stream.Seek(length - tailBytes, SeekOrigin.Begin);
-        var tailBuffer = ReadExactUpTo(stream, tailBytes, ct);
-        var tailLines = SplitLines(tailBuffer, dropFirst: true, dropLastIfPartial: false);
-        return (headLines, tailLines);
+        var headEnd = stream.Position;
+        var reachedEof = headEnd >= length;
+        var headLines = hasNewline || reachedEof
+            ? SplitLines(headBuffer, dropFirst: false, dropLastIfPartial: !reachedEof)
+            : [];
+        if (reachedEof) return (headLines, []);
+
+        var tailStart = Math.Max(headEnd, length - tailBytes);
+        var tailReadBytes = (int)(length - tailStart);
+        if (tailReadBytes <= 0) return (headLines, []);
+
+        stream.Seek(tailStart, SeekOrigin.Begin);
+        var dropFirst = tailStart > headEnd || (headBuffer.Length > 0 && headBuffer[^1] != (byte)'\n');
+        return (headLines, SplitLines(ReadExactUpTo(stream, tailReadBytes, ct), dropFirst, dropLastIfPartial: false));
     }
 
     internal static string? TryCanonicalExistingDirectory(string? cwd)

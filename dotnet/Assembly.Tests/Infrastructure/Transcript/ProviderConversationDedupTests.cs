@@ -346,4 +346,125 @@ public sealed class ProviderConversationDedupTests
             temp.Delete(recursive: true);
         }
     }
+
+    [Fact]
+    public async Task Codex_discovery_reads_oversized_session_meta_over_64KiB_in_large_rollout_and_keeps_tail_turns()
+    {
+        var temp = Directory.CreateTempSubdirectory("assembly-oversized-meta-");
+        try
+        {
+            var codexHome = Path.Combine(temp.FullName, "codex-home");
+            var sessionsDir = Path.Combine(codexHome, "sessions", "2026", "12", "06");
+            var validCwd = Path.Combine(temp.FullName, "oversized-repo");
+            Directory.CreateDirectory(sessionsDir);
+            Directory.CreateDirectory(validCwd);
+
+            var cwdJson = System.Text.Json.JsonSerializer.Serialize(validCwd);
+            var canonicalCwd = Assembly.Infrastructure.Engine.Workflows.WorkflowPaths.Canonical(validCwd, "cwd");
+            var hugeInstructions = new string('A', 80 * 1024);
+            var middlePadding = new string('B', 4 * 1024);
+
+            var lines = new List<string>
+            {
+                $$$$"""{"type":"session_meta","timestamp":"2026-12-06T13:00:00Z","payload":{"id":"codex-huge-meta-1","cwd":{{{{cwdJson}}}},"source":"cli","git":{"branch":"lane/oversized-meta"},"base_instructions":"{{{{hugeInstructions}}}}"}}"""
+            };
+            for (var i = 0; i < 16; i++)
+                lines.Add($$$"""{"type":"response_item","timestamp":"2026-12-06T13:00:01Z","payload":{"type":"reasoning","text":"pad {{{i}}} {{{middlePadding}}}"}}""");
+            lines.Add("""{"type":"turn_context","timestamp":"2026-12-06T13:05:00Z","payload":{"model":"gpt-5.4-codex"}}""");
+            lines.Add("""{"type":"event_msg","timestamp":"2026-12-06T13:05:01Z","payload":{"type":"user_message","message":"Inspect oversized rollout metadata"}}""");
+            lines.Add("""{"type":"event_msg","timestamp":"2026-12-06T13:05:02Z","payload":{"type":"agent_message","message":"Oversized header parsed cleanly."}}""");
+
+            var rolloutPath = Path.Combine(sessionsDir, "rollout-2026-12-06T13-00-00-codex-huge-meta-1.jsonl");
+            await File.WriteAllLinesAsync(rolloutPath, lines);
+            Assert.True(new FileInfo(rolloutPath).Length > 120 * 1024);
+
+            var adapter = ProviderTranscriptRegistry.ForVendorFamily("codex");
+            var discovered = adapter.DiscoverExternalSessions(codexHome, "codex", "icons/square-terminal.svg", 20, CancellationToken.None);
+
+            var item = Assert.Single(discovered);
+            Assert.Equal("codex-huge-meta-1", item.NativeSessionId);
+            Assert.Equal(canonicalCwd, item.Cwd);
+            Assert.Equal("lane/oversized-meta", item.BranchHint);
+            Assert.Equal("gpt-5.4-codex", item.Model);
+            Assert.Equal("Inspect oversized rollout metadata", item.Title);
+            Assert.Contains("Oversized header parsed cleanly.", item.LatestTurnPreview);
+        }
+        finally
+        {
+            temp.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Discovery_and_import_deduplicate_across_alias_descriptors_sharing_a_provider_home()
+    {
+        var temp = Directory.CreateTempSubdirectory("assembly-alias-dedup-");
+        try
+        {
+            var claudeHome = Path.Combine(temp.FullName, "claude-home");
+            var projectsDir = Path.Combine(claudeHome, "projects", "-alias-repo");
+            var validCwd = Path.Combine(temp.FullName, "alias-repo");
+            var checkouts = Path.Combine(temp.FullName, "checkouts");
+            Directory.CreateDirectory(projectsDir);
+            Directory.CreateDirectory(validCwd);
+            Directory.CreateDirectory(checkouts);
+
+            var cwdJson = System.Text.Json.JsonSerializer.Serialize(validCwd);
+            var transcriptPath = Path.Combine(projectsDir, "alias-native-1.jsonl");
+            await File.WriteAllLinesAsync(transcriptPath,
+            [
+                $$$"""{"type":"user","sessionId":"alias-native-1","cwd":{{{cwdJson}}},"timestamp":"2026-12-06T14:00:00Z","message":{"role":"user","content":"Shared home alias session"}}""",
+                """{"type":"assistant","sessionId":"alias-native-1","timestamp":"2026-12-06T14:00:05Z","message":{"role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"Shared home reply."}]}}"""
+            ]);
+
+            var sharedEnv = new Dictionary<string, string> { ["CLAUDE_CONFIG_DIR"] = claudeHome };
+            var launcher = new FakeLauncher
+            {
+                Agents =
+                [
+                    new AgentDescriptor("claude", "Claude Code", "claude-agent-acp", [], sharedEnv, VendorFamily: "claude"),
+                    new AgentDescriptor("claude-alias", "Claude Alias", "claude-agent-acp", [], sharedEnv, VendorFamily: "claude")
+                ]
+            };
+
+            var topics = new TopicSet();
+            var time = new FakeTimeProvider(DateTimeOffset.FromUnixTimeMilliseconds(10_000));
+            using var db = AppDatabase.Open(Path.Combine(temp.FullName, "app.db"), time, topics);
+            var sessions = SessionStore.Open(db, time, checkouts);
+            _ = RowStore.Open(db);
+            _ = new ProjectStore(db, time);
+            var cutover = new SessionCutover(db, sessions, launcher, checkouts, time, owningHome: temp.FullName);
+            await using var engine = EngineRuntime.Start(db, topics, time, new SessionLimits(() => 4, () => 8), cutover: cutover);
+
+            var discovery = new ProviderConversationDiscoveryFeature(db, engine, launcher);
+            var import = new ProviderImportFeature(db, engine, sessions, launcher, time);
+            var ownerCall = new CallContext(default, "t", Peer: new OwnerPeer());
+
+            // 1. Import via the secondary alias descriptor ("claude-alias").
+            var applyAlias = await import.PrepareImportAsync(
+                new ImportProviderConversationArgs("claude-alias", "alias-native-1", transcriptPath, validCwd, "Shared home alias session"),
+                ownerCall);
+            var importedAlias = db.Writer.Write("test.import.alias", applyAlias);
+            Assert.False(importedAlias.AlreadyExisted);
+
+            // 2. Discovery must detect ownership across sibling aliases sharing the same providerHome.
+            var listed = await discovery.ListAsync(new ListProviderConversationsArgs(), ownerCall);
+            var discovered = Assert.Single(listed.Sessions);
+            Assert.Equal(importedAlias.SessionId, discovered.OwnedSessionId);
+            Assert.Equal("claude-alias", discovered.Provider);
+
+            // 3. Importing via the primary descriptor ("claude") must recognize the alias-owned session instead of duplicating it.
+            var applyPrimary = await import.PrepareImportAsync(
+                new ImportProviderConversationArgs("claude", "alias-native-1", transcriptPath, validCwd, "Shared home alias session"),
+                ownerCall);
+            var importedPrimary = db.Writer.Write("test.import.primary", applyPrimary);
+            Assert.True(importedPrimary.AlreadyExisted);
+            Assert.Equal(importedAlias.SessionId, importedPrimary.SessionId);
+            Assert.Equal(0, importedPrimary.ImportedRows);
+        }
+        finally
+        {
+            temp.Delete(recursive: true);
+        }
+    }
 }
