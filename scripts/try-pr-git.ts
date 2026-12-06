@@ -45,6 +45,66 @@ export function hasSchemaChangeBetween(repoDir: string, prevSha: string, nextSha
   return diff.stdout.split('\n').some(line => line && isSchemaFile(line));
 }
 
+export function hasPrPreviewSchemaChange(
+  repoDir: string,
+  previous: { prs: number[]; headShas: Record<number, string>; baseSha?: string } | null,
+  prs: number[],
+  mainSha: string,
+  headShas: Record<number, string>,
+): boolean {
+  if (!previous || previous.prs.length === 0) return false;
+  const a = [...new Set(previous.prs)].sort((x, y) => x - y);
+  const b = [...new Set(prs)].sort((x, y) => x - y);
+  if (a.length !== b.length || !a.every((value, index) => value === b[index])) return false;
+  if (previous.baseSha && hasSchemaChangeBetween(repoDir, previous.baseSha, mainSha)) return true;
+  return prs.some(pr => hasSchemaChangeBetween(repoDir, previous.headShas[pr], headShas[pr]));
+}
+
+const CONTRACT_FILES = [
+  'scripts/seed-dev.ts',
+  'scripts/app-dev.ts',
+  'dotnet/Assembly.DevSeed/SeedProfile.cs',
+] as const;
+
+function verifyWorktreeProfileContract(
+  sources: { seedDev: string | null; appDev: string | null; seedProfile: string | null },
+  label: string,
+): void {
+  const seedOk = Boolean(sources.seedDev && (sources.seedDev.includes("'.assembly-profile'") || sources.seedDev.includes('".assembly-profile"')));
+  const csOk = Boolean(sources.seedProfile && sources.seedProfile.includes('".assembly-profile"'));
+  const appOk = Boolean(sources.appDev && !/\bseedIfEmpty\b/.test(sources.appDev));
+  if (!seedOk || !csOk || !appOk) {
+    throw new Error(
+      `Target ${label} predates worktree-contained profiles (${PROFILE_DIR_NAME}). `
+      + 'Merge or rebase onto origin/main first so preview helpers agree on the profile contract.',
+    );
+  }
+}
+
+export function assertTargetSupportsWorktreeProfile(repoDir: string, ref: string, label: string): void {
+  const readAt = (file: string): string | null => {
+    const res = runGitSync(repoDir, ['show', `${ref}:${file}`]);
+    return res.status === 0 ? res.stdout : null;
+  };
+  verifyWorktreeProfileContract({
+    seedDev: readAt(CONTRACT_FILES[0]),
+    appDev: readAt(CONTRACT_FILES[1]),
+    seedProfile: readAt(CONTRACT_FILES[2]),
+  }, label);
+}
+
+export function assertCheckoutSupportsWorktreeProfile(previewDir: string, label: string): void {
+  const readFile = (file: string): string | null => {
+    const full = join(previewDir, file);
+    return existsSync(full) ? readFileSync(full, 'utf8') : null;
+  };
+  verifyWorktreeProfileContract({
+    seedDev: readFile(CONTRACT_FILES[0]),
+    appDev: readFile(CONTRACT_FILES[1]),
+    seedProfile: readFile(CONTRACT_FILES[2]),
+  }, label);
+}
+
 export function recoverPreviewWorktree(previewDir: string, baseRef = 'origin/main'): void {
   if (runGitSync(previewDir, ['rev-parse', '--verify', '-q', 'MERGE_HEAD']).status === 0) {
     mustGitSync(previewDir, ['merge', '--abort']);

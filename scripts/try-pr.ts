@@ -5,12 +5,14 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { agentsNeedInstall, seedMarker } from './seed-dev.ts';
 import {
-  FRESH_PROFILE_DIR_NAME, PREVIEW_STATE_FILE, assertPreviewProfilePath, checkPreviewLocks,
+  FRESH_PROFILE_DIR_NAME, PREVIEW_STATE_FILE, assertCheckoutSupportsWorktreeProfile,
+  assertPreviewProfilePath, assertTargetSupportsWorktreeProfile, checkPreviewLocks,
   checkoutPreviewBranch, classifyChangedFiles, decideDbAction, deriveVitePort, ensurePreviewUnlocked,
   ensureProfileGitExclude, extractDriveUrl, extractTaskId, findEvidenceBinary, findExecutableOnPath,
-  findFreeLoopbackPort, hasSchemaChangeBetween, isProfileSeeded, mergePrCommits, ownSettingsFor,
-  parseTryPrArgs, readPreviewState, resolveMainRepo, resolvePreviewDir, resolveWorktreesBase,
-  samePrSet, webLockStatus, writePreviewState, writePreviewWebLock, type OwnSettings,
+  findFreeLoopbackPort, hasPrPreviewSchemaChange, hasSchemaChangeBetween, isProfileSeeded,
+  mergePrCommits, ownSettingsFor, parseTryPrArgs, readPreviewState, recoverPreviewWorktree,
+  resolveMainRepo, resolvePreviewDir, resolveWorktreesBase, webLockStatus, writePreviewState,
+  writePreviewWebLock, type OwnSettings,
 } from './try-pr-lib.ts';
 
 const USAGE = `Usage:
@@ -253,12 +255,14 @@ async function runPreview(options: {
   let incrementalSchemaChanged = false;
   const headShas: Record<number, string> = {};
   let branchSha: string | undefined;
+  let mainSha: string | undefined;
 
   if (branch) {
     console.log(`try-pr: fetching origin/main and origin/${branch}`);
     await runChecked('git', ['-C', mainRepo, 'fetch', 'origin', 'main']);
     await runChecked('git', ['-C', mainRepo, 'fetch', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`]);
     branchSha = await runChecked('git', ['-C', mainRepo, 'rev-parse', `origin/${branch}`], { capture: true });
+    assertTargetSupportsWorktreeProfile(mainRepo, branchSha, `origin/${branch}`);
     if (previousState?.branch === branch && previousState.branchSha) {
       const prev = previousState.branchSha;
       if (isPull) {
@@ -269,6 +273,12 @@ async function runPreview(options: {
   } else {
     console.log(`try-pr: fetching origin/main and ${prs.map(n => `PR #${n}`).join(', ')}`);
     await runChecked('git', ['-C', mainRepo, 'fetch', 'origin', 'main']);
+    mainSha = await runChecked('git', ['-C', mainRepo, 'rev-parse', 'origin/main'], { capture: true });
+    assertTargetSupportsWorktreeProfile(mainRepo, mainSha, 'origin/main');
+    if (isPull && previousState?.baseSha) {
+      const prev = previousState.baseSha;
+      console.log(`  origin/main: ${prev === mainSha ? `unchanged (${mainSha.slice(0, 7)})` : `${prev.slice(0, 7)} -> ${mainSha.slice(0, 7)}`}`);
+    }
     const entries: Array<{ pr: number; sha: string }> = [];
     for (const pr of prs) {
       await runChecked('git', ['-C', mainRepo, 'fetch', 'origin', `refs/pull/${pr}/head`]);
@@ -280,14 +290,7 @@ async function runPreview(options: {
         console.log(`  PR #${pr}: ${prev === sha ? `unchanged (${sha.slice(0, 7)})` : `${prev.slice(0, 7)} -> ${sha.slice(0, 7)}`}`);
       }
     }
-    if (previousState && samePrSet(previousState.prs, prs)) {
-      for (const pr of prs) {
-        if (hasSchemaChangeBetween(mainRepo, previousState.headShas[pr], headShas[pr])) {
-          incrementalSchemaChanged = true;
-          break;
-        }
-      }
-    }
+    incrementalSchemaChanged = hasPrPreviewSchemaChange(mainRepo, previousState, prs, mainSha, headShas);
     await ensurePreviewWorktree(mainRepo, previewDir);
     ensurePreviewUnlocked(ownSettingsFor(previewDir).home);
     const merged = mergePrCommits(previewDir, entries, 'origin/main');
@@ -301,6 +304,12 @@ async function runPreview(options: {
       }
       console.error('try-pr: aborted merge cleanly and left _preview detached at origin/main.');
       return 1;
+    }
+    try {
+      assertCheckoutSupportsWorktreeProfile(previewDir, prs.map(n => `PR #${n}`).join(', '));
+    } catch (error) {
+      recoverPreviewWorktree(previewDir, 'origin/main');
+      throw error;
     }
   }
 
@@ -327,7 +336,7 @@ async function runPreview(options: {
     console.warn('');
   }
 
-  writePreviewState(previewDir, branch ? { prs: [], headShas: {}, branch, branchSha, release } : { prs, headShas, release });
+  writePreviewState(previewDir, branch ? { prs: [], headShas: {}, branch, branchSha, release } : { prs, headShas, baseSha: mainSha, release });
   await ensureWebDependencies(previewDir);
 
   const dbAction = decideDbAction({

@@ -151,42 +151,22 @@ test('multi-PR merge conflict aborts cleanly, leaves _preview detached at origin
   const mainRepo = join(base, 'main');
   const previewDir = join(base, '_preview');
   try {
-    mkdirSync(originBare);
-    git(originBare, ['init', '--bare', '-q']);
-    git(base, ['clone', '-q', originBare, mainRepo]);
+    mkdirSync(originBare); git(originBare, ['init', '--bare', '-q']); git(base, ['clone', '-q', originBare, mainRepo]);
     git(mainRepo, ['checkout', '-q', '-b', 'main']);
     writeFileSync(join(mainRepo, '.gitignore'), 'target/\n');
-    writeFileSync(join(mainRepo, 'shared.txt'), 'line 1\n');
-    writeFileSync(join(mainRepo, 'other.txt'), 'base\n');
-    git(mainRepo, ['add', '.']);
-    git(mainRepo, ['commit', '-q', '-m', 'base commit']);
-    git(mainRepo, ['push', '-q', '-u', 'origin', 'main']);
+    writeFileSync(join(mainRepo, 'shared.txt'), 'line 1\n'); writeFileSync(join(mainRepo, 'other.txt'), 'base\n');
+    git(mainRepo, ['add', '.']); git(mainRepo, ['commit', '-q', '-m', 'base commit']); git(mainRepo, ['push', '-q', '-u', 'origin', 'main']);
     const mainSha = git(mainRepo, ['rev-parse', 'HEAD']);
-
-    // PR 10: edits shared.txt and adds pr10.txt.
-    git(mainRepo, ['checkout', '-q', '-b', 'pr-10', 'main']);
-    writeFileSync(join(mainRepo, 'shared.txt'), 'from pr 10\n');
-    writeFileSync(join(mainRepo, 'pr10.txt'), 'hello 10\n');
-    git(mainRepo, ['add', '.']);
-    git(mainRepo, ['commit', '-q', '-m', 'pr 10']);
-    const pr10Sha = git(mainRepo, ['rev-parse', 'HEAD']);
-
-    // PR 20: clean edit on other.txt.
-    git(mainRepo, ['checkout', '-q', '-b', 'pr-20', 'main']);
-    writeFileSync(join(mainRepo, 'other.txt'), 'from pr 20\n');
-    git(mainRepo, ['add', '.']);
-    git(mainRepo, ['commit', '-q', '-m', 'pr 20']);
-    const pr20Sha = git(mainRepo, ['rev-parse', 'HEAD']);
-
-    // PR 30: conflicting edit on shared.txt.
-    git(mainRepo, ['checkout', '-q', '-b', 'pr-30', 'main']);
-    writeFileSync(join(mainRepo, 'shared.txt'), 'conflicting pr 30\n');
-    git(mainRepo, ['add', '.']);
-    git(mainRepo, ['commit', '-q', '-m', 'pr 30']);
-    const pr30Sha = git(mainRepo, ['rev-parse', 'HEAD']);
-
-    git(mainRepo, ['checkout', '-q', 'main']);
-    git(mainRepo, ['worktree', 'add', '-q', '--detach', previewDir, 'origin/main']);
+    const mkBranch = (name: string, files: Record<string, string>) => {
+      git(mainRepo, ['checkout', '-q', '-b', name, 'main']);
+      for (const [k, v] of Object.entries(files)) writeFileSync(join(mainRepo, k), v);
+      git(mainRepo, ['add', '.']); git(mainRepo, ['commit', '-q', '-m', name]);
+      return git(mainRepo, ['rev-parse', 'HEAD']);
+    };
+    const pr10Sha = mkBranch('pr-10', { 'shared.txt': 'from pr 10\n', 'pr10.txt': 'hello 10\n' });
+    const pr20Sha = mkBranch('pr-20', { 'other.txt': 'from pr 20\n' });
+    const pr30Sha = mkBranch('pr-30', { 'shared.txt': 'conflicting pr 30\n' });
+    git(mainRepo, ['checkout', '-q', 'main']); git(mainRepo, ['worktree', 'add', '-q', '--detach', previewDir, 'origin/main']);
 
     // Place preview state, lock stamp, gitignored warm build artifact, un-ignored worktree profiles, and untracked junk.
     writeFileSync(join(previewDir, PREVIEW_STATE_FILE), '{"prs":[10]}\n');
@@ -453,34 +433,20 @@ test('bench.sh --peek fails fast without screen-relay and down() sends SIGINT to
 });
 
 test('--branch preview detaches cleanly at branch ref, preserves warm caches/stamps, and keeps unseeded DB by default', () => {
-  const base = mkTmp('try-pr-branch-');
-  const originBare = join(base, 'origin.git');
-  const mainRepo = join(base, 'main');
-  const previewDir = join(base, '_preview');
+  const base = mkTmp('try-pr-branch-'), originBare = join(base, 'origin.git');
+  const mainRepo = join(base, 'main'), previewDir = join(base, '_preview');
   try {
-    mkdirSync(originBare);
-    git(originBare, ['init', '--bare', '-q']);
-    git(base, ['clone', '-q', originBare, mainRepo]);
+    mkdirSync(originBare); git(originBare, ['init', '--bare', '-q']); git(base, ['clone', '-q', originBare, mainRepo]);
     git(mainRepo, ['checkout', '-q', '-b', 'main']);
-    writeFileSync(join(mainRepo, '.gitignore'), 'target/\n');
-    writeFileSync(join(mainRepo, 'app.txt'), 'main\n');
-    git(mainRepo, ['add', '.']);
-    git(mainRepo, ['commit', '-q', '-m', 'base']);
-    git(mainRepo, ['push', '-q', '-u', 'origin', 'main']);
-
-    git(mainRepo, ['checkout', '-q', '-b', 'jesse-test', 'main']);
-    writeFileSync(join(mainRepo, 'app.txt'), 'combined preview\n');
-    git(mainRepo, ['add', '.']);
-    git(mainRepo, ['commit', '-q', '-m', 'combined preview']);
+    writeFileSync(join(mainRepo, '.gitignore'), 'target/\n'); writeFileSync(join(mainRepo, 'app.txt'), 'main\n');
+    git(mainRepo, ['add', '.']); git(mainRepo, ['commit', '-q', '-m', 'base']); git(mainRepo, ['push', '-q', '-u', 'origin', 'main']);
+    git(mainRepo, ['checkout', '-q', '-b', 'jesse-test', 'main']); writeFileSync(join(mainRepo, 'app.txt'), 'combined preview\n');
+    git(mainRepo, ['add', '.']); git(mainRepo, ['commit', '-q', '-m', 'combined preview']);
     const branchSha = git(mainRepo, ['rev-parse', 'HEAD']);
     git(mainRepo, ['push', '-q', '-u', 'origin', 'jesse-test']);
-
-    git(mainRepo, ['checkout', '-q', 'main']);
-    git(mainRepo, ['worktree', 'add', '-q', '--detach', previewDir, 'origin/main']);
-    mkdirSync(join(previewDir, 'target'), { recursive: true });
-    writeFileSync(join(previewDir, 'target', 'warm.bin'), 'keep-me');
-    writeFileSync(join(previewDir, PREVIEW_WEB_LOCK_FILE), 'lock-hash\n');
-    writeFileSync(join(previewDir, 'junk.txt'), 'delete-me');
+    git(mainRepo, ['checkout', '-q', 'main']); git(mainRepo, ['worktree', 'add', '-q', '--detach', previewDir, 'origin/main']);
+    mkdirSync(join(previewDir, 'target'), { recursive: true }); writeFileSync(join(previewDir, 'target', 'warm.bin'), 'keep-me');
+    writeFileSync(join(previewDir, PREVIEW_WEB_LOCK_FILE), 'lock-hash\n'); writeFileSync(join(previewDir, 'junk.txt'), 'delete-me');
 
     checkoutPreviewBranch(previewDir, branchSha);
     assert.equal(git(previewDir, ['rev-parse', 'HEAD']), branchSha);
@@ -505,42 +471,45 @@ test('--branch preview detaches cleanly at branch ref, preserves warm caches/sta
   }
 });
 
-test('repeated try-pr --branch on a branch touching ChatSchema.cs preserves user DB and never auto-seeds', () => {
-  const base = mkTmp('try-pr-schema-reg-');
+function mkTryPrFixture(prefix: string) {
+  const base = mkTmp(prefix);
   const originBare = join(base, 'origin.git'), mainRepo = join(base, 'main'), worktrees = join(base, 'worktrees');
   const previewDir = join(worktrees, '_preview'), profileDir = join(previewDir, '.assembly-profile');
   const seedLog = join(base, 'seed.log'), tryPrScript = join(repoRoot, 'scripts', 'try-pr.ts');
   const schemaFile = join(mainRepo, 'dotnet', 'Assembly.Application', 'Features', 'Chat', 'ChatSchema.cs');
+  mkdirSync(originBare); git(originBare, ['init', '--bare', '-q']); git(base, ['clone', '-q', originBare, mainRepo]);
+  git(mainRepo, ['checkout', '-q', '-b', 'main']);
+  for (const dir of ['desktop', 'dotnet/Assembly.Desktop', 'dotnet/Assembly.DevSeed', 'dotnet/Assembly.Application/Features/Chat', 'scripts']) {
+    mkdirSync(join(mainRepo, dir), { recursive: true });
+  }
+  writeFileSync(join(mainRepo, '.gitignore'), 'target/\n');
+  writeFileSync(join(mainRepo, 'desktop', 'Cargo.toml'), '[package]\nname = "assembly-desktop"\n');
+  writeFileSync(join(mainRepo, 'dotnet', 'Assembly.Desktop', 'Assembly.Desktop.csproj'), '<Project/>\n');
+  writeFileSync(join(mainRepo, 'dotnet', 'Assembly.DevSeed', 'SeedProfile.cs'), 'public const string Profile = ".assembly-profile";\n');
+  writeFileSync(schemaFile, '// v1\n');
+  writeFileSync(join(mainRepo, 'scripts', 'app-dev.ts'), 'export const ok = true;\n');
+  writeFileSync(join(mainRepo, 'scripts', 'hybrid-dev.ts'), 'process.exit(0);\n');
+  writeFileSync(join(mainRepo, 'scripts', 'seed-dev.ts'),
+    `import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'; import { join } from 'node:path';
+const dir = '.assembly-profile', home = process.argv[process.argv.indexOf('--profile') + 1];
+appendFileSync(process.env.TEST_SEED_LOG!, home + '\\n'); mkdirSync(home, { recursive: true });
+writeFileSync(join(home, 'dev-seed.json'), '{"seeded":true}\\n'); writeFileSync(join(home, 'assembly.db'), 'seeded-data:' + dir);\n`);
+  git(mainRepo, ['add', '.']); git(mainRepo, ['commit', '-q', '-m', 'base']); git(mainRepo, ['push', '-q', '-u', 'origin', 'main']);
   const runTryPr = (args: string[]) => spawnSync(process.execPath, [tryPrScript, ...args], {
     cwd: mainRepo, encoding: 'utf8', env: { ...process.env, ASSEMBLY_WORKTREES_DIR: worktrees, TEST_SEED_LOG: seedLog },
   });
+  return { base, mainRepo, previewDir, profileDir, seedLog, schemaFile, runTryPr };
+}
+
+test('repeated try-pr --branch on a branch touching ChatSchema.cs preserves user DB and never auto-seeds', () => {
+  const { base, mainRepo, previewDir, profileDir, seedLog, schemaFile, runTryPr } = mkTryPrFixture('try-pr-schema-reg-');
   const pushSchema = (version: string) => {
-    git(mainRepo, ['checkout', '-q', 'jesse-test']);
-    writeFileSync(schemaFile, `// ${version}\n`);
+    git(mainRepo, ['checkout', '-q', 'jesse-test']); writeFileSync(schemaFile, `// ${version}\n`);
     git(mainRepo, ['add', '.']); git(mainRepo, ['commit', '-q', '-m', `schema ${version}`]);
-    git(mainRepo, ['push', '-q', 'origin', 'jesse-test']);
-    git(mainRepo, ['checkout', '-q', 'main']);
+    git(mainRepo, ['push', '-q', 'origin', 'jesse-test']); git(mainRepo, ['checkout', '-q', 'main']);
   };
   try {
-    mkdirSync(originBare); git(originBare, ['init', '--bare', '-q']); git(base, ['clone', '-q', originBare, mainRepo]);
-    git(mainRepo, ['checkout', '-q', '-b', 'main']);
-    for (const dir of ['desktop', 'dotnet/Assembly.Desktop', 'dotnet/Assembly.Application/Features/Chat', 'scripts']) {
-      mkdirSync(join(mainRepo, dir), { recursive: true });
-    }
-    writeFileSync(join(mainRepo, '.gitignore'), 'target/\n');
-    writeFileSync(join(mainRepo, 'desktop', 'Cargo.toml'), '[package]\nname = "assembly-desktop"\n');
-    writeFileSync(join(mainRepo, 'dotnet', 'Assembly.Desktop', 'Assembly.Desktop.csproj'), '<Project/>\n');
-    writeFileSync(schemaFile, '// v1\n');
-    writeFileSync(join(mainRepo, 'scripts', 'hybrid-dev.ts'), 'process.exit(0);\n');
-    writeFileSync(join(mainRepo, 'scripts', 'seed-dev.ts'),
-      `import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'; import { join } from 'node:path';
-const home = process.argv[process.argv.indexOf('--profile') + 1]; appendFileSync(process.env.TEST_SEED_LOG!, home + '\\n');
-mkdirSync(home, { recursive: true }); writeFileSync(join(home, 'dev-seed.json'), '{"seeded":true}\\n');
-writeFileSync(join(home, 'assembly.db'), 'seeded-data');\n`);
-    git(mainRepo, ['add', '.']); git(mainRepo, ['commit', '-q', '-m', 'base']); git(mainRepo, ['push', '-q', '-u', 'origin', 'main']);
     git(mainRepo, ['checkout', '-q', '-b', 'jesse-test', 'main']); pushSchema('v2');
-
-    // 1. First & repeated --branch runs initialize unseeded profile, keep real DB, and ignore profile via info/exclude.
     assert.equal(runTryPr(['--branch', 'jesse-test']).status, 0);
     assert.equal(existsSync(seedLog), false, 'default run must not invoke seed-dev');
     assert.equal(isProfileSeeded(profileDir), false);
@@ -549,14 +518,10 @@ writeFileSync(join(home, 'assembly.db'), 'seeded-data');\n`);
     assert.equal(runTryPr(['--branch', 'jesse-test']).status, 0);
     assert.equal(existsSync(seedLog), false, 'repeated --branch must not invoke seed-dev');
     assert.equal(readFileSync(join(profileDir, 'assembly.db'), 'utf8'), 'user-real-db');
-
-    // 2. Pushing another ChatSchema.cs commit must NOT re-seed or wipe an unseeded profile.
     pushSchema('v3');
     assert.equal(runTryPr(['--branch', 'jesse-test']).status, 0);
     assert.equal(existsSync(seedLog), false, 'schema delta must never auto-seed an unseeded profile');
     assert.equal(readFileSync(join(profileDir, 'assembly.db'), 'utf8'), 'user-real-db');
-
-    // 3. Explicit --seed seeds; subsequent schema delta auto-reseeds unless --keep-db; --fresh wipes to empty.
     assert.equal(runTryPr(['--branch', 'jesse-test', '--seed']).status, 0);
     assert.equal(isProfileSeeded(profileDir), true);
     assert.equal(readFileSync(seedLog, 'utf8').trim().split('\n').length, 1);
@@ -569,7 +534,57 @@ writeFileSync(join(home, 'assembly.db'), 'seeded-data');\n`);
     assert.equal(runTryPr(['--branch', 'jesse-test', '--fresh']).status, 0);
     assert.equal(isProfileSeeded(profileDir), false);
     assert.equal(existsSync(join(profileDir, 'assembly.db')), false);
-  } finally {
-    rmSync(base, { recursive: true, force: true });
-  }
+  } finally { rmSync(base, { recursive: true, force: true }); }
+});
+
+test('pre-contract legacy branch or PR is rejected before mutating preview or profiles', () => {
+  const { base, mainRepo, previewDir, profileDir, seedLog, runTryPr } = mkTryPrFixture('try-pr-legacy-');
+  try {
+    git(mainRepo, ['checkout', '-q', '-b', 'legacy-old', 'main']);
+    writeFileSync(join(mainRepo, 'scripts', 'seed-dev.ts'), 'export const legacy = "assembly-dev/worktrees";\n');
+    writeFileSync(join(mainRepo, 'scripts', 'app-dev.ts'), 'await seedIfEmpty(root);\n');
+    git(mainRepo, ['add', '.']); git(mainRepo, ['commit', '-q', '-m', 'legacy']);
+    git(mainRepo, ['push', '-q', 'origin', 'legacy-old']); git(mainRepo, ['push', '-q', 'origin', 'HEAD:refs/pull/99/head']);
+    git(mainRepo, ['checkout', '-q', 'main']);
+    const preBranch = runTryPr(['--branch', 'legacy-old', '--seed']);
+    assert.equal(preBranch.status, 1);
+    assert.match(preBranch.stderr, /predates worktree-contained profiles/);
+    assert.equal(existsSync(previewDir), false, 'must fail before creating _preview');
+    assert.equal(runTryPr(['--branch', 'main']).status, 0);
+    writeFileSync(join(profileDir, 'assembly.db'), 'keep-user-db');
+    const revertedPr = runTryPr(['99']);
+    assert.equal(revertedPr.status, 1);
+    assert.match(revertedPr.stderr, /predates worktree-contained profiles/);
+    assert.equal(existsSync(seedLog), false);
+    assert.equal(readFileSync(join(profileDir, 'assembly.db'), 'utf8'), 'keep-user-db');
+    assert.equal(git(previewDir, ['rev-parse', 'HEAD']), git(mainRepo, ['rev-parse', 'origin/main']));
+  } finally { rmSync(base, { recursive: true, force: true }); }
+});
+
+test('seeded PR preview refreshes when origin/main advances ChatSchema.cs while PR head is unchanged', () => {
+  const { base, mainRepo, previewDir, profileDir, seedLog, schemaFile, runTryPr } = mkTryPrFixture('try-pr-main-schema-');
+  const pushMainSchema = (v: string) => {
+    git(mainRepo, ['checkout', '-q', 'main']); writeFileSync(schemaFile, `// ${v}\n`);
+    git(mainRepo, ['add', '.']); git(mainRepo, ['commit', '-q', '-m', `main ${v}`]); git(mainRepo, ['push', '-q', 'origin', 'main']);
+  };
+  try {
+    git(mainRepo, ['checkout', '-q', '-b', 'pr-42', 'main']); writeFileSync(join(mainRepo, 'pr42.txt'), 'ok\n');
+    git(mainRepo, ['add', '.']); git(mainRepo, ['commit', '-q', '-m', 'pr 42']);
+    git(mainRepo, ['push', '-q', 'origin', 'HEAD:refs/pull/42/head']); git(mainRepo, ['checkout', '-q', 'main']);
+    assert.equal(runTryPr(['42']).status, 0);
+    writeFileSync(join(profileDir, 'assembly.db'), 'real-user-db');
+    pushMainSchema('v2');
+    assert.equal(runTryPr(['pull']).status, 0);
+    assert.equal(existsSync(seedLog), false, 'unseeded PR preview must keep user DB when main changes schema');
+    assert.equal(readFileSync(join(profileDir, 'assembly.db'), 'utf8'), 'real-user-db');
+    assert.equal(runTryPr(['42', '--seed']).status, 0);
+    assert.equal(readFileSync(seedLog, 'utf8').trim().split('\n').length, 1);
+    pushMainSchema('v3');
+    assert.equal(runTryPr(['pull']).status, 0);
+    assert.equal(readFileSync(seedLog, 'utf8').trim().split('\n').length, 2, 'seeded PR preview must re-seed on main schema delta');
+    pushMainSchema('v4');
+    assert.equal(runTryPr(['pull', '--keep-db']).status, 0);
+    assert.equal(readFileSync(seedLog, 'utf8').trim().split('\n').length, 2, '--keep-db must skip main schema re-seed');
+    assert.equal(readPreviewState(previewDir)?.baseSha, git(mainRepo, ['rev-parse', 'origin/main']));
+  } finally { rmSync(base, { recursive: true, force: true }); }
 });

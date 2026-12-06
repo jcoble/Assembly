@@ -15,8 +15,11 @@ export {
 export {
   PREVIEW_STATE_FILE,
   PREVIEW_WEB_LOCK_FILE,
+  assertCheckoutSupportsWorktreeProfile,
+  assertTargetSupportsWorktreeProfile,
   checkoutPreviewBranch,
   ensureProfileGitExclude,
+  hasPrPreviewSchemaChange,
   hasSchemaChangeBetween,
   isSchemaFile,
   mergePrCommits,
@@ -27,6 +30,7 @@ export {
 export type PreviewState = {
   prs: number[];
   headShas: Record<number, string>;
+  baseSha?: string;
   branch?: string;
   branchSha?: string;
   release: boolean;
@@ -505,6 +509,7 @@ export function readPreviewState(previewDir: string): PreviewState | null {
     const prs = Array.isArray(parsed.prs)
       ? (parsed.prs.filter(n => Number.isInteger(n) && n > 0) as number[])
       : [];
+    const baseSha = typeof parsed.baseSha === 'string' && parsed.baseSha.trim() ? parsed.baseSha.trim() : undefined;
     const branch = typeof parsed.branch === 'string' && parsed.branch.trim() ? parsed.branch.trim() : undefined;
     const branchSha = typeof parsed.branchSha === 'string' && parsed.branchSha.trim() ? parsed.branchSha.trim() : undefined;
     if (prs.length === 0 && !branch) return null;
@@ -515,7 +520,14 @@ export function readPreviewState(previewDir: string): PreviewState | null {
         if (Number.isInteger(num) && typeof v === 'string') headShas[num] = v;
       }
     }
-    return { prs, headShas, ...(branch ? { branch } : {}), ...(branchSha ? { branchSha } : {}), release: Boolean(parsed.release) };
+    return {
+      prs,
+      headShas,
+      ...(baseSha ? { baseSha } : {}),
+      ...(branch ? { branch } : {}),
+      ...(branchSha ? { branchSha } : {}),
+      release: Boolean(parsed.release),
+    };
   } catch {
     return null;
   }
