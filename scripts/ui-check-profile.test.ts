@@ -98,6 +98,7 @@ test('freshProfileFor computes sibling -fresh profile and seed-dev refuses to se
   try {
     const seeded = profileFor(f.worktree, f.home).home;
     const fresh = freshProfileFor(f.worktree, f.home).home;
+    assert.equal(seeded, join(f.worktree, '.assembly-profile'));
     assert.equal(fresh, `${seeded}-fresh`);
 
     const seedScript = join(repoRoot, 'scripts/seed-dev.ts');
@@ -123,6 +124,7 @@ test('ui-check.sh allowlist rejects arbitrary profiles and symlink aliases while
       join(f.home, '.config/assembly'),
       join(f.home, 'assembly-dotnet'),
       join(f.home, 'assembly-dotnet/mac'),
+      join(f.home, 'assembly-dev/worktrees/worktree-0123456789abcdef'),
       `${seeded}-other`,
       join(seeded, 'nested'),
       '/tmp/arbitrary-profile',
@@ -140,7 +142,6 @@ test('ui-check.sh allowlist rejects arbitrary profiles and symlink aliases while
     // Symlink at the sibling -fresh path pointing to ~/.config/assembly must be refused!
     const liveConfig = join(f.home, '.config/assembly');
     mkdirSync(liveConfig, { recursive: true });
-    mkdirSync(join(f.home, 'assembly-dev/worktrees'), { recursive: true });
     symlinkSync(liveConfig, fresh);
     const aliasRefused = spawnSync('bash', ['scripts/ui-check.sh', 'start', '--fresh'], {
       cwd: f.worktree,
