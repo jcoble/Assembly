@@ -56,6 +56,7 @@ internal sealed class ProviderImportFeature(
     internal const long MaxReadTailBytes = 4L * 1024 * 1024;
     internal const int MaxImportedEntries = 200;
     internal const int MaxEntryTextChars = 16 * 1024;
+    internal static readonly TimeSpan MirrorWaitTimeout = TimeSpan.FromSeconds(5);
 
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
@@ -264,7 +265,14 @@ internal sealed class ProviderImportFeature(
             .ConfigureAwait(false);
         var result = raw.Deserialize(ProviderImportJson.Default.ImportProviderConversationResult)
             ?? throw new CallFailed("Remote machine returned an invalid import result.");
-        return result with { Machine = remote.Name ?? target };
+        var remoteName = remote.Name ?? target;
+        if (!string.IsNullOrWhiteSpace(result.SessionId))
+        {
+            await connections.WaitForMirroredSessionAsync(db, remoteName, result.SessionId, MirrorWaitTimeout, ct)
+                .ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+        }
+        return result with { Machine = remoteName };
     }
 
     private RemoteMachine? TryByEngineMachine(string machine)

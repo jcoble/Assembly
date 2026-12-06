@@ -101,6 +101,90 @@ internal sealed partial class RemoteConnections : IAsyncDisposable
     internal IReadOnlyList<(string Name, RemoteMachine Machine)> ActiveMachines() =>
         [.. _active.Select(entry => (entry.Key, entry.Value.Machine))];
 
+    internal Task<bool> WaitForMirroredSessionAsync(
+        IAppDatabase db,
+        string remoteName,
+        string sessionId,
+        TimeSpan timeout,
+        CancellationToken ct)
+    {
+        if (HasLiveMirroredSession(db, remoteName, sessionId, ct))
+            return Task.FromResult(true);
+        if (!_active.TryGetValue(remoteName, out var active))
+            return Task.FromResult(false);
+        var mirror = active.Mirror;
+        return WaitForMirroredSessionCoreAsync(
+            () => HasLiveMirroredSession(db, remoteName, sessionId, ct),
+            handler =>
+            {
+                mirror.Applied += handler;
+                mirror.CaughtUp += handler;
+            },
+            handler =>
+            {
+                mirror.Applied -= handler;
+                mirror.CaughtUp -= handler;
+            },
+            mirror.Stopping,
+            timeout,
+            ct);
+    }
+
+    internal static bool HasLiveMirroredSession(IAppDatabase db, string remoteName, string sessionId, CancellationToken ct) =>
+        db.QueryFirst("""
+            SELECT COUNT(*) FROM engine_mirror_row r
+            JOIN engine_mirror m ON m.machine=r.machine AND m.generation=r.generation
+            WHERE m.name=$name AND m.state='live'
+              AND r.entity_kind='session' AND r.entity_id=$id
+            """, row => row.Long(0), ct, new SqlArg("$name", remoteName), new("$id", sessionId)) > 0;
+
+    internal static async Task<bool> WaitForMirroredSessionCoreAsync(
+        Func<bool> checkPresent,
+        Action<Action> subscribe,
+        Action<Action> unsubscribe,
+        CancellationToken mirrorStopping,
+        TimeSpan timeout,
+        CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (checkPresent()) return true;
+
+        var ready = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Check()
+        {
+            try
+            {
+                if (checkPresent())
+                    ready.TrySetResult(true);
+            }
+            catch (Exception error) when (error is ObjectDisposedException or OperationCanceledException)
+            {
+                ready.TrySetResult(false);
+            }
+        }
+
+        using var timer = new CancellationTokenSource(timeout);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, timer.Token, mirrorStopping);
+        subscribe(Check);
+        try
+        {
+            // Re-check immediately after subscribing so a commit racing subscribe cannot lose the wakeup.
+            Check();
+            if (ready.Task.IsCompleted) return await ready.Task.ConfigureAwait(false);
+
+            await using var reg = linked.Token.Register(
+                static state => ((TaskCompletionSource<bool>)state!).TrySetResult(false),
+                ready);
+            var found = await ready.Task.ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            return found;
+        }
+        finally
+        {
+            unsubscribe(Check);
+        }
+    }
+
     internal RemoteHistorySync? HistorySync => _historySync;
 
     internal RemoteMachine? ByEngineMachine(IAppDatabase db, string machine)
