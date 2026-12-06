@@ -1,0 +1,9 @@
+{
+  "name": "jcoble-workflow",
+  "displayName": "Jesse Coble Workflow",
+  "description": "Cross-project global rules, safety hooks, and curated engineering skills for Antigravity, Codex, and Claude Code.",
+  "version": "1.0.0",
+  "author": {
+    "name": "Jesse Coble"
+  }
+}
