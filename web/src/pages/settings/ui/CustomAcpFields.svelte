@@ -24,6 +24,7 @@
     disabled: boolean;
     probeResult: ProviderProbeReplyDto | null;
     probeError: string;
+    slugError?: string | null;
     onDisplayNameInput: (value: string) => void;
     onSlugInput: (value: string) => void;
     onProbe: () => void;
@@ -41,6 +42,7 @@
     disabled,
     probeResult,
     probeError,
+    slugError = null,
     onDisplayNameInput,
     onSlugInput,
     onProbe
@@ -69,11 +71,15 @@
         oninput={(event) => onSlugInput(event.currentTarget.value)}
         placeholder="e.g. goose-acp"
         disabled={disabled || mode === 'edit'}
-        class="h-8 font-mono text-[12px]"
+        class="h-8 font-mono text-[12px] {slugError ? 'border-rose-500/70' : ''}"
       />
-      <span class="text-[11px] text-[var(--color-text-3)]">
-        Lowercase letters, digits, hyphens, or underscores.
-      </span>
+      {#if slugError}
+        <span class="text-[11px] text-rose-400">{slugError}</span>
+      {:else}
+        <span class="text-[11px] text-[var(--color-text-3)]">
+          Lowercase letters, digits, hyphens, or underscores.
+        </span>
+      {/if}
     </div>
   </div>
 

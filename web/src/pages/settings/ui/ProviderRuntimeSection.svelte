@@ -4,6 +4,7 @@
 -->
 <script lang="ts">
   import { untrack } from 'svelte';
+  import { providerDirectoryStore, providerOpsStore } from '@/entities/provider';
   import {
     isSocketAbort,
     readProviderRuntime,
@@ -15,14 +16,29 @@
   import { Button } from '@/shared/ui/button';
   import { Input } from '@/shared/ui/input';
   import { WorkingSpinner } from '@/shared/ui/working-spinner';
+  import {
+    buildRuntimeSaveArgs,
+    resetProviderBinaryPath,
+    shouldShowRuntimeResetButton
+  } from '../model/providerRuntimeModel';
 
   interface Props {
     machine: string;
+    detectMachine?: string;
     provider: string;
     providerName: string;
+    customPathMissing?: boolean;
+    onResetCustomPath?: () => Promise<{ ok: boolean; error?: string } | void> | void;
   }
 
-  let { machine, provider, providerName }: Props = $props();
+  let {
+    machine,
+    detectMachine = '',
+    provider,
+    providerName,
+    customPathMissing = false,
+    onResetCustomPath
+  }: Props = $props();
 
   const readScope = createAbortScope();
   const saveScope = createAbortScope();
@@ -45,7 +61,10 @@
 
   const dirty = $derived(
     runtime !== null &&
-      (binaryPath.trim() !== originalBinary || configHome.trim() !== originalConfigHome)
+      (binaryPath.trim() !== originalBinary.trim() || configHome.trim() !== originalConfigHome.trim())
+  );
+  const showBinaryReset = $derived(
+    shouldShowRuntimeResetButton({ customPathMissing, originalBinary })
   );
 
   $effect(() => {
@@ -66,9 +85,9 @@
       savedNote = '';
       if (!targetMachine || !targetProvider) return;
       void loadRuntime(targetMachine, targetProvider, generation);
-      return subscribeProviderRuntime(targetMachine, () => {
-        if (!dirty && !saving) {
-          void loadRuntime(targetMachine, targetProvider, generation);
+      return subscribeProviderRuntime(targetMachine, (event) => {
+        if (event.type === 'change' && !dirty && !saving) {
+          void loadRuntime(targetMachine, targetProvider, generation, runtime !== null);
         }
       });
     });
@@ -85,12 +104,15 @@
   async function loadRuntime(
     targetMachine: string,
     targetProvider: string,
-    generation: number
+    generation: number,
+    background = false
   ): Promise<void> {
     const signal = readScope.next();
     const expectedTarget = `${targetMachine}::${targetProvider}`;
-    loading = true;
-    errorMessage = '';
+    if (!background) {
+      loading = true;
+      errorMessage = '';
+    }
     try {
       const data = await readProviderRuntime(
         { machine: targetMachine, provider: targetProvider },
@@ -100,12 +122,15 @@
       runtime = data;
       binaryPath = data.settings.binaryPath ?? '';
       configHome = data.settings.configHome ?? '';
+      errorMessage = '';
     } catch (error) {
       if (!signal.aborted && generation === targetGeneration && !isSocketAbort(error)) {
-        errorMessage = presentError(error).summary;
+        if (!background || runtime === null) {
+          errorMessage = presentError(error).summary;
+        }
       }
     } finally {
-      if (!signal.aborted && generation === targetGeneration) loading = false;
+      if (!signal.aborted && generation === targetGeneration && !background) loading = false;
     }
   }
 
@@ -128,27 +153,75 @@
     errorMessage = '';
     savedNote = '';
     try {
-      const nextBinary = binaryPath.trim() || null;
-      const nextHome = configHome.trim() || null;
-      const saved = await saveProviderRuntime(
-        {
-          machine: targetMachine,
-          provider: targetProvider,
-          expectedRevision: activeRuntime.revision,
-          settings: {
-            binaryPath: nextBinary,
-            configHome: nextHome,
-            shadowHome: activeRuntime.settings.shadowHome ?? null,
-            launchArguments: [...(activeRuntime.settings.launchArguments ?? [])]
-          }
-        },
-        { signal }
-      );
+      const { payload, isBinaryReset } = buildRuntimeSaveArgs({
+        machine: targetMachine,
+        provider: targetProvider,
+        runtime: activeRuntime,
+        binaryPath,
+        configHome
+      });
+      const saved = await saveProviderRuntime(payload, { signal });
       if (signal.aborted || generation !== targetGeneration || targetKey !== expectedTarget) return;
       runtime = saved;
       binaryPath = saved.settings.binaryPath ?? '';
       configHome = saved.settings.configHome ?? '';
-      savedNote = 'Saved';
+      savedNote = isBinaryReset ? 'Reset to auto-detect' : 'Saved';
+      try {
+        await Promise.all([
+          providerOpsStore.detectNow(detectMachine, targetProvider, { signal }),
+          providerDirectoryStore.refreshAgents(detectMachine)
+        ]);
+      } catch {
+        // Best-effort refresh; runtime save already succeeded.
+      }
+    } catch (error) {
+      if (!signal.aborted && generation === targetGeneration && !isSocketAbort(error)) {
+        errorMessage = presentError(error).summary;
+      }
+    } finally {
+      if (!signal.aborted && generation === targetGeneration) saving = false;
+    }
+  }
+
+  async function handleResetBinaryToAuto(): Promise<void> {
+    if (saving) return;
+    const targetMachine = machine;
+    const targetProvider = provider;
+    const expectedTarget = `${targetMachine}::${targetProvider}`;
+    const generation = targetGeneration;
+    const signal = saveScope.next();
+    saving = true;
+    errorMessage = '';
+    savedNote = '';
+    try {
+      const outcome = await resetProviderBinaryPath(
+        {
+          machine: targetMachine,
+          detectMachine,
+          provider: targetProvider,
+          runtime,
+          configHome,
+          customPathMissing,
+          onResetCustomPath
+        },
+        {
+          saveProviderRuntime,
+          detectNow: (m, p, o) => providerOpsStore.detectNow(m, p, o),
+          refreshAgents: (m) => providerDirectoryStore.refreshAgents(m)
+        },
+        signal
+      );
+      if (signal.aborted || generation !== targetGeneration || targetKey !== expectedTarget) return;
+      if (!outcome.ok) {
+        errorMessage = outcome.error;
+        return;
+      }
+      if (outcome.runtime) {
+        runtime = outcome.runtime;
+        binaryPath = outcome.runtime.settings.binaryPath ?? '';
+        configHome = outcome.runtime.settings.configHome ?? '';
+      }
+      savedNote = outcome.note;
     } catch (error) {
       if (!signal.aborted && generation === targetGeneration && !isSocketAbort(error)) {
         errorMessage = presentError(error).summary;
@@ -181,14 +254,34 @@
           <span class="text-[11.5px] text-[var(--color-text-3)]">
             Executable used for {providerName} on this machine.
           </span>
+          {#if customPathMissing}
+            <span class="text-[11.5px] font-medium text-[var(--color-attention)]">
+              Configured binary path missing
+            </span>
+          {/if}
         </div>
-        <Input
-          id={`binary-${provider}`}
-          bind:value={binaryPath}
-          placeholder="Auto-detected on PATH"
-          disabled={saving}
-          class="h-8 font-mono text-[12px] sm:w-[250px]"
-        />
+        <div class="flex items-center gap-1.5 sm:justify-end">
+          <Input
+            id={`binary-${provider}`}
+            bind:value={binaryPath}
+            placeholder="Auto-detected on PATH"
+            disabled={saving}
+            class="h-8 font-mono text-[12px] sm:w-[250px] {customPathMissing
+              ? 'border-amber-400/70 focus-visible:border-amber-400'
+              : ''}"
+          />
+          {#if showBinaryReset}
+            <Button
+              variant="secondary"
+              size="xs"
+              disabled={saving}
+              onclick={() => void handleResetBinaryToAuto()}
+              data-testid={`reset-binary-path-${provider}`}
+            >
+              Reset
+            </Button>
+          {/if}
+        </div>
       </div>
 
       <div class="flex flex-col gap-2 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between">

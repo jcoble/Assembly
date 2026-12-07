@@ -549,3 +549,176 @@ calls = [json.loads(line) for line in open(sys.argv[1])]
 assert [c for c in calls if c["action"] == "download"] == [], calls
 PY
 echo "ok   unsigned legacy release is skipped without downloading manifest or archive"
+
+# Regression test for stock macOS /usr/bin/python3 (Python 3.9): runs without stdlib tomllib,
+# hashlib.file_digest, or GNU sha256sum in PATH, and still parses [mcp_servers.<name>] and rejects malformed TOML.
+py39_bin="$tmp/py39-bin"
+py39_profile="$tmp/py39-profile"
+py39_home="$tmp/py39-home"
+mkdir -p "$py39_bin" "$py39_profile" "$py39_home/.codex"
+ln -s "$(command -v node)" "$py39_bin/node"
+ln -s "$tmp/bin/curl" "$py39_bin/curl"
+real_python3=$(command -v python3)
+cat >"$py39_bin/python3" <<PYWRAP
+#!/usr/bin/env bash
+if [[ "\${1:-}" == "-I" && "\${2:-}" == "-" ]]; then
+  shift 2
+  exec "$real_python3" -I -c 'import hashlib, sys; sys.modules["tomllib"] = None; hasattr(hashlib, "file_digest") and delattr(hashlib, "file_digest"); code = sys.stdin.read(); sys.argv = ["-"] + sys.argv[1:]; exec(compile(code, "<stdin>", "exec"), {"__name__": "__main__"})' "\$@"
+fi
+exec "$real_python3" "\$@"
+PYWRAP
+chmod +x "$py39_bin/python3"
+printf '[mcp_servers.alpha]\ncommand = "a"\n\n[mcp_servers."quoted-one"]\ncommand = "q"\n\n[mcp_servers.alpha.env]\nFOO = "bar"\n' >"$py39_home/.codex/config.toml"
+manifest_sha=$(sha256sum "$tmp/releases/assembly-providers-202-1/assembly-adapters-linux-x64.json" | cut -d' ' -f1)
+if ! env -u CODEX_HOME HOME="$py39_home" PATH="$py39_bin:/usr/bin:/bin" \
+  ASSEMBLY_ADAPTER_MANIFEST_SHA256="$manifest_sha" \
+  bash "$here/../dotnet/scripts/agents-file.sh" "$py39_profile/adapters" "$py39_profile/agents.json" "$tmp/releases/assembly-providers-202-1" 2>"$py39_profile/err"; then
+  echo "FAIL Python 3.9 compatibility run failed: $(cat "$py39_profile/err")"; exit 1
+fi
+python3 -I - "$py39_profile/agents.json" <<'PY'
+import json, sys
+agents = {a["id"]: a for a in json.load(open(sys.argv[1]))}
+codex = json.loads(agents["codex"]["env"]["CODEX_CONFIG"])
+assert codex["mcp_servers"] == {"alpha": {"enabled": False}, "quoted-one": {"enabled": False}}, codex
+PY
+printf '[mcp_servers.broken\n' >"$py39_home/.codex/config.toml"
+if env -u CODEX_HOME HOME="$py39_home" PATH="$py39_bin:/usr/bin:/bin" \
+  bash "$here/../dotnet/scripts/agents-file.sh" "$py39_profile/adapters" "$py39_profile/agents.json" "$tmp/releases/assembly-providers-202-1" 2>"$py39_profile/bad.err"; then
+  echo "FAIL Python 3.9 fallback accepted malformed TOML"; exit 1
+fi
+grep -Fq 'TOMLDecodeError' "$py39_profile/bad.err"
+echo "ok   Python 3.9 fallback works without tomllib/file_digest and rejects malformed TOML"
+
+# When the Muse CLI (`muse`) is installed in ~/.local/bin, agents-file.sh registers it alongside Claude Code and Codex.
+muse_profile="$tmp/muse-profile"
+mkdir -p "$muse_profile" "$tmp/muse-home/.local/bin"
+printf '#!/bin/sh\nexit 0\n' >"$tmp/muse-home/.local/bin/muse"
+chmod +x "$tmp/muse-home/.local/bin/muse"
+if ! env -u CODEX_HOME HOME="$tmp/muse-home" PATH="$tmp/bin:/usr/bin:/bin" \
+  bash "$here/../dotnet/scripts/agents-file.sh" "$muse_profile/adapters" "$muse_profile/agents.json" "$tmp/releases/assembly-providers-202-1" 2>"$muse_profile/err"; then
+  echo "FAIL muse registration failed: $(cat "$muse_profile/err")"; exit 1
+fi
+python3 -I - "$muse_profile/agents.json" "$tmp/muse-home/.local/bin/muse" <<'PY'
+import json, sys
+agents = json.load(open(sys.argv[1]))
+by_id = {agent["id"]: agent for agent in agents}
+muse = by_id["muse"]
+assert muse["vendorFamily"] == "muse", muse
+assert muse["name"] == "Muse", muse
+assert muse["command"] == sys.argv[2], muse
+assert muse["args"] == ["acp"], muse
+assert muse["cli"] == sys.argv[2], muse
+assert muse["env"] == {}, muse
+assert "claude" in by_id and "codex" in by_id, by_id
+PY
+echo "ok   installed muse CLI is registered as Muse alongside Claude Code and Codex"
+
+# When muse is NOT installed, agents-file.sh omits muse cleanly even under ASSEMBLY_MANAGED_CLIS=1.
+no_muse_profile="$tmp/no-muse-profile"
+mkdir -p "$no_muse_profile" "$tmp/no-muse-home" "$tmp/no-muse-bin"
+ln -s "$(command -v node)" "$tmp/no-muse-bin/node"
+printf '#!/bin/sh\nexit 0\n' >"$tmp/no-muse-bin/claude"
+printf '#!/bin/sh\nexit 0\n' >"$tmp/no-muse-bin/codex"
+chmod +x "$tmp/no-muse-bin/claude" "$tmp/no-muse-bin/codex"
+if ! env -u CODEX_HOME HOME="$tmp/no-muse-home" PATH="$tmp/no-muse-bin:/usr/bin:/bin" ASSEMBLY_MANAGED_CLIS=1 \
+  bash "$here/../dotnet/scripts/agents-file.sh" "$no_muse_profile/adapters" "$no_muse_profile/agents.json" "$tmp/releases/assembly-providers-202-1" 2>"$no_muse_profile/err"; then
+  echo "FAIL managed CLI update without muse failed: $(cat "$no_muse_profile/err")"; exit 1
+fi
+python3 -I - "$no_muse_profile/agents.json" <<'PY'
+import json, sys
+by_id = {agent["id"]: agent for agent in json.load(open(sys.argv[1]))}
+assert "muse" not in by_id, by_id
+assert "claude" in by_id and "codex" in by_id, by_id
+PY
+echo "ok   absent muse CLI is cleanly omitted including under ASSEMBLY_MANAGED_CLIS=1"
+
+# Bug 4C-1: Fast-path (zero Node-hosted adapters needed) preserves existing env & owner fields on antigravity & muse.
+fast_profile="$tmp/fast-env-profile"
+fast_home="$tmp/fast-env-home"
+fast_bin="$tmp/fast-env-bin"
+mkdir -p "$fast_profile" "$fast_home" "$fast_bin"
+printf '#!/bin/sh\nexit 0\n' >"$fast_bin/agy"
+printf '#!/bin/sh\nexit 0\n' >"$fast_bin/muse"
+chmod +x "$fast_bin/agy" "$fast_bin/muse"
+python3 -I - "$fast_profile/agents.json" "$fast_bin" <<'PY'
+import json, sys
+path, bin_dir = sys.argv[1:]
+json.dump([
+    {
+        "id": "antigravity",
+        "vendorFamily": "antigravity",
+        "name": "Antigravity",
+        "command": bin_dir + "/agy",
+        "args": ["acp"],
+        "cli": bin_dir + "/agy",
+        "env": {"CUSTOM_AGY_FLAG": "keep-agy", "PATH": "/custom/agy"},
+        "ownerExtra": {"keep": 1},
+    },
+    {
+        "id": "muse",
+        "vendorFamily": "muse",
+        "name": "Muse",
+        "command": bin_dir + "/muse",
+        "args": ["acp"],
+        "cli": bin_dir + "/muse",
+        "env": {"CUSTOM_MUSE_FLAG": "keep-muse", "XDG_CONFIG_HOME": "/custom/xdg"},
+    },
+    {
+        "id": "custom-ext",
+        "name": "Custom",
+        "command": "/bin/sh",
+        "args": [],
+        "env": {"KEEP": "yes"},
+    },
+], open(path, "w"))
+PY
+if ! env -u CODEX_HOME HOME="$fast_home" PATH="$fast_bin:/usr/bin:/bin" \
+  FAKE_FAIL_LIST=1 ASSEMBLY_WANT_PROVIDERS="antigravity,muse" \
+  bash "$here/../dotnet/scripts/agents-file.sh" "$fast_profile/adapters" "$fast_profile/agents.json" 2>"$fast_profile/err"; then
+  echo "FAIL fast-path builtin_cli env preservation failed: $(cat "$fast_profile/err")"; exit 1
+fi
+python3 -I - "$fast_profile/agents.json" "$fast_bin" <<'PY'
+import json, sys
+by_id = {agent["id"]: agent for agent in json.load(open(sys.argv[1]))}
+bin_dir = sys.argv[2]
+assert by_id["antigravity"]["env"] == {"CUSTOM_AGY_FLAG": "keep-agy", "PATH": "/custom/agy"}, by_id["antigravity"]
+assert by_id["antigravity"]["ownerExtra"] == {"keep": 1}, by_id["antigravity"]
+assert by_id["antigravity"]["command"] == bin_dir + "/agy" and by_id["antigravity"]["cli"] == bin_dir + "/agy", by_id["antigravity"]
+assert by_id["muse"]["env"] == {"CUSTOM_MUSE_FLAG": "keep-muse", "XDG_CONFIG_HOME": "/custom/xdg"}, by_id["muse"]
+assert by_id["muse"]["command"] == bin_dir + "/muse" and by_id["muse"]["cli"] == bin_dir + "/muse", by_id["muse"]
+assert by_id["custom-ext"]["env"] == {"KEEP": "yes"}, by_id["custom-ext"]
+PY
+echo "ok   fast-path preserves existing env and custom fields for antigravity and muse"
+
+# Bug 4C-2: ASSEMBLY_REPAIR_ONLY succeeds without KeyError on partial providers (claude-only without codex, or builtin_cli-only).
+partial_profile="$tmp/partial-repair-profile"
+mkdir -p "$partial_profile"
+claude_partial_entry=$(python3 -I - "$old/agents.json" <<'PY'
+import json, sys
+agents = {a["id"]: a for a in json.load(open(sys.argv[1]))}
+print(agents["claude"]["args"][0])
+PY
+)
+python3 -I - "$partial_profile/agents.json" "$tmp/bin/node" "$claude_partial_entry" <<'PY'
+import json, sys
+out_path, node_bin, claude_entry = sys.argv[1:]
+json.dump([
+    {"id": "claude", "vendorFamily": "claude", "name": "Claude Code", "command": node_bin, "args": [claude_entry], "env": {}},
+    {"id": "broken-custom", "name": "Custom", "command": node_bin, "args": ["/gone/custom/index.js"], "env": {}},
+], open(out_path, "w"))
+PY
+partial_before=$(sha256sum "$partial_profile/agents.json" | cut -d' ' -f1)
+if ! env -u CODEX_HOME HOME="$tmp/home" PATH="$tmp/bin:/usr/bin:/bin" \
+  FAKE_RELEASES_FILE="$tmp/releases.json" FAKE_ASSET_ROOT="$tmp/releases" \
+  FAKE_CURL_CALLS="$partial_profile/curl.jsonl" ASSEMBLY_REPAIR_ONLY=1 \
+  bash "$here/../dotnet/scripts/agents-file.sh" "$old/adapters" "$partial_profile/agents.json" 2>"$partial_profile/err"; then
+  echo "FAIL ASSEMBLY_REPAIR_ONLY failed on claude-only partial agents.json: $(cat "$partial_profile/err")"; exit 1
+fi
+[[ ! -e "$partial_profile/curl.jsonl" ]] || { echo "FAIL partial repair touched network"; exit 1; }
+[[ "$(sha256sum "$partial_profile/agents.json" | cut -d' ' -f1)" == "$partial_before" ]]
+if ! env -u CODEX_HOME HOME="$tmp/home" PATH="$fast_bin:$tmp/bin:/usr/bin:/bin" \
+  FAKE_FAIL_LIST=1 ASSEMBLY_REPAIR_ONLY=1 ASSEMBLY_WANT_PROVIDERS="antigravity,muse" \
+  bash "$here/../dotnet/scripts/agents-file.sh" "$fast_profile/adapters" "$fast_profile/agents.json" 2>"$fast_profile/repair.err"; then
+  echo "FAIL ASSEMBLY_REPAIR_ONLY failed on builtin_cli-only agents.json: $(cat "$fast_profile/repair.err")"; exit 1
+fi
+echo "ok   ASSEMBLY_REPAIR_ONLY handles partial provider configs without KeyError or network calls"

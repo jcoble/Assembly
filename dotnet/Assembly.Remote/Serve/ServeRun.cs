@@ -8,6 +8,7 @@ using Assembly.Engine.Mcp.Tools;
 using Assembly.Infrastructure.Engine.Checkouts;
 using Assembly.Infrastructure.Engine.Helpers;
 using Assembly.Infrastructure.Engine.Needs;
+using Assembly.Application.Common.Calls;
 using CallFailed = Assembly.Application.Common.Calls.CallFailed;
 using Assembly.Application.Features.Agents;
 using Assembly.Infrastructure.Engine.Auth;
@@ -38,9 +39,11 @@ using Assembly.Application.Features.Chat.Rows;
 using Assembly.Application.Common.Machines;
 using Assembly.Infrastructure.Machines;
 using Assembly.Domain.Rows;
+using Assembly.Application.Features.Chat.AgentCwd;
 using Assembly.Application.Features.Chat.Sessions;
 using Assembly.Application.Features.Chat;
 using Assembly.Domain.Sessions;
+using Assembly.Infrastructure.Chat.AgentCwd;
 using Assembly.Infrastructure.Topics;
 using Assembly.Application.Features.Preferences;
 using Assembly.Application.Features.Terminal;
@@ -54,11 +57,13 @@ using Assembly.Infrastructure.Chat.Worktrees;
 using Assembly.Application.Common.GitHub;
 using Assembly.Application.Features.Chat.SourceControl.PullRequests;
 using Assembly.Infrastructure.Updates;
+using Assembly.Infrastructure.Updates.Providers;
 using Assembly.Infrastructure.Phone;
 using Assembly.Infrastructure.Assistance;
 using Assembly.Infrastructure.Resources;
 using Assembly.Infrastructure.SourceIntelligence;
 using Assembly.Infrastructure.Usage;
+using Assembly.Infrastructure.Remote.Forwarding;
 using Assembly.Remote.Cli;
 
 namespace Assembly.Remote.Serve;
@@ -105,7 +110,8 @@ public static class ServeRun
         using var hub = new LiveHub(store, topics: topics, summaries: summaries, summaryChanged: sessionStore.PublishSummary);
         var closed = RunRecovery.CloseUnfinished(store, hub, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), runsHere: _ => true);
         AdapterLauncher.MoveOldCheckouts(options.Home, options.Checkouts, Console.Out);
-        launcher ??= new AdapterLauncher(agents!, options.Checkouts, new UnclaimedPermissions());
+        var proxyRegistry = new RuntimeProxyRegistry();
+        launcher ??= new AdapterLauncher(agents!, options.Checkouts, new UnclaimedPermissions(), proxyRegistry, isRemoteHost: true);
         using var providerSecrets = new OsSecretStore(
             Path.Combine(options.Home, "secrets", "provider-keys.json"),
             TimeProvider.System,
@@ -121,6 +127,10 @@ public static class ServeRun
         var utility = new AcpUtilityModel(agents is not null ? agents : launcher.Agents, () => preferences.Read("utilityModel"), TimeProvider.System, Console.Out, startUtility);
         await using var work = new BackgroundWork(TimeProvider.System, Console.Out);
         var accountShell = await (loginShell is null ? AccountLoginShell.ReadAsync(cancellationToken) : loginShell(cancellationToken));
+        var loginEnv = new LoginEnvironmentSnapshot(accountShell.Path, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), options.Home);
+        await loginEnv.RefreshAsync(cancellationToken);
+        ConfigTargetIdentity.BindAmbientEnvironment(loginEnv.EnvironmentOverlay);
+        if (agents is not null) agents.Reloaded += _ => loginEnv.Invalidate();
         await using var terminals = new TerminalHost(new UnixPtyStarter(), topics, TimeProvider.System, accountShell,
             SessionTerminalFolders.ExistingFolder(options.Checkouts, sessionStore));
         programTerminals?.Invoke(terminals);
@@ -139,6 +149,7 @@ public static class ServeRun
         SessionBranches? branches = null;
         PhoneHost? phone = null;
         SourceIntelligenceFeature? sourceIntelligence = null;
+        AgentCwdTracker? agentCwd = null;
         WebApplication? app = null;
         var stopGate = new object();
         Task? stopped = null;
@@ -178,6 +189,9 @@ public static class ServeRun
                 projectRoots: projectRoots, projectUse: projectRoots, owningHome: owningHome);
             var checkoutWrites = new CheckoutWrites();
             var attachments = new AttachmentStore(options.Attachments);
+            var git = new GitCli();
+            agentCwd = new AgentCwdTracker(topics, new DiskAgentCwdProbe(git), TimeProvider.System);
+            sessionStore.BindCheckoutChanged(agentCwd.OnSessionFolderChanged);
             engine = EngineRuntime.Start(db, topics, TimeProvider.System, sessionLimits,
                 cutover: cutover,
                 effectsFactory: runtime =>
@@ -185,7 +199,7 @@ public static class ServeRun
                     agents?.BindOwner(runtime.Machine, topics);
                     sessions = new SessionRegistry(hub, sessionStore, launcher, TimeProvider.System, Console.Out, work,
                         titler: agents is null ? null : new SessionTitler(sessionStore, store, utility),
-                        feed: new EngineFeed(runtime, Console.Out, TimeProvider.System, helperCards),
+                        feed: new EngineFeed(runtime, Console.Out, TimeProvider.System, helperCards, agentCwd),
                         mcp: McpSessionCallbacks.Create(runtime, endpoint, tokens),
                         images: attachments);
                     sessions.BindHelperWorking(helperCards.Working, helperCards.Refresh);
@@ -193,7 +207,7 @@ public static class ServeRun
                     workflowReceipts = WorkflowReceipts.Create(db, runtime.Machine, sessions);
                     if (engineEffects is not null) return engineEffects;
                     var catalogue = new AgentCatalogue(sessions, probeFolder, TimeProvider.System);
-                    var runner = new SignInRunner(challenges, terminals, launcher, probeFolder, TimeProvider.System, Console.Out);
+                    var runner = new SignInRunner(challenges, terminals, launcher, probeFolder, TimeProvider.System, Console.Out, preferDeviceMethod: true);
                     var signIn = new SignInEffects(db, runner, launcher, sessions, challenges, runtime, TimeProvider.System);
                     var proofRoot = Path.Combine(options.Home, "workflow-proof");
                     var workspace = new WorkspaceEffects(db, runtime.Commands, runtime.Machine, proofRoot,
@@ -240,7 +254,6 @@ public static class ServeRun
                     new LinkTaskTool(gate), new GetSessionTitleTool(gate), new BoardUpdateTool(gate, board)]);
             var sessionSources = new Assembly.Infrastructure.Engine.Sessions.SessionRowSources(db, sessionStore, machines);
             var door = new EngineDoor(engine, sessionStore, machines, attachments, TimeProvider.System, answers, hub, sessionSources);
-            var git = new GitCli();
             branches = new SessionBranches(cutover, git, Console.Out);
             hub.Committed += branches.RowsCommitted;
             gitOperations = new GitOperations(work, topics, TimeProvider.System, engine.Machine);
@@ -262,20 +275,20 @@ public static class ServeRun
                 sessionId => sessionStore.Get(sessionId)?.ProjectId,
                 sessionId => sessionStore.Get(sessionId)?.Agent,
                 cutover, db);
-            RemoteCliLocator? cliLocator = null;
-            if (File.Exists(options.AgentsFile))
+            RemoteCliCapturePublisher? capturePublisher = null;
+            try
             {
-                try
-                {
-                    var installationId = await RemoteCliOwnerIdentity.ReadOrCreateAsync(options.Home, cancellationToken);
-                    var captureFile = Path.Combine(options.Home, "cli-capture.json");
-                    var capture = await RemoteCliCaptureFactory.PublishAsync(options, launcher, engine.Machine, installationId, captureFile, cancellationToken);
-                    cliLocator = RemoteCliCapture.Locator(capture, captureFile);
-                }
-                catch (CallFailed error)
-                {
-                    Console.Error.WriteLine($"CLI locator publication unavailable: {error.Reason ?? error.Message}");
-                }
+                var installationId = await RemoteCliOwnerIdentity.ReadOrCreateAsync(options.Home, cancellationToken);
+                var captureFile = Path.Combine(options.Home, "cli-capture.json");
+                var helperCommand = RemoteCliCaptureFactory.Invocation(Environment.ProcessPath, Environment.GetCommandLineArgs()[0], options.Home);
+                capturePublisher = new RemoteCliCapturePublisher(launcher, agents, engine.Machine, installationId,
+                    options.Home, options.AgentsFile, captureFile, helperCommand, work, loginEnv, Console.Error);
+                if (File.Exists(options.AgentsFile))
+                    await capturePublisher.PublishAsync(cancellationToken);
+            }
+            catch (CallFailed error)
+            {
+                Console.Error.WriteLine($"CLI locator publication unavailable: {error.Reason ?? error.Message}");
             }
             var workflowRecovery = new WorkflowCommandRecovery(db, Path.Combine(options.Home, "workflow-proof"));
             sourceIntelligence = new SourceIntelligenceFeature(db, topics: topics, sessions: sessionStore, log: Console.Out);
@@ -286,16 +299,27 @@ public static class ServeRun
             phone = await PhoneHost.StartAsync(PhoneConfig.Load(), db, engine, door, answers, hub, store, sessionStore, summaries,
                 attachments, localMachine, terminals, git, checkoutWrites, prReader, topics, TimeProvider.System, Console.Out,
                 branches, workflowRecovery, ct: cancellationToken);
+            using var capturePublisherHandle = capturePublisher;
+            using var providerOpsStore = new ProviderOpsStore(topics, TimeProvider.System);
+            var providerSafety = new ProviderSafetyService(db, sessionStore, summaries, registry, terminals, null, null, providerOpsStore.ActiveOpsFor);
+            var providerRemoteOps = agents is null ? null : new ProviderRemoteOpsFeature(
+                loginEnv, agents, launcher, providerOpsStore, providerSafety, work, options.Home, owningHome, usageHttp, TimeProvider.System,
+                registry.PinnedAdapterPaths, capturePublisher is null ? null : () => capturePublisher.ReloadAndPublishAsync(CancellationToken.None),
+                closeSessionsAsync: registry.CloseSessionsForDeleteAsync,
+                retireProviderAsync: registry.RetireProviderIfIdleAsync);
             using var agentsTranscript = new Assembly.Infrastructure.Transcript.AgentsTranscriptFeature(db, engine, sessionStore, launcher, connections: null, topics: topics, hub: hub);
             app = ApiServer.Build(new ApiServices(hub, sessionStore, machines, attachments, token, mcp, db.Writer, topics,
-                [new Assembly.Infrastructure.Engine.Messages.MessagesCalls(engine, db), new EngineCalls(engine, TimeProvider.System, answers, door, workflowRecovery), new Assembly.Infrastructure.Engine.Workflows.WorkflowCalls(engine, resolveProject: project => Assembly.Infrastructure.Engine.Workflows.WorkflowCalls.DefinitionRoot(new ProjectRoots(projectStore), project), projects: projectStore, db: db, time: TimeProvider.System, proofRoot: Path.Combine(options.Home, "workflow-proof")), new SessionTitleCalls(engine, sessionStore), new Assembly.Infrastructure.Engine.Sessions.SessionOpenCalls(db, engine, sessionStore, machines), agentsTranscript, new Assembly.Infrastructure.Transcript.ProviderImportFeature(db, engine, sessionStore, launcher, TimeProvider.System), new Assembly.Infrastructure.SessionContext.SessionContextFeature(db, engine, store, sessionStore, attachments, new DiskPathProbe(), owningHome, options.Attachments), ownerMachineCalls,
-                    sourceIntelligence, phone.AdminCalls, resourcesFeature, usageFeature, assistanceFeature, new ProvidersFeature(challenges, localEngineMachine: engine.Machine), new ProviderRuntimeCalls(engine.Machine, agents, secrets: providerSecrets, adapters: registry, openAiSessions: openAiSessions, openAiHttp: providerHttp, probeFolder: probeFolder, time: TimeProvider.System), new InstalledCalls(launcher, TimeProvider.System), new RemoteCliLocatorCalls(() => cliLocator!), new TerminalFeature(terminals), new ProcessesFeature(db, engine, sessionStore, projectStore, terminals, TimeProvider.System, trustedRemoteHost: true), workflowCalls,
+                [new Assembly.Infrastructure.Engine.Messages.MessagesCalls(engine, db), new EngineCalls(engine, TimeProvider.System, answers, door, workflowRecovery), new Assembly.Infrastructure.Engine.Workflows.WorkflowCalls(engine, resolveProject: project => Assembly.Infrastructure.Engine.Workflows.WorkflowCalls.DefinitionRoot(new ProjectRoots(projectStore), project), projects: projectStore, db: db, time: TimeProvider.System, proofRoot: Path.Combine(options.Home, "workflow-proof")), new SessionTitleCalls(engine, sessionStore), new Assembly.Infrastructure.Engine.Sessions.SessionOpenCalls(db, engine, sessionStore, machines), agentsTranscript, new Assembly.Infrastructure.Transcript.ProviderImportFeature(db, engine, sessionStore, launcher, TimeProvider.System), new Assembly.Infrastructure.Transcript.ProviderConversationDiscoveryFeature(db, engine, launcher), new Assembly.Infrastructure.SessionContext.SessionContextFeature(db, engine, store, sessionStore, attachments, new DiskPathProbe(), owningHome, options.Attachments), ownerMachineCalls,
+                    sourceIntelligence, phone.AdminCalls, resourcesFeature, usageFeature, assistanceFeature, new ProvidersFeature(challenges, localEngineMachine: engine.Machine, signOut: new ProviderSignOutService(launcher, registry, engine, TimeProvider.System)), new ProviderRuntimeCalls(engine.Machine, agents, secrets: providerSecrets, adapters: registry, openAiSessions: openAiSessions, openAiHttp: providerHttp, probeFolder: probeFolder, time: TimeProvider.System), new ProviderProxyCalls(registry: proxyRegistry), new InstalledCalls(launcher, TimeProvider.System), new RemoteCliLocatorCalls(() => capturePublisher?.Current!), .. (capturePublisher is null ? Array.Empty<IFeature>() : [capturePublisher]), .. (providerRemoteOps is null ? Array.Empty<IFeature>() : [providerRemoteOps]), new TerminalFeature(terminals), new ProcessesFeature(db, engine, sessionStore, projectStore, terminals, TimeProvider.System, trustedRemoteHost: true), workflowCalls,
                     new RowsFeature(hub, store, sessionStore, machines, new DiskPathProbe(), owningHome, sessionSources), new SessionsFeature(sessionStore, machines, sessionSources, projectRoots, engine.Machine, owningHome, remoteFolders: localFolders, mutations: railMutations),
                     new SendFeature(sessionStore, machines, hub, door), new Assembly.Application.Features.Chat.Sessions.Drafts.DraftsFeature(door), new ConfigFeature(sessionStore, machines, door), machinesFeature,
                     new AttachmentsFeature(sessionStore, machines, Path.Combine(options.Home, "staging", "attachments"), sessionSources),
                     new FilesFeature(sessionStore, new FileOwner(sessionStore, db), work, sources: sessionSources),
                     new WorktreesFeature(sessionStore, git, checkoutWrites, gitRoutes, utility, worktreeStarter, TimeProvider.System,
-                        () => ReadPreferenceString(preferences, "defaultAgent")),
+                        () => ReadPreferenceString(preferences, "defaultAgent"), db,
+                        (folder, ct) => CloseViewTerminalsInFolderAsync(terminals, folder, ct), agentCwd.OnFolderDeleted,
+                        Path.Combine(owningHome, "dev", "work", "worktrees")),
+                    new AgentCwdFeature(agentCwd),
                     gitRoutes, new SourceControlWrites(sessionStore, git, checkoutWrites, TimeProvider.System, gitRoutes, branches),
                     new PullRequestsFeature(sessionStore, prReader, gitRoutes, projectPrReads, git, checkoutWrites, acceptForwardedGitHubToken: true), new FoldersFeature(localFolders),
                     new GitProjectOperations(gitOperations, projectFolders, sessionGit, gitRoutes, projectPrActions, acceptForwardedGitHubToken: true)],
@@ -330,8 +354,22 @@ public static class ServeRun
             if (machinesFeature is not null) await machinesFeature.DisposeAsync();
             await helperCards.DisposeAsync();
             if (sessions is not null) await sessions.DisposeAsync();
+            if (agentCwd is not null) await agentCwd.DisposeAsync();
             if (branches is not null) await branches.DisposeAsync();
         }
+    }
+
+    private static ValueTask CloseViewTerminalsInFolderAsync(TerminalHost terminals, string folder, CancellationToken ct)
+    {
+        var resolvedFolder = FolderViews.Resolved(folder);
+        return terminals.CloseMatchingOwnersAsync(info =>
+        {
+            if (info.Command is not null || !FolderView.IsView(info.Owner)) return false;
+            var resolvedCwd = FolderViews.Resolved(info.Cwd);
+            if (FolderViews.Overlap(resolvedCwd, resolvedFolder, FolderViews.DefaultPathComparison)) return true;
+            var viewFolder = FolderViews.Resolved(FolderView.Parse(info.Owner!).Folder);
+            return FolderViews.Overlap(viewFolder, resolvedFolder, FolderViews.DefaultPathComparison);
+        }, ct);
     }
 
     private static string? ReadPreferenceString(PreferenceStore preferences, string key)

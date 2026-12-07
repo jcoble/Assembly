@@ -21,7 +21,7 @@ use wry::WebViewBuilder;
 
 use super::native_surface::NativeSurface;
 pub(crate) use super::passthrough_ipc::is_allowed_external_url;
-pub use super::passthrough_ipc::{HoleGeometry, HybridIpcMessage, LogicalRect};
+pub use super::passthrough_ipc::{HoleGeometry, HybridHostEvent, HybridIpcMessage, LogicalRect};
 #[cfg(not(debug_assertions))]
 use super::web_bootstrap::{APP_SCHEME, serve_embedded_asset};
 use super::web_bootstrap::{hybrid_url, init_script};

@@ -1,7 +1,7 @@
 <!--
   RemoteConnections.svelte — Clean Settings → Connections surface:
-  This Mac (phone pairing) + streamlined Saved Machines (`Name · status · Connect switch · ⋯ menu`)
-  paired with the auto-SSH ⌘1..⌘9 AddMachineModal.
+  Local computer (phone pairing) + streamlined Saved Machines (`Name · status · Connect switch · ⋯ menu`)
+  paired with the auto-SSH ⌘1..⌘9 AddMachineModal and Tier 3 RemoteUninstallModal.
 -->
 <script lang="ts">
   import { untrack } from 'svelte';
@@ -14,7 +14,9 @@
   import Server from '@lucide/svelte/icons/server';
   import Smartphone from '@lucide/svelte/icons/smartphone';
   import Trash2 from '@lucide/svelte/icons/trash-2';
+  import Unplug from '@lucide/svelte/icons/unplug';
   import { isMachineConnected, machineDirectoryStore } from '@/entities/machine';
+  import { providerOpsStore } from '@/entities/provider';
   import {
     cancelMachineUpdates,
     checkMachineUpdates,
@@ -28,6 +30,7 @@
   import { createAbortScope, presentError } from '@/shared/lib';
   import { Button } from '@/shared/ui/button';
   import { Chip } from '@/shared/ui/chip';
+  import * as DropdownMenu from '@/shared/ui/dropdown-menu';
   import { EmptyState } from '@/shared/ui/empty-state';
   import { Switch } from '@/shared/ui/switch';
   import { WorkingSpinner } from '@/shared/ui/working-spinner';
@@ -36,21 +39,29 @@
     canInstallRemoteBackend,
     hasRemoteUpdatesBehind,
     presentMachineStatus,
-    remoteUpdateButtonLabel
+    remoteUpdateButtonLabel,
+    shouldClearMachineStatusNotice,
+    type MachineStatusNotice,
+    type MachineUpdateSnapshot
   } from '../model/remoteMachineEdits';
   import type { PhoneTarget } from '../model/phonePairing';
   import PairPhonePanel from './PairPhonePanel.svelte';
+  import RemoteUninstallModal from './RemoteUninstallModal.svelte';
+  import ResetUnrecognizedInstallModal from './ResetUnrecognizedInstallModal.svelte';
 
   const scope = createAbortScope();
   $effect(() => untrack(() => () => scope.dispose()));
 
-  let openMenuFor = $state<string | null>(null);
   let confirmingRemove = $state<string | null>(null);
+  let confirmingResetUnrecognized = $state<string | null>(null);
+  let uninstallingMachine = $state<string | null>(null);
   let busyKey = $state<string | null>(null);
-  let statusNotice = $state<{ about: string | null; text: string } | null>(null);
+  let statusNotice = $state<MachineStatusNotice | null>(null);
   let errorNotice = $state<{ about: string | null; text: string } | null>(null);
   let pairingTarget = $state<PhoneTarget | null>(null);
+  let previousMachineUpdateState = new Map<string, MachineUpdateSnapshot>();
 
+  const localLabel = $derived(providerOpsStore.localMachineLabel);
   const remoteMachines = $derived(
     machineDirectoryStore.list.filter(
       (machine) => !machine.local && machine.kind !== 'local' && Boolean(machine.name)
@@ -59,17 +70,39 @@
   const connectedRemotes = $derived(remoteMachines.filter(isMachineConnected));
   const phoneTargets = $derived<PhoneTarget[]>([
     ...connectedRemotes.map((machine) => ({ name: machine.name, machine: machine.name })),
-    { name: 'This Mac' }
+    { name: localLabel }
   ]);
-  const defaultPhoneTarget = $derived<PhoneTarget>(phoneTargets[0] ?? { name: 'This Mac' });
+  const defaultPhoneTarget = $derived<PhoneTarget>(phoneTargets[0] ?? { name: localLabel });
   const isBusy = $derived(busyKey !== null);
+
+  // Clear stale "Started installing/updating" notices as soon as backend progress/failure/completion arrives.
+  $effect(() => {
+    const notice = statusNotice;
+    const nextMap = new Map<string, MachineUpdateSnapshot>();
+    for (const machine of remoteMachines) {
+      const prev = previousMachineUpdateState.get(machine.name);
+      nextMap.set(machine.name, {
+        updating: Boolean(machine.updating),
+        updateNote: machine.updateNote ?? null
+      });
+      if (shouldClearMachineStatusNotice(notice, machine, prev)) {
+        untrack(() => {
+          if (statusNotice?.about === machine.name) {
+            statusNotice = null;
+          }
+        });
+      }
+    }
+    previousMachineUpdateState = nextMap;
+  });
 
   async function runRowAction(
     key: string,
     machineName: string,
     action: (signal: AbortSignal) => Promise<void>,
     successMessage: string,
-    failurePrefix: string
+    failurePrefix: string,
+    noticeKind: 'info' | 'install_started' | 'update_started' = 'info'
   ): Promise<void> {
     if (busyKey !== null) return;
     const signal = scope.next();
@@ -79,7 +112,7 @@
     try {
       await action(signal);
       if (signal.aborted) return;
-      statusNotice = { about: machineName, text: successMessage };
+      statusNotice = { about: machineName, text: successMessage, kind: noticeKind };
     } catch (err) {
       if (signal.aborted || isSocketAbort(err)) return;
       errorNotice = { about: machineName, text: `${failurePrefix}: ${presentError(err).summary}` };
@@ -95,8 +128,13 @@
         machineName,
         async (signal) => {
           const result = await connectMachine(machineName, { signal });
-          if (!isMachineConnected(result) && result.reason) {
-            throw new Error(result.reason);
+          if (!isMachineConnected(result)) {
+            if (result.reasonCode === 'host_not_installed') {
+              throw new Error(`Assembly isn't installed on ${machineName} yet — click Install Assembly.`);
+            }
+            if (result.reason) {
+              throw new Error(result.reason);
+            }
           }
         },
         `Connected to ${machineName}.`,
@@ -116,7 +154,6 @@
   }
 
   async function handleCheckUpdates(machineName: string): Promise<void> {
-    openMenuFor = null;
     await runRowAction(
       `check:${machineName}`,
       machineName,
@@ -128,21 +165,26 @@
     );
   }
 
-  async function handleInstall(machineName: string): Promise<void> {
-    openMenuFor = null;
+  async function handleInstall(machineName: string, resetUnrecognized = false): Promise<void> {
     await runRowAction(
       `install:${machineName}`,
       machineName,
       async (signal) => {
-        await installMachineUpdate(machineName, { signal });
+        try {
+          await installMachineUpdate(machineName, { resetUnrecognized, signal });
+        } finally {
+          confirmingResetUnrecognized = null;
+        }
       },
-      `Started installing Assembly on ${machineName}.`,
-      `Couldn't install Assembly on ${machineName}`
+      resetUnrecognized
+        ? `Wiping ~/assembly-host and reinstalling Assembly on ${machineName}…`
+        : `Started installing Assembly on ${machineName}.`,
+      `Couldn't install Assembly on ${machineName}`,
+      'install_started'
     );
   }
 
   async function handleUpdateBehind(machineName: string): Promise<void> {
-    openMenuFor = null;
     await runRowAction(
       `update:${machineName}`,
       machineName,
@@ -150,7 +192,8 @@
         await startMachineUpdates({ machine: machineName, signal });
       },
       `Started updating ${machineName}.`,
-      `Couldn't update ${machineName}`
+      `Couldn't update ${machineName}`,
+      'update_started'
     );
   }
 
@@ -159,7 +202,7 @@
       `cancel-update:${machineName}`,
       machineName,
       async (signal) => {
-        await cancelMachineUpdates({ signal });
+        await cancelMachineUpdates({ machine: machineName, signal });
       },
       `Cancelled update on ${machineName}.`,
       `Couldn't cancel update`
@@ -180,19 +223,8 @@
   }
 </script>
 
-<svelte:window
-  onkeydown={(event) => {
-    if (openMenuFor && event.key === 'Escape') {
-      openMenuFor = null;
-    }
-  }}
-  onpointerdown={() => {
-    if (openMenuFor) openMenuFor = null;
-  }}
-/>
-
 <div class="flex flex-col divide-y divide-border/70" data-testid="remote-connections-panel">
-  <!-- This Mac -->
+  <!-- Local computer -->
   <div class="flex flex-wrap items-center justify-between gap-2 p-4" data-testid="local-machine-row">
     <div class="flex min-w-0 flex-1 items-center gap-3">
       <span class="bg-secondary inline-flex size-8 shrink-0 items-center justify-center rounded-lg">
@@ -200,7 +232,7 @@
       </span>
       <div class="flex min-w-0 flex-col gap-0.5">
         <div class="flex items-center gap-2">
-          <h4 class="text-[13.5px] font-semibold">This Mac</h4>
+          <h4 class="text-[13.5px] font-semibold">{localLabel}</h4>
           <Chip tone="good">Local</Chip>
         </div>
         <p class="text-muted-foreground text-[12px]">
@@ -220,11 +252,11 @@
         <div class="flex items-center gap-2">
           <h4 class="text-[13.5px] font-semibold">Phone</h4>
           <Chip tone="neutral">
-            {connectedRemotes.length > 0 ? `Routes via ${defaultPhoneTarget.name}` : 'Routes via This Mac'}
+            {connectedRemotes.length > 0 ? `Routes via ${defaultPhoneTarget.name}` : `Routes via ${localLabel}`}
           </Chip>
         </div>
         <p class="text-muted-foreground text-[12px]">
-          Stay connected to builds and answer prompts on mobile. Pairs with your remote host when available so remote sessions keep running even if your Mac sleeps.
+          Stay connected to builds and answer prompts on mobile. Pairs with your remote host when available so remote sessions keep running even if your computer sleeps.
         </p>
       </div>
     </div>
@@ -332,59 +364,62 @@
                   onCheckedChange={(next) => void handleToggleConnect(machine.name, next)}
                 />
 
-                <!-- Overflow ⋯ menu -->
-                <div class="relative" role="group" onpointerdown={(event) => event.stopPropagation()}>
-                  <button
-                    type="button"
+                <!-- Overflow ⋯ menu (consistent across connected & offline remotes) -->
+                <DropdownMenu.Root>
+                  <DropdownMenu.Trigger
                     class="text-muted-foreground hover:bg-accent/60 hover:text-foreground inline-flex size-7 items-center justify-center rounded-lg transition-colors"
                     aria-label={`More actions for ${machine.name}`}
-                    aria-expanded={openMenuFor === machine.name}
-                    onclick={() => (openMenuFor = openMenuFor === machine.name ? null : machine.name)}
+                    data-testid={`remote-more-btn-${machine.name}`}
                   >
                     <MoreHorizontal class="size-4" aria-hidden="true" />
-                  </button>
-
-                  {#if openMenuFor === machine.name}
-                    <div
-                      class="border-border bg-popover absolute right-0 top-[calc(100%+4px)] z-50 flex min-w-[172px] flex-col gap-0.5 rounded-lg border p-1 shadow-lg"
-                      role="menu"
-                    >
-                      <button
-                        type="button"
-                        role="menuitem"
-                        class="hover:bg-accent flex items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[12px]"
+                  </DropdownMenu.Trigger>
+                  <DropdownMenu.Content align="end" class="w-auto min-w-[230px]">
+                    {#if connected}
+                      <DropdownMenu.Item
                         disabled={isBusy || machine.updating}
-                        onclick={() => void handleCheckUpdates(machine.name)}
+                        onSelect={() => void handleCheckUpdates(machine.name)}
                       >
-                        <RefreshCw class="size-3.5" aria-hidden="true" />Check remote updates
-                      </button>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        class="hover:bg-accent flex items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[12px]"
-                        onclick={() => {
-                          openMenuFor = null;
-                          addMachineModalStore.open(machine.name);
-                        }}
+                        <RefreshCw class="size-3.5" aria-hidden="true" />Check for updates
+                      </DropdownMenu.Item>
+                    {:else}
+                      <DropdownMenu.Item
+                        disabled={isBusy || machine.updating}
+                        onSelect={() => void handleToggleConnect(machine.name, true)}
                       >
-                        <Pencil class="size-3.5" aria-hidden="true" />Edit connection
-                      </button>
-                      <div class="bg-border/70 my-1 h-px"></div>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        class="text-destructive hover:bg-destructive/15 flex items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[12px]"
-                        onclick={() => {
-                          openMenuFor = null;
-                          confirmingRemove = confirmingRemove === machine.name ? null : machine.name;
-                          errorNotice = null;
-                        }}
+                        <RefreshCw class="size-3.5" aria-hidden="true" />Check connection
+                      </DropdownMenu.Item>
+                    {/if}
+                    <DropdownMenu.Item onSelect={() => addMachineModalStore.open(machine.name)}>
+                      <Pencil class="size-3.5" aria-hidden="true" />Edit connection
+                    </DropdownMenu.Item>
+                    {#if connected}
+                      <DropdownMenu.Item
+                        disabled={isBusy}
+                        onSelect={() => void handleToggleConnect(machine.name, false)}
                       >
-                        <Trash2 class="size-3.5" aria-hidden="true" />Remove
-                      </button>
-                    </div>
-                  {/if}
-                </div>
+                        <Unplug class="size-3.5" aria-hidden="true" />Disconnect
+                      </DropdownMenu.Item>
+                    {/if}
+                    <DropdownMenu.Separator />
+                    <DropdownMenu.Item
+                      variant="destructive"
+                      onSelect={() => {
+                        errorNotice = null;
+                        uninstallingMachine = machine.name;
+                      }}
+                    >
+                      <Trash2 class="size-3.5" aria-hidden="true" />Uninstall Assembly from Remote…
+                    </DropdownMenu.Item>
+                    <DropdownMenu.Item
+                      onSelect={() => {
+                        confirmingRemove = confirmingRemove === machine.name ? null : machine.name;
+                        errorNotice = null;
+                      }}
+                    >
+                      <Trash2 class="size-3.5" aria-hidden="true" />Remove machine from list only
+                    </DropdownMenu.Item>
+                  </DropdownMenu.Content>
+                </DropdownMenu.Root>
               </div>
             </div>
 
@@ -397,9 +432,26 @@
               </div>
             {/if}
             {#if machine.updateNote || machine.restartNote}
-              <p class="text-[12px] text-[var(--color-text-2)]">
-                {machine.updateNote ?? machine.restartNote}
-              </p>
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <p
+                  class="text-[12px] {machine.updateErrorReason
+                    ? 'text-destructive'
+                    : 'text-[var(--color-text-2)]'}"
+                >
+                  {machine.updateNote ?? machine.restartNote}
+                </p>
+                {#if !machine.updating && machine.updateErrorReason === 'install_unrecognized'}
+                  <Button
+                    variant="destructive"
+                    size="xs"
+                    disabled={isBusy}
+                    onclick={() => (confirmingResetUnrecognized = machine.name)}
+                    data-testid={`wipe-reinstall-btn-${machine.name}`}
+                  >
+                    Wipe ~/assembly-host &amp; Reinstall…
+                  </Button>
+                {/if}
+              </div>
             {/if}
 
             {#if confirmingRemove === machine.name}
@@ -407,9 +459,9 @@
                 class="border-destructive/40 bg-destructive/10 flex flex-col gap-2 rounded-md border p-2.5"
                 role="alert"
               >
-                <p class="text-[12px] font-medium">Remove {machine.name}?</p>
+                <p class="text-[12px] font-medium">Remove {machine.name} from Assembly list?</p>
                 <p class="text-muted-foreground text-[12px] leading-[1.4]">
-                  Assembly will forget this connection and clear its local cached history. The remote
+                  Assembly will forget this connection locally and clear its local cached history. The remote
                   computer itself is untouched.
                 </p>
                 <div class="flex items-center justify-end gap-2">
@@ -447,6 +499,9 @@
         {/each}
       </div>
     {/if}
+    {#if statusNotice && statusNotice.about && !remoteMachines.some((m) => m.name === statusNotice?.about)}
+      <p class="text-muted-foreground text-[12px]" role="status">{statusNotice.text}</p>
+    {/if}
   </div>
 </div>
 
@@ -455,4 +510,23 @@
   targets={phoneTargets}
   onSelectTarget={(next) => (pairingTarget = next)}
   onClose={() => (pairingTarget = null)}
+/>
+
+<RemoteUninstallModal
+  machineName={uninstallingMachine}
+  onClose={() => (uninstallingMachine = null)}
+  onCompleted={(summary) => {
+    statusNotice = { about: uninstallingMachine, text: summary, kind: 'info' };
+  }}
+/>
+
+<ResetUnrecognizedInstallModal
+  machineName={confirmingResetUnrecognized}
+  busy={isBusy}
+  onCancel={() => (confirmingResetUnrecognized = null)}
+  onConfirm={() => {
+    if (confirmingResetUnrecognized) {
+      void handleInstall(confirmingResetUnrecognized, true);
+    }
+  }}
 />

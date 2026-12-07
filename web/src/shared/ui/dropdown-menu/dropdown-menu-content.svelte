@@ -24,11 +24,9 @@
 		{sideOffset}
 		{align}
 		class={cn(
-			// The sheet grows out of the control that opened it: bits-ui puts the
-			// anchor corner in `--bits-floating-transform-origin`, so the scale and
-			// fade below run from that corner rather than from the middle. Surface,
-			// corner and padding all come from the shared menu tokens.
-			"next-shell data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 data-closed:zoom-out-95 data-open:zoom-in-95 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 origin-(--bits-floating-transform-origin) ring-[var(--color-border)] bg-[var(--menu-sheet-surface)] text-[var(--color-text)] min-w-32 rounded-[var(--menu-sheet-radius)] p-[var(--menu-sheet-inset)] shadow-[var(--shadow-lg)] ring-1 duration-100 data-[side=inline-start]:slide-in-from-right-2 data-[side=inline-end]:slide-in-from-left-2 z-[250] w-(--bits-dropdown-menu-anchor-width) overflow-x-hidden overflow-y-auto outline-none data-closed:overflow-hidden",
+			// The floating sheet uses a solid opaque surface above Settings (`z-[350]`) without
+			// opacity fade-in delay so underlying inputs or controls never bleed through on open.
+			"next-shell origin-(--bits-floating-transform-origin) ring-[var(--color-field-border)] bg-[var(--menu-sheet-surface,#23262d)] text-[var(--color-text)] min-w-32 rounded-[var(--menu-sheet-radius)] p-[var(--menu-sheet-inset)] shadow-[var(--shadow-lg)] ring-1 opacity-100 data-[side=bottom]:translate-y-0 z-[350] w-(--bits-dropdown-menu-anchor-width) overflow-x-hidden overflow-y-auto outline-none data-closed:overflow-hidden",
 			className
 		)}
 		{...restProps}

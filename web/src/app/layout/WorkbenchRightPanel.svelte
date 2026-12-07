@@ -12,7 +12,9 @@
     Terminal,
     X
   } from '@lucide/svelte';
-  import { OtherProjectPicker } from '@/features/other-project-picker';
+  import { untrack } from 'svelte';
+  import { agentCwdStore, sessionSelectionStore } from '@/entities/session';
+  import { WorkspaceTargetStrip } from '@/features/other-project-picker';
   import { isCodeEditorPathDirty } from '@/pages/code-editor';
   import { FileExplorerPage } from '@/pages/file-explorer';
   import { NotionTasksPage } from '@/pages/notion-tasks';
@@ -30,7 +32,7 @@
   } from '@/pages/workflows';
   import { WorktreesPage } from '@/pages/worktrees';
   import { engineStreamStore } from '@/shared/api';
-  import { hasNativeHostIpc } from '@/shared/native-host';
+  import { hasNativeHostIpc, openNativeNewSession } from '@/shared/native-host';
   import {
     RIGHT_CORE_TABS,
     RIGHT_OVERFLOW_TABS,
@@ -70,9 +72,41 @@
     (RIGHT_OVERFLOW_TABS as readonly string[]).includes(workbenchNavigationStore.activeRightTab)
   );
 
+  const panelVisible = $derived(
+    workbenchNavigationStore.rightPanelOpen &&
+      workbenchNavigationStore.fullFrameScreen !== 'settings'
+  );
+
   const isNativeFilesHost = $derived(
     workbenchNavigationStore.activeRightTab === 'file-explorer' && hasNativeHostIpc()
   );
+
+  const showWorkspaceTargetStrip = $derived(
+    workbenchNavigationStore.activeRightTab === 'file-explorer' ||
+      workbenchNavigationStore.activeRightTab === 'source-control' ||
+      workbenchNavigationStore.activeRightTab === 'worktrees' ||
+      workbenchNavigationStore.activeRightTab === 'terminal'
+  );
+
+  $effect(() =>
+    untrack(() => {
+      const stopAgentCwd = agentCwdStore.acquire();
+      return () => {
+        stopAgentCwd();
+      };
+    })
+  );
+
+  $effect(() => {
+    const selectedId = sessionSelectionStore.selectedId;
+    untrack(() => {
+      agentCwdStore.syncActiveSession(selectedId);
+    });
+  });
+
+  function handleNewSessionFromStrip(projectId: string, folder: string, _machine: string): void {
+    openNativeNewSession(projectId, folder);
+  }
 </script>
 
 <svelte:window
@@ -162,25 +196,26 @@
     </div>
   </div>
 
-  {#if workbenchNavigationStore.activeRightTab === 'file-explorer' || workbenchNavigationStore.activeRightTab === 'source-control'}
-    <div class="right-picker-bar">
-      <OtherProjectPicker />
-    </div>
+  {#if showWorkspaceTargetStrip}
+    <WorkspaceTargetStrip
+      activeTab={workbenchNavigationStore.activeRightTab}
+      onNewSessionHere={handleNewSessionFromStrip}
+    />
   {/if}
 
   <div class="right-body" class:native-files-host={isNativeFilesHost}>
     {#if workbenchNavigationStore.activeRightTab === 'file-explorer'}
       <FileExplorerPage
-        visible={workbenchNavigationStore.rightPanelOpen}
+        visible={panelVisible}
         isPathDirty={isCodeEditorPathDirty}
       />
     {:else if workbenchNavigationStore.activeRightTab === 'source-control'}
-      <SourceControlPage visible={workbenchNavigationStore.rightPanelOpen} />
+      <SourceControlPage visible={panelVisible} />
     {:else if workbenchNavigationStore.activeRightTab === 'notion-tasks'}
       <NotionTasksPage />
     {:else if workbenchNavigationStore.activeRightTab === 'agents'}
       <AgentsPage
-        visible={workbenchNavigationStore.rightPanelOpen}
+        visible={panelVisible}
         {inboxWaitingStepCount}
         onShowRunMessages={showRunMessages}
         onOpenWorkflows={() => workbenchNavigationStore.openFullFrame('workflows')}
@@ -208,9 +243,9 @@
     {:else if workbenchNavigationStore.activeRightTab === 'project-actions'}
       <ProjectActionsPage />
     {:else if workbenchNavigationStore.activeRightTab === 'session-context'}
-      <SessionContextPage visible={workbenchNavigationStore.rightPanelOpen} />
+      <SessionContextPage visible={panelVisible} />
     {:else if workbenchNavigationStore.activeRightTab === 'session-history'}
-      <SessionHistoryPage visible={workbenchNavigationStore.rightPanelOpen} />
+      <SessionHistoryPage visible={panelVisible} />
     {:else}
       <div class="empty-hint">
         <strong>{workbenchNavigationStore.activeRightTab}</strong>
@@ -319,12 +354,6 @@
   .menu-item:hover,
   .menu-item.selected {
     background: var(--color-selected);
-  }
-
-  .right-picker-bar {
-    flex-shrink: 0;
-    padding: 6px 8px 0;
-    background: var(--color-surface);
   }
 
   .right-body {

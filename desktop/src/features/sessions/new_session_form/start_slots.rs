@@ -2,8 +2,10 @@
 //! and where it works directly under the box. They only present the form's pickers; what a pick does stays in the form.
 
 use super::{NewSessionForm, Rc};
-use crate::core::state::machines::Machines;
+use crate::core::state::machines::{Machines, THIS_MACHINE};
 use crate::core::theme::text::{TextRole, TextRoleExt as _};
+use crate::core::ui::access::control_ids::{composer as composer_ids, new_session as ids};
+use crate::core::ui::access::{Control as _, ExposedElement as _};
 use crate::features::session::composer::composer_view::StartSlots;
 use crate::features::session::composer::config_pills::{ConfigPills, OnSelect};
 use gpui_kit::assets::IconName as Glyph;
@@ -48,55 +50,96 @@ impl NewSessionForm {
     }
 }
 
+pub(super) fn empty_agent_menu_label(machine: Option<&str>) -> String {
+    match machine.filter(|name| !name.is_empty()) {
+        Some(remote) => format!("No providers installed on {remote} — Install in Settings…"),
+        None => "Set up an AI provider…".to_string(),
+    }
+}
+
 fn agent_picker(form: Entity<NewSessionForm>, cx: &App) -> AnyElement {
     let read = form.read(cx);
     let name = read.agent_name().unwrap_or("Agent").to_string();
     let agents = read.agents.clone();
     let picked = read.agent.clone();
     let held = read.attempt.is_some();
-    let sign_in = read.machine.is_none().then(|| read.sign_in_target());
+    let loading = read.loading;
+    let machine = read.machine.clone();
+    let sign_in = (!agents.is_empty() && read.machine.is_none()).then(|| read.sign_in_target());
     let can_sign_in = !read.starting && !held;
     let form = form.downgrade();
-    Button::new("new:agent")
-        .ghost()
-        .xsmall()
-        .label(name)
-        .dropdown_caret(true)
-        .disabled(held)
-        .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, _| {
-            menu = menu.min_w(px(230.)).label("Which agent runs this");
-            if agents.is_empty() {
-                menu = menu.item(
-                    PopupMenuItem::new("No enabled providers (enable in Settings)").disabled(true),
-                );
-            }
-            for agent in agents.clone() {
-                let form = form.clone();
-                let id = agent.id.clone();
-                menu = menu.item(
-                    PopupMenuItem::new(agent.name.clone())
-                        .checked(picked.as_deref() == Some(&agent.id))
-                        .on_click(move |_, _, cx| {
-                            _ = form.update(cx, |form, cx| form.pick_agent(&id, cx));
-                        }),
-                );
-            }
-            if let Some(target) = sign_in.clone() {
-                let form = form.clone();
-                let usable = target.is_some() && can_sign_in;
-                menu = menu.separator().item(
-                    PopupMenuItem::new("Sign in").disabled(!usable).on_click(
-                        move |_, window, cx| {
-                            if let Some(target) = target.clone() {
-                                _ = form
-                                    .update(cx, |form, cx| form.open_sign_in(target, window, cx));
-                            }
-                        },
-                    ),
-                );
-            }
-            menu
-        })
+    div()
+        .debug_selector(|| "new:agent".into())
+        .child(
+            Button::new("new:agent")
+                .control(ids::AGENT, "Choose provider")
+                .ghost()
+                .xsmall()
+                .label(name)
+                .dropdown_caret(true)
+                .disabled(held)
+                .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, _| {
+                    menu = menu
+                        .min_w(px(230.))
+                        .max_w(px(420.))
+                        .label("Which agent runs this");
+                    if agents.is_empty() {
+                        if loading {
+                            menu =
+                                menu.item(PopupMenuItem::new("Loading providers…").disabled(true));
+                        } else {
+                            let label = empty_agent_menu_label(machine.as_deref());
+                            menu = menu.item(
+                                PopupMenuItem::element(move |_, _| {
+                                    div()
+                                        .id("new:setup-agent")
+                                        .w_full()
+                                        .exposed(
+                                            Role::Button,
+                                            composer_ids::OPEN_PROVIDER_SETTINGS,
+                                            label.clone(),
+                                        )
+                                        .debug_selector(|| "new:setup-agent".into())
+                                        .child(label.clone())
+                                })
+                                .icon(Icon::new(Glyph::Plus))
+                                .on_click(|_, _, cx| {
+                                    crate::features::shell::hybrid_frame::push_open_settings(
+                                        "plugins", cx,
+                                    );
+                                }),
+                            );
+                        }
+                    }
+                    for agent in agents.clone() {
+                        let form = form.clone();
+                        let id = agent.id.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(agent.name.clone())
+                                .checked(picked.as_deref() == Some(&agent.id))
+                                .on_click(move |_, _, cx| {
+                                    _ = form.update(cx, |form, cx| form.pick_agent(&id, cx));
+                                }),
+                        );
+                    }
+                    if let Some(target) = sign_in.clone() {
+                        let form = form.clone();
+                        let usable = target.is_some() && can_sign_in;
+                        menu = menu.separator().item(
+                            PopupMenuItem::new("Sign in").disabled(!usable).on_click(
+                                move |_, window, cx| {
+                                    if let Some(target) = target.clone() {
+                                        _ = form.update(cx, |form, cx| {
+                                            form.open_sign_in(target, window, cx)
+                                        });
+                                    }
+                                },
+                            ),
+                        );
+                    }
+                    menu
+                }),
+        )
         .into_any_element()
 }
 
@@ -130,22 +173,51 @@ fn settings(form: Entity<NewSessionForm>, compact: bool, cx: &App) -> AnyElement
     .into_any_element()
 }
 
-/// A project already says where it lives, so only a remote one's machine shows; with no project the place is a choice.
+/// A project already says where it lives, so only a remote one's machine (and any linked worktree
+/// override) shows; with no project the place is a choice.
 fn place_picker(form: Entity<NewSessionForm>, cx: &App) -> AnyElement {
     let read = form.read(cx);
     let here = read.machine.clone();
-    if read.selected_project.is_some() {
+    if let Some(project) = &read.selected_project {
         let muted = cx.theme().muted_foreground;
-        return match here {
-            Some(machine) => h_flex()
-                .gap(px(6.))
-                .text_role(TextRole::Meta, cx)
-                .text_color(muted)
-                .child(Icon::new(Glyph::Cloud).size(px(14.)))
-                .child(machine)
-                .into_any_element(),
-            None => Empty.into_any_element(),
-        };
+        let worktree_label = read
+            .preferred_folder
+            .as_deref()
+            .map(str::trim)
+            .filter(|path| !path.is_empty() && *path != project.root_path)
+            .map(|path| {
+                let trimmed = path.trim_end_matches(['/', '\\']);
+                trimmed
+                    .rsplit(['/', '\\'])
+                    .next()
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or(path)
+                    .to_string()
+            });
+        if here.is_none() && worktree_label.is_none() {
+            return Empty.into_any_element();
+        }
+        let mut row = h_flex()
+            .gap(px(10.))
+            .text_role(TextRole::Meta, cx)
+            .text_color(muted);
+        if let Some(machine) = here {
+            row = row.child(
+                h_flex()
+                    .gap(px(5.))
+                    .child(Icon::new(Glyph::Cloud).size(px(14.)))
+                    .child(machine),
+            );
+        }
+        if let Some(worktree) = worktree_label {
+            row = row.child(
+                h_flex()
+                    .gap(px(5.))
+                    .child(Icon::new(Glyph::GitBranch).size(px(13.)))
+                    .child(worktree),
+            );
+        }
+        return row.into_any_element();
     }
     let machines: Vec<String> = Machines::try_global(cx)
         .map(|machines| {
@@ -155,7 +227,7 @@ fn place_picker(form: Entity<NewSessionForm>, cx: &App) -> AnyElement {
         })
         .unwrap_or_default();
     let held = read.attempt.is_some();
-    let words = here.clone().unwrap_or_else(|| THIS_COMPUTER.to_string());
+    let words = here.clone().unwrap_or_else(|| THIS_MACHINE.to_string());
     let glyph = if here.is_some() {
         Glyph::Cloud
     } else {
@@ -163,6 +235,7 @@ fn place_picker(form: Entity<NewSessionForm>, cx: &App) -> AnyElement {
     };
     let form = form.downgrade();
     Button::new("new:place")
+        .control(ids::PLACE, "Choose machine")
         .ghost()
         .xsmall()
         .icon(glyph)
@@ -174,7 +247,7 @@ fn place_picker(form: Entity<NewSessionForm>, cx: &App) -> AnyElement {
             for machine in std::iter::once(None).chain(machines.iter().cloned().map(Some)) {
                 let (glyph, words) = match &machine {
                     Some(name) => (Glyph::Cloud, name.clone()),
-                    None => (Glyph::Monitor, THIS_COMPUTER.to_string()),
+                    None => (Glyph::Monitor, THIS_MACHINE.to_string()),
                 };
                 let checked = here == machine;
                 let form = form.clone();
@@ -192,4 +265,6 @@ fn place_picker(form: Entity<NewSessionForm>, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-const THIS_COMPUTER: &str = "This computer";
+#[cfg(test)]
+#[path = "start_slots_tests.rs"]
+mod tests;

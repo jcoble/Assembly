@@ -184,6 +184,64 @@ public sealed class SignInRunnerTests
         Assert.Equal(SignInEnd.SignedIn, await work.WaitAsync(Limit));
     }
 
+    [Fact]
+    public async Task Terminal_sign_in_injects_cli_executable_var_and_strips_remote_browser_env_for_claude()
+    {
+        var sourceEnv = new Dictionary<string, string>
+        {
+            ["CAPTURED"] = "kept",
+            ["NO_BROWSER"] = "1",
+            ["SSH_CONNECTION"] = "10.0.0.1 22 10.0.0.2 54321",
+            ["SSH_CLIENT"] = "10.0.0.1 54321 22",
+            ["SSH_TTY"] = "/dev/pts/1",
+            ["CLAUDE_CODE_REMOTE"] = "true"
+        };
+        var descriptor = new AgentDescriptor("claude", "Claude", "/configured/claude-acp", ["base"], sourceEnv, Cli: "/usr/local/bin/claude", VendorFamily: "claude");
+        var launcher = new Launcher { CanRunTerminalAuthentication = true };
+        var terminals = new Terminals();
+        await using var session = await Runner(launcher, terminals).StartAsync(descriptor, "cli", "operation", default);
+        var work = session.Completion;
+        var discovery = await launcher.Next();
+        await Initialize(discovery, TerminalMethod);
+        var start = await terminals.Started.Reader.ReadAsync().AsTask().WaitAsync(Limit);
+        Assert.Equal("/usr/local/bin/claude", start.Env["CLAUDE_CODE_EXECUTABLE"]);
+        Assert.Equal("kept", start.Env["CAPTURED"]);
+        Assert.False(start.Env.ContainsKey("NO_BROWSER"));
+        Assert.False(start.Env.ContainsKey("SSH_CONNECTION"));
+        Assert.False(start.Env.ContainsKey("SSH_CLIENT"));
+        Assert.False(start.Env.ContainsKey("SSH_TTY"));
+        Assert.False(start.Env.ContainsKey("CLAUDE_CODE_REMOTE"));
+        terminals.End(3);
+        Assert.Equal(SignInEnd.Refused, await work.WaitAsync(Limit));
+    }
+
+    [Theory]
+    [InlineData("none", SignInEnd.Refused)]
+    [InlineData("account", SignInEnd.SignedIn)]
+    public async Task Terminal_verification_consults_cli_auth_status_when_new_session_omits_update(string cliKind, SignInEnd expected)
+    {
+        var launcher = new Launcher
+        {
+            CanRunTerminalAuthentication = true,
+            CliAuthStatus = new AuthStatus(cliKind, null)
+        };
+        var terminals = new Terminals();
+        await using var session = await Runner(launcher, terminals).StartAsync(Descriptor(), "cli", "operation", default);
+        var work = session.Completion;
+        await Initialize(await launcher.Next(), TerminalMethod);
+        await terminals.Started.Reader.ReadAsync().AsTask().WaitAsync(Limit);
+        terminals.End(0);
+        var verification = await launcher.Next();
+        await Initialize(verification, TerminalMethod);
+        var probe = await verification.Agent.ReadAsync();
+        await verification.Agent.ReplyAsync(probe, """{"sessionId":"verify-probe"}""");
+        var close = await verification.Agent.ReadAsync();
+        Assert.Equal("session/close", Method(close));
+        await verification.Agent.ReplyAsync(close, "{}");
+        Assert.Equal(expected, await work.WaitAsync(Limit));
+        Assert.Equal(1, launcher.CliAuthChecks);
+    }
+
     [Theory]
     [InlineData(-32800, SignInEnd.Cancelled)]
     [InlineData(-32603, SignInEnd.Refused)]
@@ -302,6 +360,60 @@ public sealed class SignInRunnerTests
         Assert.DoesNotContain("PRIVATE_CANARY", log.ToString());
     }
 
+    [Fact]
+    public async Task Terminal_osc8_hyperlink_with_bel_extracts_single_clean_url_with_wide_pty()
+    {
+        var board = new ChallengeBoard();
+        var changes = Channel.CreateUnbounded<string>();
+        board.Changed += id => changes.Writer.TryWrite(id);
+        var launcher = new Launcher { CanRunTerminalAuthentication = true };
+        var terminals = new Terminals();
+        await using var session = await Runner(launcher, terminals, board).StartAsync(Descriptor(), "cli", "operation", default);
+        var work = session.Completion;
+        await Initialize(await launcher.Next(), TerminalMethod);
+        var start = await terminals.Started.Reader.ReadAsync().AsTask().WaitAsync(Limit);
+        Assert.True(start.Cols >= 512);
+        const string expected = "https://claude.ai/oauth/authorize?z-OkNHq05GxQ258oFWb_DDTC8nbjtINxkbOeO3d4D4QKg";
+        terminals.Emit($"Opening browser to sign in...\r\nIf the browser didn't open, visit:\r\n\u001b]8;;{expected}\u0007{expected}\u001b]8;;\u0007\r\nPaste code here > ");
+        await changes.Reader.ReadAsync().AsTask().WaitAsync(Limit);
+        var challenge = Assert.IsType<Challenge>(board.Current("operation"));
+        Assert.Equal(expected, challenge.Link!.OriginalString);
+        Assert.True(challenge.WantsCode);
+        await session.CancelAsync().WaitAsync(Limit);
+        Assert.Equal(SignInEnd.Cancelled, await work);
+    }
+
+    [Fact]
+    public async Task Headless_runner_prefers_device_method_and_forwards_url_elicitation_message()
+    {
+        var board = new ChallengeBoard();
+        var changes = Channel.CreateUnbounded<string>();
+        board.Changed += id => changes.Writer.TryWrite(id);
+        var launcher = new Launcher();
+        var runner = new SignInRunner(board, new Terminals(), launcher, "/probe", TimeProvider.System, TextWriter.Null, preferDeviceMethod: true);
+        await using var session = await runner.StartAsync(Descriptor(), null, "operation", default);
+        var work = session.Completion;
+        var link = await launcher.Next();
+        await Initialize(link, """[{"methodId":"chat-gpt","name":"ChatGPT","type":"agent"},{"methodId":"chat-gpt-device-code","name":"ChatGPT (device code)","type":"agent"}]""");
+        var login = await link.Agent.ReadAsync();
+        Assert.Equal("chat-gpt-device-code", login.GetProperty("params").GetProperty("methodId").GetString());
+        const string deviceUrl = "https://auth.openai.com/codex/device";
+        const string deviceMessage = "Sign in to ChatGPT and enter this code: NJB3-MP3G0";
+        await link.Agent.SendAsync("{\"jsonrpc\":\"2.0\",\"id\":42,\"method\":\"elicitation/create\",\"params\":{\"mode\":\"url\",\"url\":" +
+            JsonSerializer.Serialize(deviceUrl) + ",\"message\":" + JsonSerializer.Serialize(deviceMessage) +
+            ",\"elicitationId\":\"dev-1\",\"requestId\":" + login.GetProperty("id").GetRawText() + "}}");
+        await changes.Reader.ReadAsync().AsTask().WaitAsync(Limit);
+        var challenge = Assert.IsType<Challenge>(board.Current("operation"));
+        Assert.Equal(deviceUrl, challenge.Link!.OriginalString);
+        Assert.Equal(deviceMessage, challenge.Message);
+        Assert.False(challenge.WantsCode);
+        await board.AcknowledgeUrlAsync("operation", challenge.Generation, deviceUrl, default);
+        var answer = await link.Agent.ReadAsync();
+        Assert.Equal("accept", answer.GetProperty("result").GetProperty("action").GetString());
+        await link.Agent.ReplyAsync(login, "{}");
+        Assert.Equal(SignInEnd.SignedIn, await work.WaitAsync(Limit));
+    }
+
     private static SignInRunner Runner(Launcher launcher, Terminals? terminals = null, ChallengeBoard? board = null) =>
         new(board ?? new(), terminals ?? new(), launcher, "/probe", TimeProvider.System, TextWriter.Null);
     private static string Method(JsonElement request) => request.GetProperty("method").GetString()!;
@@ -312,15 +424,22 @@ public sealed class SignInRunnerTests
         await link.Agent.ReplyAsync(request, "{\"protocolVersion\":2,\"capabilities\":{},\"authMethods\":" + methods + "}");
     }
 
-    private sealed class Launcher : IAgentLauncher
+    private sealed class Launcher : IAgentLauncher, ICliAuthStatusProvider
     {
         private readonly Channel<Link> _launched = Channel.CreateUnbounded<Link>();
         public bool CanRunTerminalAuthentication { get; init; }
+        public AuthStatus? CliAuthStatus { get; init; }
+        public int CliAuthChecks { get; private set; }
         public TaskCompletionSource? ReleaseLaunch { get; init; }
         public int LaunchCount { get; private set; }
         public List<(AgentDescriptor Descriptor, IReadOnlyDictionary<string, string> Environment)> Captured { get; } = [];
         public IReadOnlyList<AgentDescriptor> Agents => [Descriptor()];
         public Task<Link> Next() => _launched.Reader.ReadAsync().AsTask().WaitAsync(Limit);
+        public Task<AuthStatus?> CheckCliAuthStatusAsync(AgentDescriptor descriptor, IReadOnlyDictionary<string, string> environment, CancellationToken ct)
+        {
+            CliAuthChecks++;
+            return Task.FromResult(CliAuthStatus);
+        }
         public async Task<IAgentLink> LaunchSignInAsync(AgentDescriptor descriptor, IReadOnlyDictionary<string, string> environment,
             IPermissionPolicy policy, StageTimes stages, CancellationToken ct)
         {

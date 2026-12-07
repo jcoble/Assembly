@@ -86,10 +86,34 @@ public sealed class SignInRelayTests
             var consumed = await Assert.ThrowsAsync<CallFailed>(() => relay.AcknowledgeUrlAsync(h.Remote.Runtime.Machine,
                 "operation", generation, original, default));
             Assert.Equal("challenge_consumed", consumed.Reason);
+            Assert.Equal(original, board.Current("operation")!.Link!.OriginalString);
+            board.Clear("operation");
             Assert.Null(board.Current("operation"));
             Assert.Equal(0, h.Mac.Fixture.Count("engine_sign_in"));
             Assert.Equal(remoteOperations, h.Remote.Fixture.Count("engine_sign_in"));
             Assert.DoesNotContain(original, h.MirrorLog.ToString(), StringComparison.Ordinal);
+        }
+        finally { board.Clear("operation"); }
+    }
+
+    [Fact]
+    public async Task Challenge_relay_preserves_url_elicitation_message_without_logging_it()
+    {
+        var board = new ChallengeBoard();
+        await using var h = await Started(board);
+        await using var relay = new SignInRelay(h.Mac.Forwarder!, h.Connections, h.Mac.Runtime, h.Mac.Fixture.Db);
+        const string deviceUrl = "https://auth.openai.com/codex/device";
+        const string deviceMessage = "Sign in to ChatGPT and enter this code: RELAY-CODE9";
+        var consent = board.RequestUrlConsentAsync("operation", new Uri(deviceUrl), default, deviceMessage).AsTask();
+        try
+        {
+            var answer = (await relay.ChallengeAsync(h.Remote.Runtime.Machine, "operation", default))!.Value;
+            Assert.Equal(deviceUrl, answer.GetProperty("link").GetString());
+            Assert.Equal(deviceMessage, answer.GetProperty("message").GetString());
+            Assert.False(answer.GetProperty("wantsCode").GetBoolean());
+            Assert.DoesNotContain("RELAY-CODE9", h.MirrorLog.ToString(), StringComparison.Ordinal);
+            await relay.AcknowledgeUrlAsync(h.Remote.Runtime.Machine, "operation", answer.GetProperty("generation").GetInt64(), deviceUrl, default);
+            Assert.True(await consent.WaitAsync(Wait));
         }
         finally { board.Clear("operation"); }
     }

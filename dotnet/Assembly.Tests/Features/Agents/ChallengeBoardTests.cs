@@ -77,6 +77,31 @@ public sealed class ChallengeBoardTests
         Assert.Null(board.Current("op"));
     }
 
+    [Fact]
+    public async Task AcknowledgeUrl_preserves_device_code_and_link_until_clear_while_refusing_duplicates()
+    {
+        var board = new ChallengeBoard();
+        var uri = new Uri("https://auth.openai.com/codex/device");
+        const string message = "Sign in to ChatGPT and enter this code: NJB3-MP3G0";
+        var consent = board.RequestUrlConsentAsync("op", uri, default, message).AsTask();
+        var challenge = Assert.IsType<Challenge>(board.Current("op"));
+
+        await board.AcknowledgeUrlAsync("op", challenge.Generation, uri.OriginalString, default);
+        Assert.True(await consent);
+
+        var preserved = Assert.IsType<Challenge>(board.Current("op"));
+        Assert.Equal(challenge.Generation, preserved.Generation);
+        Assert.Equal(uri.OriginalString, preserved.Link!.OriginalString);
+        Assert.Equal(message, preserved.Message);
+
+        var duplicate = await Assert.ThrowsAsync<CallFailed>(() =>
+            board.AcknowledgeUrlAsync("op", challenge.Generation, uri.OriginalString, default));
+        Assert.Equal("challenge_consumed", duplicate.Reason);
+
+        board.Clear("op");
+        Assert.Null(board.Current("op"));
+    }
+
     private sealed class Input : IChallengeInput
     {
         public List<string> Codes { get; } = [];

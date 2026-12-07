@@ -56,6 +56,7 @@ internal sealed class ProviderImportFeature(
     internal const long MaxReadTailBytes = 4L * 1024 * 1024;
     internal const int MaxImportedEntries = 200;
     internal const int MaxEntryTextChars = 16 * 1024;
+    internal static readonly TimeSpan MirrorWaitTimeout = TimeSpan.FromSeconds(5);
 
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
@@ -105,13 +106,15 @@ internal sealed class ProviderImportFeature(
             : fileUpdatedMs;
         var resolvedTitle = NormalizeTitle(args.Title) ?? parsed.DerivedTitle ?? Path.GetFileName(Path.TrimEndingDirectorySeparator(cwd));
         var clientId = DeterministicClientId(descriptor.Id, args.NativeSessionId);
+        var siblingAgents = ProviderConversationDiscoveryFeature.SiblingAgentIds(launcher.Agents, descriptor);
 
-        return scope => CommitImport(scope, descriptor, args.NativeSessionId, cwd, resolvedTitle, clientId, parsed, latestActivityMs, call.Cancellation);
+        return scope => CommitImport(scope, descriptor, siblingAgents, args.NativeSessionId, cwd, resolvedTitle, clientId, parsed, latestActivityMs, call.Cancellation);
     }
 
     private ImportProviderConversationResult CommitImport(
         IWriteScope scope,
         AgentDescriptor descriptor,
+        HashSet<string> siblingAgents,
         string nativeSessionId,
         string cwd,
         string? title,
@@ -122,17 +125,26 @@ internal sealed class ProviderImportFeature(
     {
         ct.ThrowIfCancellationRequested();
 
-        var existing = scope.QueryFirst("""
-            SELECT session_id, CAST(title AS BLOB) FROM session_info
-            WHERE COALESCE(machine,'')='' AND agent=$agent AND acp_session_id=$native
-            LIMIT 1
-            """, r => (Id: r.Text(0), Title: r.IsNull(1) ? null : StrictUtf8.GetString(r.Blob(1))),
-            new SqlArg("$agent", descriptor.Id), new("$native", nativeSessionId));
-        if (existing.Id is not null)
-            return new ImportProviderConversationResult(existing.Id, 0, AlreadyExisted: true, existing.Title, "local");
+        var existingRows = scope.Query("""
+            SELECT session_id, agent, CAST(title AS BLOB) FROM session_info
+            WHERE COALESCE(machine,'')='' AND acp_session_id=$native
+            ORDER BY updated_at DESC
+            """, r => (Id: r.Text(0), Agent: r.Text(1), Title: r.IsNull(2) ? null : StrictUtf8.GetString(r.Blob(2))),
+            new SqlArg("$native", nativeSessionId));
+        foreach (var existing in existingRows)
+        {
+            if (siblingAgents.Contains(existing.Agent.Trim()))
+                return new ImportProviderConversationResult(existing.Id, 0, AlreadyExisted: true, existing.Title, "local");
+        }
 
-        if (sessions.ByClient(scope, clientId, engine.Machine) is { } byClient)
-            return new ImportProviderConversationResult(byClient.SessionId, 0, AlreadyExisted: true, byClient.Title, "local");
+        foreach (var agentId in siblingAgents)
+        {
+            var candidateClientId = string.Equals(agentId, descriptor.Id, StringComparison.Ordinal)
+                ? clientId
+                : DeterministicClientId(agentId, nativeSessionId);
+            if (sessions.ByClient(scope, candidateClientId, engine.Machine) is { } byClient)
+                return new ImportProviderConversationResult(byClient.SessionId, 0, AlreadyExisted: true, byClient.Title, "local");
+        }
 
         var matchedProject = FindMatchingLocalProject(scope, cwd);
         var nowMs = time.GetUtcNow().ToUnixTimeMilliseconds();
@@ -264,7 +276,14 @@ internal sealed class ProviderImportFeature(
             .ConfigureAwait(false);
         var result = raw.Deserialize(ProviderImportJson.Default.ImportProviderConversationResult)
             ?? throw new CallFailed("Remote machine returned an invalid import result.");
-        return result with { Machine = remote.Name ?? target };
+        var remoteName = remote.Name ?? target;
+        if (!string.IsNullOrWhiteSpace(result.SessionId))
+        {
+            await connections.WaitForMirroredSessionAsync(db, remoteName, result.SessionId, MirrorWaitTimeout, ct)
+                .ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+        }
+        return result with { Machine = remoteName };
     }
 
     private RemoteMachine? TryByEngineMachine(string machine)

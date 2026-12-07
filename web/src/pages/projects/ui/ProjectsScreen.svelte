@@ -21,7 +21,13 @@
   import { untrack } from 'svelte';
 
   import { isMachineConnected, machineDirectoryStore } from '@/entities/machine';
-  import { projectDirectoryStore, type ProjectRecord } from '@/entities/project';
+  import {
+    projectDirectoryStore,
+    projectSetupRequestStore,
+    type ProjectRecord,
+    type ProjectSetupTab
+  } from '@/entities/project';
+  import { providerOpsStore } from '@/entities/provider';
   import { connectMachine, disconnectMachine, isSocketAbort } from '@/shared/api';
   import { createAbortScope, presentError } from '@/shared/lib';
   import * as AlertDialog from '@/shared/ui/alert-dialog';
@@ -49,8 +55,6 @@
     visibleProjects,
     type ProjectMachineProfile
   } from '../model/projects';
-  import NewProjectDialog from './NewProjectDialog.svelte';
-  import ProjectsFolderPickerDialog from './ProjectsFolderPickerDialog.svelte';
   import ProjectsMachinesPane from './ProjectsMachinesPane.svelte';
   import ProjectsMachinesPlaceholder from './ProjectsMachinesPlaceholder.svelte';
 
@@ -64,8 +68,6 @@
   let machine = $state<string | null>(null);
   let selectedProjectId = $state<string | null>(null);
   let query = $state('');
-  let addProjectOpen = $state(false);
-  let newProjectOpen = $state(false);
   let machinesOpen = $state(false);
   let width = $state(0);
   let machinesError = $state('');
@@ -73,7 +75,6 @@
   let actionError = $state('');
   let renaming = $state<ProjectRecord | null>(null);
   let newName = $state('');
-  let moving = $state<ProjectRecord | null>(null);
   let removing = $state<ProjectRecord | null>(null);
   let openMenuKey = $state<string | null>(null);
 
@@ -108,7 +109,7 @@
   const rows = $derived(filterProjects(projects, machine, query));
   const counts = $derived(projectCountsByMachine(projects));
   const machines = $derived([
-    { id: 'local', name: 'This Mac', connected: true },
+    { id: 'local', name: providerOpsStore.localMachineLabel, connected: true },
     ...remoteProfiles.map((profile) => ({
       id: profile.id,
       name: profile.name,
@@ -119,9 +120,7 @@
   const narrow = $derived(width > 0 && width < 960);
 
   const hasChildOverlay = $derived(
-    addProjectOpen ||
-      newProjectOpen ||
-      moving !== null ||
+    projectSetupRequestStore.current !== null ||
       renaming !== null ||
       removing !== null ||
       machinesOpen ||
@@ -187,11 +186,35 @@
     actionError = '';
   }
 
-  /** The folder picker shows a refusal itself, so this one lets it through. */
-  async function changeFolder(path: string): Promise<void> {
-    if (!moving) return;
-    const signal = actionScope.next();
-    await changeRegisteredProjectRoot(moving.id, path, signal);
+  function openProjectSetup(
+    initialTab: ProjectSetupTab,
+    targetMachine: string | null = null
+  ): void {
+    actionError = '';
+    projectSetupRequestStore.openSetup({
+      source: 'projects',
+      initialTab,
+      machine: targetMachine ?? machine,
+      onCreated: (created) => {
+        selectedProjectId = created.id;
+      }
+    });
+  }
+
+  /** Opens the machine-locked live folder picker to move a project's root path. */
+  function openChangeFolder(project: ProjectRecord): void {
+    actionError = '';
+    projectSetupRequestStore.openFolderPicker({
+      source: 'projects',
+      machine: project.machine,
+      initialPath: project.rootPath,
+      title: `Change folder for ${project.title}`,
+      confirmLabel: 'Change folder',
+      onPicked: async (path: string) => {
+        const signal = actionScope.next();
+        await changeRegisteredProjectRoot(project.id, path, signal);
+      }
+    });
   }
 
   async function remove(deleteSessions: boolean): Promise<void> {
@@ -239,10 +262,10 @@
           </button>
         </Chip>
       {/if}
-      <Button class="ml-auto" size="sm" onclick={() => (newProjectOpen = true)}>
+      <Button class="ml-auto" size="sm" onclick={() => openProjectSetup('new')}>
         <Plus />New project
       </Button>
-      <Button variant="ghost" size="sm" onclick={() => (addProjectOpen = true)}>
+      <Button variant="ghost" size="sm" onclick={() => openProjectSetup('existing')}>
         <FolderPlus />Add folder
       </Button>
     </div>
@@ -255,8 +278,8 @@
       {#if projects.length === 0}
         <EmptyState title="No projects yet." body="A project is a folder Assembly works in.">
           {#snippet actions()}
-            <Button size="sm" onclick={() => (newProjectOpen = true)}>New project</Button>
-            <Button variant="ghost" size="sm" onclick={() => (addProjectOpen = true)}>
+            <Button size="sm" onclick={() => openProjectSetup('new')}>New project</Button>
+            <Button variant="ghost" size="sm" onclick={() => openProjectSetup('existing')}>
               Add existing folder
             </Button>
           {/snippet}
@@ -319,7 +342,7 @@
                   >
                     Rename…
                   </DropdownMenu.Item>
-                  <DropdownMenu.Item onSelect={() => (moving = project)}>
+                  <DropdownMenu.Item onSelect={() => openChangeFolder(project)}>
                     Change folder…
                   </DropdownMenu.Item>
                   <DropdownMenu.Item
@@ -355,11 +378,11 @@
     onToggleConnection={(id, connected) => void toggleConnection(id, connected)}
     onNewProjectHere={(id) => {
       machine = id;
-      newProjectOpen = true;
+      openProjectSetup('new', id);
     }}
     onAddFolderHere={(id) => {
       machine = id;
-      addProjectOpen = true;
+      openProjectSetup('existing', id);
     }}
     onManageMachines={() => (machinesOpen = true)}
   />
@@ -416,38 +439,6 @@
     </div>
   {/if}
 </div>
-
-{#if addProjectOpen}
-  <ProjectsFolderPickerDialog
-    profiles={remoteProfiles}
-    {machine}
-    onAdded={() => (addProjectOpen = false)}
-    onAddRemote={() => (machinesOpen = true)}
-    onManageRemotes={() => (machinesOpen = true)}
-    onClose={() => (addProjectOpen = false)}
-  />
-{/if}
-
-{#if newProjectOpen}
-  <NewProjectDialog
-    profiles={remoteProfiles}
-    {machine}
-    onCreated={() => (newProjectOpen = false)}
-    onClose={() => (newProjectOpen = false)}
-  />
-{/if}
-
-{#if moving}
-  <ProjectsFolderPickerDialog
-    profiles={remoteProfiles}
-    machine={moving.machine}
-    chooseFolder={changeFolder}
-    onAdded={() => (moving = null)}
-    onAddRemote={() => (machinesOpen = true)}
-    onManageRemotes={() => (machinesOpen = true)}
-    onClose={() => (moving = null)}
-  />
-{/if}
 
 <Dialog.Root
   open={renaming !== null}

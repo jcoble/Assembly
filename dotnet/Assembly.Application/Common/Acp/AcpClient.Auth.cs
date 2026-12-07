@@ -8,20 +8,23 @@ namespace Assembly.Application.Common.Acp;
 public sealed partial class AcpClient
 {
     private IReadOnlyList<AuthMethod> _authMethods = [];
+    private bool _authCanLogout;
     private readonly Lock _authGate = new();
     private readonly Dictionary<long, LoginAttempt> _logins = [];
     private readonly Dictionary<string, UrlInteraction> _urlInteractions = new(StringComparer.Ordinal);
     private readonly CancellationTokenSource _authClosing = new();
     private readonly BackgroundWork _authWork = new(TimeProvider.System, TextWriter.Null);
     private bool _authClosed;
+    private AuthStatus? _latestAuthStatus;
+    public AuthStatus? LatestAuthStatus => Volatile.Read(ref _latestAuthStatus);
     public event Action<AuthStatus>? AuthStatusChanged;
 
-    private sealed class LoginAttempt(Action<Uri> present, Func<Uri, CancellationToken, ValueTask<bool>>? consent, CancellationToken ct)
+    private sealed class LoginAttempt(Action<Uri> present, Func<Uri, string?, CancellationToken, ValueTask<bool>>? consent, CancellationToken ct)
     {
         public long Id;
         public bool Active = true;
         public Action<Uri> Present { get; } = present;
-        public Func<Uri, CancellationToken, ValueTask<bool>>? Consent { get; } = consent;
+        public Func<Uri, string?, CancellationToken, ValueTask<bool>>? Consent { get; } = consent;
         public CancellationToken Cancellation { get; } = ct;
     }
 
@@ -37,9 +40,12 @@ public sealed partial class AcpClient
     public Task LoginAsync(string methodId, Action<Uri> onUrl, CancellationToken ct) => LoginCoreAsync(methodId, onUrl, null, ct);
 
     public Task LoginAsync(string methodId, Action<Uri> onUrl, Func<Uri, CancellationToken, ValueTask<bool>> awaitUrlConsent, CancellationToken ct) =>
+        LoginCoreAsync(methodId, onUrl, (url, _, token) => awaitUrlConsent(url, token), ct);
+
+    public Task LoginAsync(string methodId, Action<Uri> onUrl, Func<Uri, string?, CancellationToken, ValueTask<bool>> awaitUrlConsent, CancellationToken ct) =>
         LoginCoreAsync(methodId, onUrl, awaitUrlConsent, ct);
 
-    private async Task LoginCoreAsync(string methodId, Action<Uri> onUrl, Func<Uri, CancellationToken, ValueTask<bool>>? consent, CancellationToken ct)
+    private async Task LoginCoreAsync(string methodId, Action<Uri> onUrl, Func<Uri, string?, CancellationToken, ValueTask<bool>>? consent, CancellationToken ct)
     {
         if (string.IsNullOrEmpty(methodId) || !_authMethods.Any(method => method.MethodId == methodId && method.Type == "agent"))
             throw new JsonRpcException(JsonRpcException.InvalidParams, "This authentication method does not support auth/login.");
@@ -75,10 +81,12 @@ public sealed partial class AcpClient
         if (_version == ProtocolShape.Version1)
         {
             await LogoutV1Async(ct);
+            Volatile.Write(ref _latestAuthStatus, null);
             return;
         }
-        if (_authMethods.Count == 0) return;
+        if (_authMethods.Count == 0 && !_authCanLogout) return;
         await RequestAsync(AcpMethods.AuthLogout, new AuthLogoutRequest(), AcpJsonContext.Default.AuthLogoutRequest, AcpJsonContext.Default.AuthResponse, ct);
+        Volatile.Write(ref _latestAuthStatus, null);
     }
 
     private void CancelLogin(long id)
@@ -166,8 +174,9 @@ public sealed partial class AcpClient
             {
                 if (!UrlIsCurrent(interaction)) return ElicitationResponse.Cancel;
                 login.Present(url);
+                var message = string.IsNullOrWhiteSpace(question.Message) ? null : question.Message.Trim();
                 var accepted = login.Consent is not null && UrlIsCurrent(interaction)
-                    && await login.Consent(url, interaction.Token).AsTask().WaitAsync(interaction.Token);
+                    && await login.Consent(url, message, interaction.Token).AsTask().WaitAsync(interaction.Token);
                 answer = new(accepted ? "accept" : "cancel");
             }
             else
@@ -222,6 +231,8 @@ public sealed partial class AcpClient
             if (value.ValueKind != JsonValueKind.String) return;
             label = value.GetString();
         }
-        AuthStatusChanged?.Invoke(new(kind.GetString()!, label));
+        var updated = new AuthStatus(kind.GetString()!, label);
+        Volatile.Write(ref _latestAuthStatus, updated);
+        AuthStatusChanged?.Invoke(updated);
     }
 }

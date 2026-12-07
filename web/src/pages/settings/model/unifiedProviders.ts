@@ -1,14 +1,26 @@
 /**
- * unifiedProviders.ts — Pure workspace-wide provider projection across This Mac + all
- * saved remote machines. Enforces strict `machine.engine` gating (never falling back to
- * `machine.name`), filters deleted custom provider SQLite zombie rows once the live machine
- * catalog has loaded, tolerates `version_unknown` on working custom ACP CLIs, and routes
- * API-key providers to key management instead of OAuth sign-in.
+ * unifiedProviders.ts — Pure workspace-wide provider projection across the local computer +
+ * all saved remote machines, merging `providers/catalog`, `provider_ops`, `providers/detectNow`,
+ * `machines/agents`, and Engine `providers` stream with zero provider-name branches.
  */
 
 import type { MachineSummary } from '@/entities/machine';
 import type { ProviderCatalogAgent, ProviderRecord } from '@/entities/provider';
-import type { OpenAiCompatibleConfigDto } from '@/shared/api';
+import type {
+  OpenAiCompatibleConfigDto,
+  ProviderCatalogRecipeDto,
+  ProviderDetectionDto,
+  ProviderPolicyDto,
+  ProviderProvisionOpDto
+} from '@/shared/api';
+import { getLocalMachineLabel } from '../../../shared/lib/localMachineLabel.ts';
+import {
+  buildAggregateOp,
+  classifyHost,
+  hostOpRunning,
+  isHostInstalledState
+} from './unifiedProviderHelpers.ts';
+import { buildHeaderCtaAndSummary, isHostPausedInPolicy } from './unifiedProviderSummary.ts';
 
 export type ProviderHostState =
   | 'signed_in'
@@ -18,9 +30,53 @@ export type ProviderHostState =
   | 'syncing'
   | 'offline'
   | 'not_installed'
+  | 'detected'
+  | 'installing'
+  | 'paused_sync'
+  | 'cli_missing'
+  | 'adapter_missing'
+  | 'node_missing'
+  | 'cli_outdated'
+  | 'region_blocked'
+  | 'custom_path_missing'
   | 'error';
 
 export type UnifiedProviderTone = 'good' | 'attention' | 'bad' | 'neutral';
+
+export type ProviderHeaderCta =
+  | { kind: 'reset_custom_path'; label: string; machineName: string }
+  | {
+      kind: 'repair';
+      label: string;
+      machineName: string;
+      component: 'cli' | 'adapter' | 'all';
+      tone: 'bad' | 'attention';
+    }
+  | {
+      kind: 'update_component';
+      label: string;
+      machineName: string;
+      component: 'cli' | 'adapter' | 'all';
+    }
+  | { kind: 'enable_proxy'; label: string; machineName: string }
+  | { kind: 'region_help'; label: string; machineName: string; isLocal: boolean }
+  | { kind: 'set_api_key'; label: string; host: UnifiedProviderHost }
+  | { kind: 'signin'; label: string; host: UnifiedProviderHost; primary: boolean }
+  | { kind: 'install_remote'; label: string; missingMachines: string[] };
+
+export interface UnifiedProviderAggregateOp {
+  stepText: string;
+  percent: number | null;
+  stepIndex: number;
+  stepCount: number;
+  cancellable: boolean;
+  error: boolean;
+  errorDetail: string | null;
+  recoveryAction: string | null;
+  prereqCommand: string | null;
+  machineNames: string[];
+  opIds: string[];
+}
 
 export interface UnifiedProviderHost {
   machineName: string;
@@ -36,6 +92,7 @@ export interface UnifiedProviderHost {
   record: ProviderRecord | null;
   state: ProviderHostState;
   stateLabel: string;
+  isInstalled: boolean;
   reason: string | null;
   origin: string | null;
   isCustom: boolean;
@@ -44,17 +101,49 @@ export interface UnifiedProviderHost {
   acpVersion: number | null;
   api: OpenAiCompatibleConfigDto | null;
   supportsSignIn: boolean;
+  op: ProviderProvisionOpDto | null;
+  detection: ProviderDetectionDto | null;
+  cliVersion: string | null;
+  cliPath: string | null;
+  manager: string | null;
+  cliInstalledByAssembly: boolean;
+  latestCliVersion: string | null;
+  latestAdapterVersion: string | null;
+  estimatedDownloadMb: number | null;
+  pausedSync: boolean;
+  brokenKind:
+    | 'cli_missing'
+    | 'adapter_missing'
+    | 'node_missing'
+    | 'cli_outdated'
+    | 'custom_path_missing'
+    | 'region_blocked'
+    | 'error'
+    | null;
 }
 
 export interface UnifiedProviderEntry {
   id: string;
   name: string;
   icon: string | null;
+  provisioned: boolean;
+  installing: boolean;
+  hasDetectedHost: boolean;
+  hasExternalAdapter: boolean;
+  supportsProxy: boolean;
+  estimatedDownloadMb: number | null;
+  keptConfigNote: string | null;
+  cliBinaryName: string | null;
+  homebrewCask: string | null;
+  supportsHomebrew: boolean;
   enabled: boolean;
   summaryText: string;
   summaryTone: UnifiedProviderTone;
   models: string[];
   hosts: UnifiedProviderHost[];
+  aggregateOp: UnifiedProviderAggregateOp | null;
+  headerCta: ProviderHeaderCta | null;
+  brokenAction: boolean;
   /** First connected host that needs sign-in (for 1-click inline Sign in CTA). */
   needsSignInHost: UnifiedProviderHost | null;
   /** Preferred connected host for signing in even when status is unverified. */
@@ -80,6 +169,12 @@ export interface UnifiedProvidersInput {
   agentsByMachine: Readonly<Record<string, readonly ProviderCatalogAgent[]>>;
   localInstalledAdapters: Readonly<Record<string, string>>;
   disabledIds: ReadonlySet<string>;
+  localMachineLabel?: string;
+  catalogRecipes?: readonly ProviderCatalogRecipeDto[];
+  policiesByProvider?: Readonly<Record<string, ProviderPolicyDto>>;
+  detectionsByKey?: Readonly<Record<string, ProviderDetectionDto>>;
+  opsByKey?: Readonly<Record<string, ProviderProvisionOpDto>>;
+  catalogLoaded?: boolean;
 }
 
 function machineConnected(machine: MachineSummary): boolean {
@@ -121,148 +216,8 @@ function matchAdapterVersion(
   return hit ? { name: hit[0], version: hit[1] } : { name: null, version: null };
 }
 
-function classifyHostState(
-  isLocal: boolean,
-  connected: boolean,
-  engineMachine: string | null,
-  record: ProviderRecord | null,
-  isCustom: boolean,
-  isApiKey: boolean,
-  hasKey: boolean | null,
-  requiresKey: boolean
-): { state: ProviderHostState; label: string } {
-  if (!isLocal && !connected) {
-    return { state: 'offline', label: 'Offline · will sync on connect' };
-  }
-  if (!engineMachine) {
-    return { state: 'syncing', label: 'Syncing…' };
-  }
-  if (isApiKey && requiresKey && hasKey === false) {
-    return { state: 'needs_sign_in', label: 'API key required' };
-  }
-  if (!record) {
-    return isApiKey
-      ? { state: 'signed_in', label: 'Ready' }
-      : { state: 'ready', label: 'Detected' };
-  }
-  if (record.installation === 'not_installed' || record.installation === 'notInstalled') {
-    return { state: 'error', label: 'Not installed' };
-  }
-  switch (record.authState) {
-    case 'signed_in':
-    case 'signedIn':
-      return { state: 'signed_in', label: isApiKey || isCustom ? 'Ready' : 'Signed in' };
-    case 'checking':
-      return { state: 'checking', label: 'Checking…' };
-    case 'needs_sign_in':
-    case 'needsSignIn':
-      return isApiKey
-        ? { state: 'needs_sign_in', label: 'API key required' }
-        : { state: 'needs_sign_in', label: 'Needs sign-in' };
-    case 'could_not_check':
-    case 'unsupported':
-      return { state: 'error', label: 'Needs attention' };
-    case 'unverified': {
-      // .NET `ProviderFactsClassifier` reports `unverified` when a probe starts a real
-      // authenticated session without an auth prompt (existing CLI login or API-key / authless custom ACP).
-      // Working custom ACP CLIs often omit an adapter version string (`version_unknown`); tolerate it.
-      const cleanReason = !record.reason || (isCustom && record.reason === 'version_unknown');
-      if (record.checkedMs !== null && cleanReason && record.installation === 'installed') {
-        return { state: 'signed_in', label: isApiKey || isCustom ? 'Ready' : 'Signed in' };
-      }
-      return { state: 'ready', label: 'Ready' };
-    }
-    default:
-      return { state: 'ready', label: 'Ready' };
-  }
-}
-
-function summarizeProvider(
-  enabled: boolean,
-  hosts: readonly UnifiedProviderHost[],
-  isApiKey: boolean,
-  isCustom: boolean
-): { text: string; tone: UnifiedProviderTone } {
-  if (!enabled) {
-    return { text: 'Off · hidden from chat', tone: 'neutral' };
-  }
-  if (hosts.length === 0) {
-    return { text: 'Detected', tone: 'neutral' };
-  }
-  if (hosts.length === 1) {
-    const only = hosts[0];
-    switch (only.state) {
-      case 'signed_in':
-        return { text: isApiKey || isCustom ? 'Ready' : 'Signed in', tone: 'good' };
-      case 'ready':
-        return { text: 'Ready', tone: 'neutral' };
-      case 'checking':
-        return { text: 'Checking…', tone: 'neutral' };
-      case 'needs_sign_in':
-        return { text: isApiKey ? 'API key required' : 'Needs sign-in', tone: 'attention' };
-      case 'syncing':
-        return { text: 'Syncing…', tone: 'neutral' };
-      case 'offline':
-        return { text: 'Offline', tone: 'neutral' };
-      case 'not_installed':
-        return { text: 'Not installed', tone: 'neutral' };
-      case 'error':
-        return { text: 'Needs attention', tone: 'bad' };
-    }
-  }
-
-  const readyHosts = hosts.filter((h) => h.state === 'signed_in' || h.state === 'ready');
-  const signInHosts = hosts.filter((h) => h.state === 'needs_sign_in');
-  const offlineHosts = hosts.filter((h) => h.state === 'offline');
-  const missingHosts = hosts.filter((h) => h.state === 'not_installed');
-  const errorHosts = hosts.filter((h) => h.state === 'error');
-  const checkingHosts = hosts.filter((h) => h.state === 'checking' || h.state === 'syncing');
-
-  const allSigned = readyHosts.length > 0 && readyHosts.every((h) => h.state === 'signed_in');
-  const statusVerb = allSigned && !isApiKey && !isCustom ? 'Signed in' : 'Ready';
-
-  let text = 'Ready';
-  if (signInHosts.length > 0) {
-    text = isApiKey
-      ? `Set API key on ${signInHosts.map((h) => h.label).join(', ')}`
-      : `Sign in on ${signInHosts.map((h) => h.label).join(', ')}`;
-  } else if (readyHosts.length === hosts.length) {
-    text =
-      readyHosts.length <= 2
-        ? `${statusVerb} · ${readyHosts.map((h) => h.label).join(' & ')}`
-        : `${statusVerb} · ${readyHosts.length} machines`;
-  } else if (readyHosts.length > 0 && offlineHosts.length > 0) {
-    text =
-      offlineHosts.length === 1
-        ? `${statusVerb} · ${offlineHosts[0].label} offline`
-        : `${statusVerb} · ${offlineHosts.length} offline`;
-  } else if (readyHosts.length > 0 && checkingHosts.length > 0) {
-    text = `${statusVerb} · checking ${checkingHosts[0].label}…`;
-  } else if (readyHosts.length > 0 && missingHosts.length > 0) {
-    text = `${statusVerb} · not on ${missingHosts.map((h) => h.label).join(', ')}`;
-  } else if (readyHosts.length > 0) {
-    text = `${statusVerb} · ${readyHosts.map((h) => h.label).join(' & ')}`;
-  } else if (checkingHosts.length > 0) {
-    text = 'Checking…';
-  } else if (errorHosts.length > 0) {
-    text = `Needs attention on ${errorHosts.map((h) => h.label).join(', ')}`;
-  } else if (offlineHosts.length > 0) {
-    text = `${offlineHosts.map((h) => h.label).join(', ')} offline`;
-  }
-
-  const tone: UnifiedProviderTone =
-    errorHosts.length > 0
-      ? 'bad'
-      : signInHosts.length > 0
-        ? 'attention'
-        : readyHosts.some((h) => h.state === 'signed_in')
-          ? 'good'
-          : 'neutral';
-
-  return { text, tone };
-}
-
 export function buildUnifiedProviders(input: UnifiedProvidersInput): UnifiedProviderEntry[] {
+  const localLabel = input.localMachineLabel?.trim() || getLocalMachineLabel();
   const remoteMachines = input.machines.filter(
     (m) => !m.local && m.kind !== 'local' && Boolean(m.name)
   );
@@ -288,7 +243,7 @@ export function buildUnifiedProviders(input: UnifiedProvidersInput): UnifiedProv
     {
       catalogKey: 'local',
       machineName: 'local',
-      label: 'This Mac',
+      label: localLabel,
       isLocal: true,
       connected: true,
       engineMachine: input.localEngineMachine,
@@ -316,9 +271,12 @@ export function buildUnifiedProviders(input: UnifiedProvidersInput): UnifiedProv
     })
   ];
 
-  // Collect active provider IDs. Once a machine's live `machines/agents` catalog has loaded,
-  // gate stale historical SQLite `engine_provider` rows so deleted custom providers never linger as zombies.
-  const providerIds = new Set<string>();
+  const recipeById = new Map<string, ProviderCatalogRecipeDto>();
+  for (const recipe of input.catalogRecipes ?? []) {
+    if (recipe?.id) recipeById.set(recipe.id, recipe);
+  }
+
+  const providerIds = new Set<string>(recipeById.keys());
   const customOrigins = new Map<string, string>();
   for (const slot of slots) {
     const liveAgents = input.agentsByMachine[slot.catalogKey] ?? [];
@@ -336,57 +294,62 @@ export function buildUnifiedProviders(input: UnifiedProvidersInput): UnifiedProv
       }
     }
   }
+  for (const op of Object.values(input.opsByKey ?? {})) {
+    if (op?.provider) providerIds.add(op.provider);
+  }
+  for (const det of Object.values(input.detectionsByKey ?? {})) {
+    if (det?.provider) providerIds.add(det.provider);
+  }
 
-  const entries: UnifiedProviderEntry[] = [];
-  for (const id of [...providerIds].sort((a, b) => a.localeCompare(b))) {
-    let displayName = '';
-    let icon: string | null = null;
+  const hasCatalogPolicies = Boolean(input.catalogLoaded && input.policiesByProvider);
+  const unsorted: { entry: UnifiedProviderEntry; rank: number; order: number }[] = [];
+
+  for (const id of providerIds) {
+    const recipe = recipeById.get(id) ?? null;
+    const policy = input.policiesByProvider?.[id] ?? null;
+    let displayName = recipe?.name?.trim() || '';
+    let icon: string | null = recipe?.icon ?? null;
     let entryOrigin: string | null = customOrigins.get(id) ?? null;
     let entryIsApiKey = entryOrigin === 'openai';
     let entryHasKey: boolean | null = null;
     let entryAcpVersion: number | null = null;
     let entryApi: OpenAiCompatibleConfigDto | null = null;
     const modelSet = new Set<string>();
-    const hosts: UnifiedProviderHost[] = [];
     const isCustomEntry = entryOrigin === 'custom' || entryOrigin === 'openai';
 
+    let hasAnyAgentOrRecord = false;
+    let hasAnyActiveOp = false;
     for (const slot of slots) {
       const agent = (input.agentsByMachine[slot.catalogKey] ?? []).find((a) => a.id === id) ?? null;
       const record =
         slot.engineMachine && (!slot.catalogLoaded || agent !== null)
           ? (input.records.find((r) => r.machine === slot.engineMachine && r.id === id) ?? null)
           : null;
+      if (agent || record) hasAnyAgentOrRecord = true;
+      const op = input.opsByKey?.[`${slot.machineName}::${id}`] ?? null;
+      if (hostOpRunning(op)) hasAnyActiveOp = true;
+    }
 
-      if (!agent && !record) {
-        // Keep built-in remote placeholders so users can see remote status/install; omit unconfigured remotes for custom providers.
-        if (!slot.isLocal && !isCustomEntry) {
-          hosts.push({
-            machineName: slot.machineName,
-            label: slot.label,
-            isLocal: false,
-            connected: slot.connected,
-            engineMachine: slot.engineMachine,
-            entityId: null,
-            accountContext: '',
-            adapterLabel: null,
-            adapterVersion: null,
-            record: null,
-            state: !slot.connected ? 'offline' : !slot.engineMachine ? 'syncing' : 'not_installed',
-            stateLabel: !slot.connected
-              ? 'Offline · will sync on connect'
-              : !slot.engineMachine
-                ? 'Syncing…'
-                : 'Not installed on this machine',
-            reason: null,
-            origin: null,
-            isCustom: false,
-            isApiKey: false,
-            hasKey: null,
-            acpVersion: null,
-            api: null,
-            supportsSignIn: false
-          });
-        }
+    const provisioned = isCustomEntry
+      ? true
+      : policy !== null
+        ? Boolean(policy.provisioned)
+        : hasCatalogPolicies
+          ? hasAnyAgentOrRecord || hasAnyActiveOp
+          : hasAnyAgentOrRecord || hasAnyActiveOp;
+
+    const hosts: UnifiedProviderHost[] = [];
+    for (const slot of slots) {
+      const agent = (input.agentsByMachine[slot.catalogKey] ?? []).find((a) => a.id === id) ?? null;
+      const record =
+        slot.engineMachine && (!slot.catalogLoaded || agent !== null)
+          ? (input.records.find((r) => r.machine === slot.engineMachine && r.id === id) ?? null)
+          : null;
+      const op = input.opsByKey?.[`${slot.machineName}::${id}`] ?? null;
+      const detection = input.detectionsByKey?.[`${slot.machineName}::${id}`] ?? null;
+      const pausedSync = Boolean(detection?.pausedSync || isHostPausedInPolicy(policy, slot.machineName));
+
+      if (!agent && !record && !op && !detection && isCustomEntry && !slot.isLocal) {
         continue;
       }
 
@@ -403,13 +366,8 @@ export function buildUnifiedProviders(input: UnifiedProvidersInput): UnifiedProv
       if (entryHasKey === null && hostHasKey !== null) entryHasKey = hostHasKey;
       if (entryAcpVersion === null && hostAcpVersion !== null) entryAcpVersion = hostAcpVersion;
       if (!entryApi && hostApi) entryApi = hostApi;
-
-      if (!displayName) {
-        displayName = agent?.name?.trim() || record?.displayName?.trim() || '';
-      }
-      if (!icon) {
-        icon = record?.icon ?? agent?.icon ?? null;
-      }
+      if (!displayName) displayName = agent?.name?.trim() || record?.displayName?.trim() || '';
+      if (!icon) icon = record?.icon ?? agent?.icon ?? null;
       for (const m of record?.models ?? []) {
         const label = (m.name || m.id).trim();
         if (label) modelSet.add(label);
@@ -419,28 +377,41 @@ export function buildUnifiedProviders(input: UnifiedProvidersInput): UnifiedProv
         if (label) modelSet.add(label);
       }
 
+      const entityId = record?.entityId ?? (agent ? targetIdForAgent(agent) : null);
+      const accountContext = record?.accountContext ?? agent?.accountContext ?? '';
+
+      const classified = classifyHost({
+        isLocal: slot.isLocal,
+        connected: slot.connected,
+        engineMachine: slot.engineMachine,
+        hasAgent: Boolean(agent),
+        record,
+        isCustom: hostIsCustom,
+        isApiKey: hostIsApiKey,
+        hasKey: hostHasKey,
+        requiresKey: hostRequiresKey,
+        provisioned,
+        pausedSync,
+        detection,
+        op,
+        hostLabel: slot.label
+      });
+
+      const hostIsInstalled = isHostInstalledState(classified.state);
       const matched = matchAdapterVersion(id, slot.adapters);
-      const adapterVersion = record?.adapterVersion ?? matched.version ?? null;
-      const adapterName = record?.adapter?.trim() || matched.name || null;
+      const rawAdapterVersion =
+        record?.adapterVersion ?? detection?.adapterVersion ?? matched.version ?? null;
+      const rawAdapterName =
+        record?.adapter?.trim() || recipe?.adapterName?.trim() || matched.name || null;
+      const adapterVersion =
+        hostIsInstalled && classified.state !== 'adapter_missing' ? rawAdapterVersion : null;
+      const adapterName =
+        hostIsInstalled && classified.state !== 'adapter_missing' ? rawAdapterName : null;
       const adapterLabel =
         adapterName && adapterVersion
           ? `${adapterName} ${adapterVersion}`
           : (adapterName ?? adapterVersion);
-
-      const entityId = record?.entityId ?? (agent ? targetIdForAgent(agent) : null);
-      const accountContext = record?.accountContext ?? agent?.accountContext ?? '';
-      const classified = classifyHostState(
-        slot.isLocal,
-        slot.connected,
-        slot.engineMachine,
-        record,
-        hostIsCustom,
-        hostIsApiKey,
-        hostHasKey,
-        hostRequiresKey
-      );
-      // Suppress OAuth Sign-in CTA for API-key providers and authless custom ACP providers.
-      const hostSupportsSignIn = hostIsApiKey
+      const hostSupportsSignIn = hostIsApiKey || !hostIsInstalled
         ? false
         : hostIsCustom
           ? Boolean(
@@ -464,20 +435,43 @@ export function buildUnifiedProviders(input: UnifiedProvidersInput): UnifiedProv
         record,
         state: classified.state,
         stateLabel: classified.label,
-        reason: record?.reason ?? null,
+        isInstalled: hostIsInstalled,
+        reason: record?.reason ?? op?.errorDetail ?? detection?.detail ?? null,
         origin: hostOrigin,
         isCustom: hostIsCustom,
         isApiKey: hostIsApiKey,
         hasKey: hostHasKey,
         acpVersion: hostAcpVersion,
         api: hostApi,
-        supportsSignIn: hostSupportsSignIn
+        supportsSignIn: hostSupportsSignIn,
+        op,
+        detection,
+        cliVersion: detection?.cliVersion ?? null,
+        cliPath: detection?.cliPath ?? null,
+        manager: detection?.manager ?? null,
+        cliInstalledByAssembly: Boolean(detection?.cliInstalledByAssembly),
+        latestCliVersion: detection?.latestVersion ?? null,
+        latestAdapterVersion: detection?.latestAdapterVersion ?? null,
+        estimatedDownloadMb: detection?.estimatedDownloadMb ?? recipe?.estimatedDownloadMb ?? null,
+        pausedSync,
+        brokenKind: classified.brokenKind
       });
     }
 
-    const enabled = !input.disabledIds.has(id);
+    const finalName = displayName || fallbackDisplayName(id);
+    const enabled = provisioned ? !input.disabledIds.has(id) : false;
     const finalIsCustom = entryOrigin === 'custom' || entryOrigin === 'openai' || entryIsApiKey;
-    const summary = summarizeProvider(enabled, hosts, entryIsApiKey, finalIsCustom);
+    const aggregateOp = buildAggregateOp(hosts, finalName);
+    const installing = Boolean(aggregateOp && !aggregateOp.error);
+    const hasDetectedHost = hosts.some(
+      (h) =>
+        h.state === 'detected' ||
+        (!provisioned &&
+          !h.isCustom &&
+          !h.pausedSync &&
+          (h.isLocal || h.connected) &&
+          (h.detection?.cliStatus === 'installed' || h.detection?.cliStatus === 'outdated'))
+    );
     const supportsSignIn = !entryIsApiKey && hosts.some((h) => h.supportsSignIn);
     const needsSignInHost = supportsSignIn
       ? (hosts.find(
@@ -499,28 +493,70 @@ export function buildUnifiedProviders(input: UnifiedProvidersInput): UnifiedProv
         null)
       : null;
 
-    entries.push({
+    const { summaryText, summaryTone, headerCta, brokenAction } = buildHeaderCtaAndSummary({
       id,
-      name: displayName || fallbackDisplayName(id),
-      icon,
+      name: finalName,
+      provisioned,
       enabled,
-      summaryText: summary.text,
-      summaryTone: summary.tone,
-      models: [...modelSet],
       hosts,
+      isApiKey: entryIsApiKey,
+      isCustom: finalIsCustom,
+      supportsSignIn,
+      needsApiKeyHost,
       needsSignInHost,
       defaultSignInHost,
-      needsApiKeyHost,
-      primaryCustomHost,
-      origin: entryOrigin,
-      isCustom: finalIsCustom,
-      isApiKey: entryIsApiKey,
-      hasKey: entryHasKey,
-      acpVersion: entryAcpVersion,
-      api: entryApi,
-      supportsSignIn
+      aggregateOp,
+      recipe,
+      localLabel
+    });
+
+    const sortRank = provisioned || installing ? 0 : hasDetectedHost ? 1 : 2;
+
+    unsorted.push({
+      rank: sortRank,
+      order: recipe?.sortOrder ?? (finalIsCustom ? 500 : 900),
+      entry: {
+        id,
+        name: finalName,
+        icon,
+        provisioned,
+        installing,
+        hasDetectedHost,
+        hasExternalAdapter: recipe?.hasExternalAdapter ?? recipe?.adapterKind !== 'builtin_cli',
+        supportsProxy: Boolean(recipe?.supportsProxy),
+        estimatedDownloadMb: recipe?.estimatedDownloadMb ?? null,
+        keptConfigNote: recipe?.keptConfigNote ?? null,
+        cliBinaryName: recipe?.cliBinaryName ?? null,
+        homebrewCask: recipe?.homebrewCask ?? null,
+        supportsHomebrew: recipe?.supportsHomebrew ?? true,
+        enabled,
+        summaryText,
+        summaryTone,
+        models: [...modelSet],
+        hosts,
+        aggregateOp,
+        headerCta,
+        brokenAction,
+        needsSignInHost,
+        defaultSignInHost,
+        needsApiKeyHost,
+        primaryCustomHost,
+        origin: entryOrigin,
+        isCustom: finalIsCustom,
+        isApiKey: entryIsApiKey,
+        hasKey: entryHasKey,
+        acpVersion: entryAcpVersion,
+        api: entryApi,
+        supportsSignIn
+      }
     });
   }
 
-  return entries;
+  unsorted.sort(
+    (a, b) =>
+      a.rank - b.rank ||
+      a.order - b.order ||
+      a.entry.name.localeCompare(b.entry.name)
+  );
+  return unsorted.map((item) => item.entry);
 }

@@ -3,10 +3,10 @@ import { existsSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } fr
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { agentsNeedInstall, seedMarker } from './seed-dev.ts';
+import { agentsNeedInstall, ensureEmptyAgentsIfUnseeded, seedMarker } from './seed-dev.ts';
 import {
   FRESH_PROFILE_DIR_NAME, PREVIEW_STATE_FILE, assertCheckoutSupportsWorktreeProfile,
-  assertPreviewProfilePath, assertTargetSupportsWorktreeProfile, checkPreviewLocks,
+  assertPreviewProfilePath, assertTargetSupportsWorktreeProfile, buildReleaseLaunchEnv, checkPreviewLocks,
   checkoutPreviewBranch, classifyChangedFiles, decideDbAction, deriveVitePort, ensurePreviewUnlocked,
   ensureProfileGitExclude, extractDriveUrl, extractTaskId, findEvidenceBinary, findExecutableOnPath,
   findFreeLoopbackPort, hasPrPreviewSchemaChange, hasSchemaChangeBetween, isProfileSeeded,
@@ -108,7 +108,7 @@ async function ensureWebDependencies(previewDir: string): Promise<void> {
 
 async function ensureAdaptersForRelease(previewDir: string, settings: OwnSettings, baseEnv: NodeJS.ProcessEnv): Promise<void> {
   const agentsFile = join(settings.home, 'agents.json');
-  if (!agentsNeedInstall(agentsFile)) return;
+  if (!agentsNeedInstall(agentsFile, ensureEmptyAgentsIfUnseeded(settings.home))) return;
   const installEnv: NodeJS.ProcessEnv = { ...baseEnv };
   if (existsSync(agentsFile)) installEnv.ASSEMBLY_REPAIR_ONLY = '1';
   const installerArgs = ['dotnet/scripts/agents-file.sh', process.env.ADAPTERS ?? settings.adapters, agentsFile];
@@ -133,59 +133,28 @@ async function ensureAdaptersForRelease(previewDir: string, settings: OwnSetting
   console.warn('try-pr: adapters could not be updated; launching with existing agents.json if present');
 }
 
-async function launchRelease(previewDir: string, settings: OwnSettings): Promise<number> {
-  const buildEnv: NodeJS.ProcessEnv = {
-    ...process.env,
-    DOTNET_CLI_TELEMETRY_OPTOUT: '1',
-    DOTNET_NOLOGO: '1',
-    MSBUILDDISABLENODEREUSE: '1',
-  };
+export async function launchRelease(previewDir: string, settings: OwnSettings, deps: {
+  baseEnv?: NodeJS.ProcessEnv; run?: typeof runChecked; spawn?: typeof spawnOwned; ensureAdapters?: typeof ensureAdaptersForRelease;
+} = {}): Promise<number> {
+  const buildEnv: NodeJS.ProcessEnv = { ...(deps.baseEnv ?? process.env), DOTNET_CLI_TELEMETRY_OPTOUT: '1', DOTNET_NOLOGO: '1', MSBUILDDISABLENODEREUSE: '1' };
+  const [run, runSpawn, prepareAdapters] = [deps.run ?? runChecked, deps.spawn ?? spawnOwned, deps.ensureAdapters ?? ensureAdaptersForRelease];
   const backendDir = join(previewDir, 'desktop', 'target', 'release-backend');
   console.log('try-pr: building release web bundle (pnpm --dir web build)');
-  await runChecked('pnpm', ['--dir', 'web', 'build'], { cwd: previewDir, env: buildEnv });
-
+  await run('pnpm', ['--dir', 'web', 'build'], { cwd: previewDir, env: buildEnv });
   console.log('try-pr: building release desktop binary (cargo build --release --locked)');
-  await runChecked('cargo', ['build', '--release', '--locked', '--manifest-path', 'desktop/Cargo.toml'], {
-    cwd: previewDir,
-    env: buildEnv,
-  });
-
+  await run('cargo', ['build', '--release', '--locked', '--manifest-path', 'desktop/Cargo.toml'], { cwd: previewDir, env: buildEnv });
   console.log('try-pr: publishing release backend (dotnet publish -c Release)');
-  await runChecked('dotnet', ['publish', '-c', 'Release', '-o', 'desktop/target/release-backend', 'dotnet/Assembly.Desktop'], {
-    cwd: previewDir,
-    env: buildEnv,
-  });
-
+  await run('dotnet', ['publish', '-c', 'Release', '-o', 'desktop/target/release-backend', 'dotnet/Assembly.Desktop'], { cwd: previewDir, env: buildEnv });
   mkdirSync(backendDir, { recursive: true });
-  const laneFile = join(backendDir, 'lane.json');
-  const tempLane = `${laneFile}.${process.pid}.tmp`;
-  writeFileSync(tempLane, `${JSON.stringify({
-    port: settings.port,
-    home: settings.home,
-    tokenFile: settings.tokenFile,
-    remotePort: settings.remotePort,
-    remoteTokenFile: settings.remoteTokenFile,
-  }, null, 2)}\n`);
+  const laneFile = join(backendDir, 'lane.json'), tempLane = `${laneFile}.${process.pid}.tmp`;
+  writeFileSync(tempLane, `${JSON.stringify({ port: settings.port, home: settings.home, tokenFile: settings.tokenFile, remotePort: settings.remotePort, remoteTokenFile: settings.remoteTokenFile }, null, 2)}\n`);
   renameSync(tempLane, laneFile);
-
   mkdirSync(settings.home, { recursive: true });
-  await ensureAdaptersForRelease(previewDir, settings, buildEnv);
-
-  const launchEnv: NodeJS.ProcessEnv = {
-    ...buildEnv,
-    ASSEMBLY_BACKEND_DIR: backendDir,
-    ASSEMBLY_THEMES_DIR: join(previewDir, 'desktop', 'themes'),
-    ASSEMBLY_DEV_CHECKOUT: previewDir,
-  };
-  delete launchEnv.ASSEMBLY_WEBVIEW_URL;
-  delete launchEnv.ASSEMBLY_HYBRID_URL;
-
+  await prepareAdapters(previewDir, settings, buildEnv);
+  const launchEnv = buildReleaseLaunchEnv(previewDir, backendDir, buildEnv);
   const executable = join(previewDir, 'desktop', 'target', 'release', 'assembly-desktop');
-  console.log(`try-pr: launching release binary (${executable})`);
-  console.log(`  profile: ${settings.home}`);
-  console.log(`  backend: 127.0.0.1:${settings.port}`);
-  const result = await spawnOwned(executable, [], { cwd: previewDir, env: launchEnv });
-  return result.status;
+  console.log(`try-pr: launching release binary (${executable})\n  profile: ${settings.home}\n  backend: 127.0.0.1:${settings.port}`);
+  return (await runSpawn(executable, [], { cwd: previewDir, env: launchEnv })).status;
 }
 
 async function launchDebugHybrid(worktreeDir: string, settings: OwnSettings): Promise<number> {
@@ -212,6 +181,7 @@ async function launchDebugHybrid(worktreeDir: string, settings: OwnSettings): Pr
 function writeUnseededMarker(home: string): void {
   mkdirSync(home, { recursive: true, mode: 0o700 });
   writeFileSync(seedMarker(home), `${JSON.stringify({ seeded: false })}\n`, 'utf8');
+  if (!existsSync(join(home, 'agents.json'))) writeFileSync(join(home, 'agents.json'), '[]\n', 'utf8');
 }
 
 async function runPreview(options: {

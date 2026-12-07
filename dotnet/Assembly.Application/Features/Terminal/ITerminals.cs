@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Assembly.Application.Features.Terminal;
 
 /// <summary>The terminal feature's operations, on the machine that owns the shell.</summary>
@@ -13,3 +15,4 @@ internal interface ITerminals
 }
 
 internal sealed record ListArgs(string? Owner = null);
+internal sealed record CloseOwnerArgs([property: JsonRequired] string Owner);

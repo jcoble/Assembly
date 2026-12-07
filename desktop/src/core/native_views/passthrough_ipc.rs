@@ -1,7 +1,7 @@
-//! Platform-independent geometry and SvelteKit -> GPUI IPC types shared with `PassthroughSurface`.
+//! Platform-independent geometry and hybrid WebView <-> GPUI IPC types shared with `PassthroughSurface`.
 
 use gpui_kit::*;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::browser::BrowserCommand;
 
@@ -111,10 +111,12 @@ pub enum HybridIpcMessage {
         destination: Option<String>,
     },
     /// Opens the native GPUIKit `NewSessionForm` draft composer inside `#native-chat-slot`,
-    /// optionally pre-selecting a registered project by ID.
+    /// optionally pre-selecting a registered project by ID and a linked worktree/checkout folder.
     NewSession {
         #[serde(default)]
         project_id: Option<String>,
+        #[serde(default)]
+        folder: Option<String>,
     },
     /// Sent by SvelteKit on mount/HMR reload when `window.__BACKEND__` needs to be pushed again.
     Ready,
@@ -134,13 +136,39 @@ pub enum HybridIpcMessage {
     OpenExternalUrl { url: String },
     /// Sent by SvelteKit when an in-app provider sign-in finishes so an open GPUI draft refreshes its models.
     ProviderSignedIn,
+    /// Retries the latest owner prompt on the active session after the opt-in US proxy is enabled.
+    RetryRegionBlockedPrompt {
+        #[serde(default)]
+        session_id: Option<String>,
+    },
     /// Sent by SvelteKit when providers are added, edited, removed, or re-keyed so an open GPUI draft reloads its agent list.
     ProvidersChanged,
+    /// Sent by SvelteKit after the unified Project Setup modal creates/adds a project.
+    ProjectCreated {
+        project_id: String,
+        // Carried in the SvelteKit IPC payload for contract parity; Desktop re-reads the authoritative record by `project_id`.
+        #[serde(default)]
+        #[allow(dead_code)]
+        machine: String,
+        #[serde(default)]
+        #[allow(dead_code)]
+        title: String,
+    },
     /// Drives the native embedded browser host (`BrowserHost`) and receives a matching `browserResponse` reply.
     BrowserCommand {
         request_id: u64,
         command: BrowserCommand,
     },
+}
+
+/// Outbound GPUI -> SvelteKit events sent via `SharedWebView::push_hybrid_event`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum HybridHostEvent<'a> {
+    /// Jumps SvelteKit directly to a Settings section (for example `"plugins"` for Providers).
+    OpenSettings { section: &'a str },
+    /// Tells SvelteKit the user clicked inside the native GPUI Chat pane so non-occluding popovers can dismiss.
+    ChatFocused,
 }
 
 /// True only for plain `http://` and `https://` web addresses without control characters or whitespace.

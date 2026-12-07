@@ -168,4 +168,105 @@ public sealed partial class RemoteReleaseInstallTests
         listener.Stop();
         Assert.Equal("fresh\tnone\tfree", await shell.RunAsync("fixture-host", RemoteMachineCheck.Command(port), null, default));
     }
+
+    [Fact]
+    public async Task ResetUnrecognized_wipes_only_assembly_host_and_preserves_local_share_ssh_and_cli_homes()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var (install, _, _, _) = Fixture();
+        Directory.CreateDirectory(Path.Combine(Installed, "serve"));
+        File.WriteAllText(Path.Combine(Installed, "stale-file"), "old-unrecognized");
+        Directory.CreateDirectory(Path.Combine(Home, ".config/assembly-host"));
+        File.WriteAllText(Path.Combine(Home, ".config/assembly-host/env"), "ASSEMBLY_TOKEN=stale\n");
+        Directory.CreateDirectory(Path.GetDirectoryName(UnitFile)!);
+        File.WriteAllText(UnitFile, "[Service]\nExecStart=/opt/someone-else/server\n");
+
+        // Paths that MUST NEVER be touched by resetUnrecognized.
+        var localShare = Path.Combine(Home, ".local/share/assembly/keep.txt");
+        var sshConfig = Path.Combine(Home, ".ssh/config");
+        var claudeHome = Path.Combine(Home, ".claude/history.jsonl");
+        var codexHome = Path.Combine(Home, ".codex/auth.json");
+        var geminiHome = Path.Combine(Home, ".gemini/settings.json");
+        var gitRepo = Path.Combine(Home, "dev/my-repo/README.md");
+        foreach (var path in new[] { localShare, sshConfig, claudeHome, codexHome, geminiHome, gitRepo })
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, "keep-" + Path.GetFileName(path));
+        }
+
+        File.Delete(Path.Combine(Bin, "ss"));
+        Script("ss", "#!/bin/sh\nexit 0\n");
+        await Assert.ThrowsAsync<CallFailed>(() => install.InstallLatestAsync(Machine, _ => { }, default));
+
+        // Restore ss stub that reports the freshly started loopback listener after install.
+        File.Delete(Path.Combine(Bin, "ss"));
+        Script("ss", "#!/bin/sh\nif [ -f \"$HOME/assembly-host/bin/assembly-remote-server\" ]; then printf 'LISTEN 0 128 127.0.0.1:9797 0.0.0.0:*\\n'; fi\n");
+
+        var receipt = await install.InstallLatestAsync(Machine, _ => { }, default, resetUnrecognized: true);
+        Assert.Equal(Version, receipt.Version);
+        Assert.False(File.Exists(Path.Combine(Installed, "stale-file")));
+        Assert.Equal("keep-keep.txt", File.ReadAllText(localShare));
+        Assert.Equal("keep-config", File.ReadAllText(sshConfig));
+        Assert.Equal("keep-history.jsonl", File.ReadAllText(claudeHome));
+        Assert.Equal("keep-auth.json", File.ReadAllText(codexHome));
+        Assert.Equal("keep-settings.json", File.ReadAllText(geminiHome));
+        Assert.Equal("keep-README.md", File.ReadAllText(gitRepo));
+    }
+
+    [Fact]
+    public async Task ResetUnrecognized_still_refuses_without_wiping_when_another_program_holds_port()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var (install, _, _, _) = Fixture();
+        Directory.CreateDirectory(Installed);
+        File.WriteAllText(Path.Combine(Installed, "notes"), "someone's notes");
+        File.Delete(Path.Combine(Bin, "ss"));
+        Script("ss", "#!/bin/sh\nprintf '%s\\n' 'LISTEN 0 128 127.0.0.1:9797 0.0.0.0:* users:((\"nginx\",pid=2147483646,fd=5))'\n");
+
+        await Refused(() => install.InstallLatestAsync(Machine, _ => { }, default, resetUnrecognized: true), "port_taken",
+            "Port 9797 on box is in use by nginx, so nothing was changed. Change the port in Settings, or free it there.");
+    }
+
+    [Fact]
+    public async Task Checkout_env_without_explicit_push_opt_in_pulls_from_GitHub_releases_and_never_calls_UploadAsync()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var (install, shell, handler, serverSha) = Fixture();
+        var packages = Assembly.Infrastructure.Updates.UpdateSources.RemotePackagesForHost(shell, Home, checkout: Repository(), pushCheckoutRemotes: false);
+        Assert.Null(packages);
+        Assert.False(Assembly.Infrastructure.Updates.UpdateSources.ShouldPushCheckoutRemotes(k => k == "ASSEMBLY_DEV_CHECKOUT" ? Repository() : null));
+        Assert.False(Assembly.Infrastructure.Updates.UpdateSources.ShouldPushCheckoutRemotes(k => k switch { "ASSEMBLY_DEV_CHECKOUT" => Repository(), "ASSEMBLY_PUSH_CHECKOUT_REMOTES" => "0", _ => null }));
+        Assert.True(Assembly.Infrastructure.Updates.UpdateSources.ShouldPushCheckoutRemotes(k => k switch { "ASSEMBLY_DEV_CHECKOUT" => Repository(), "ASSEMBLY_PUSH_CHECKOUT_REMOTES" => "1", _ => null }));
+        Assert.IsType<CheckoutPackages>(Assembly.Infrastructure.Updates.UpdateSources.RemotePackagesForHost(shell, Home, checkout: Repository(), pushCheckoutRemotes: true));
+
+        var uploadShell = new RecordingUploadShell(Home, Github, Path.Combine(_root, "python"), Bin);
+        var feed = new RemoteReleaseFeed(new HttpClient(handler), LastSigner!.PublicKey);
+        var releaseInstall = new RemoteReleaseInstall(feed, uploadShell, TimeProvider.System, Version, packages);
+        await using var jobs = new RemoteReleaseJobs(releaseInstall, (name, _) => name == "box" ? Machine : null, (_, _) => Task.CompletedTask, feed);
+        var source = Assembly.Infrastructure.Updates.UpdateSources.ForHost(new HttpClient(handler), TimeProvider.System, jobs, checkout: Repository(), home: Home);
+
+        await source.InstallAsync("box", _ => { }, default);
+
+        Assert.Equal(0, uploadShell.Uploads);
+        Assert.Equal(serverSha, Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(Path.Combine(Installed, "bin/assembly-remote-server")))));
+        Assert.Contains(Base + Archive, File.ReadAllText(Path.Combine(Github, "fetched")), StringComparison.Ordinal);
+    }
+
+    private sealed class RecordingUploadShell(string home, string github, string pythonPath, string bin) : RemoteReleaseShell
+    {
+        internal int Uploads;
+        internal override Task<string> RunAsync(string target, string command, Action<string>? line, CancellationToken ct) =>
+            RunProcessAsync(new Assembly.Application.Common.Agents.AgentCommand("sh", ["-c", "cd \"$HOME\"; " + command], home), new Dictionary<string, string>
+            {
+                ["HOME"] = home,
+                ["GITHUB_FIXTURE"] = github,
+                ["PYTHONPATH"] = pythonPath,
+                ["PATH"] = $"{bin}:/usr/bin:/bin"
+            }, line, ct);
+        internal override Task UploadAsync(string target, string file, string remotePath, CancellationToken ct)
+        {
+            Interlocked.Increment(ref Uploads);
+            throw new InvalidOperationException("UploadAsync must not be called when ASSEMBLY_PUSH_CHECKOUT_REMOTES!=1");
+        }
+    }
 }

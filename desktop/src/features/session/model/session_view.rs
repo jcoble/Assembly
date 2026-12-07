@@ -475,17 +475,26 @@ fn positive_acknowledgment(ack: &serde_json::Value) -> bool {
 }
 
 /// A row's item key: a row with no item is its own, by seq; deltas share their message's.
+/// Synthesized ACP V1 message/thought ids (`v1:...`) scope by `run_id` when present so older persisted
+/// multi-turn sessions that reused `v1:msg:1` / `v1:thought:1` across runs never overwrite Turn 1 at the top.
 pub fn key_of(row: &Row) -> String {
     match &row.item_id {
         None => format!("seq:{}", row.seq),
-        Some(item) => format!(
-            "{}:{item}",
-            if row.kind == "delta" {
+        Some(item) => {
+            let kind = if row.kind == "delta" {
                 "message"
             } else {
                 &row.kind
+            };
+            if let Some(run) = row.run_id.as_deref()
+                && item.starts_with("v1:")
+                && matches!(kind, "message" | "thinking")
+            {
+                format!("{kind}:{run}:{item}")
+            } else {
+                format!("{kind}:{item}")
             }
-        ),
+        }
     }
 }
 

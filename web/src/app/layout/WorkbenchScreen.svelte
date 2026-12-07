@@ -1,10 +1,32 @@
 <script lang="ts">
   import { onDestroy, tick, untrack } from 'svelte';
-  import { sessionInspectedTargetStore, sessionSelectionStore } from '@/entities/session';
+  import { Check, X } from '@lucide/svelte';
+  import { connectedRemoteMachineNames, machineDirectoryStore } from '@/entities/machine';
+  import {
+    projectDirectoryStore,
+    projectSetupRequestStore,
+    type ProjectSetupCreated,
+    type ProjectSetupRequest
+  } from '@/entities/project';
+  import { providerOpsStore } from '@/entities/provider';
+  import {
+    sessionDirectoryStore,
+    sessionInspectedTargetStore,
+    sessionSelectionStore
+  } from '@/entities/session';
   import { workflowRunStore } from '@/entities/workflow-run';
   import { createSessionOverrideInvalidator } from '@/features/other-project-picker';
-  import { ProviderSignInModal } from '@/features/provider-auth';
-  import { AddMachineModal, RemoteConnections } from '@/features/remote-connections';
+  import { ProjectSetupDialog } from '@/features/project-setup';
+  import {
+    ProviderSignInModal,
+    UsProxyPromptModal,
+    providerSignInModalStore
+  } from '@/features/provider-auth';
+  import {
+    AddMachineModal,
+    RemoteConnections,
+    addMachineModalStore
+  } from '@/features/remote-connections';
   import { SessionRail } from '@/features/session-rail';
   import { CodeEditorPage } from '@/pages/code-editor';
   import { AgentMailPage } from '@/pages/agent-mail';
@@ -21,10 +43,16 @@
   import { WorkflowsPage } from '@/pages/workflows';
   import { engineStreamStore, socketConnectionStore } from '@/shared/api';
   import { appSettingsStore } from '@/shared/config';
-  import { getNativeChatSlotBridge } from '@/shared/native-host';
+  import { backendClockStore } from '@/shared/lib';
+  import {
+    getNativeChatSlotBridge,
+    notifyProjectCreated,
+    openNativeNewSession
+  } from '@/shared/native-host';
   import { workbenchNavigationStore } from '@/shared/routing';
   import { SplitSash } from '@/shared/ui/split-sash';
   import { workbenchLayoutStore } from './workbenchLayoutStore.svelte';
+  import { resolveCurrentPendingAutoSignIn } from './pendingAutoSignInBridge';
   import WorkbenchRightPanel from './WorkbenchRightPanel.svelte';
   import WorkbenchStatusStrip from './WorkbenchStatusStrip.svelte';
   import WorkbenchTopBar from './WorkbenchTopBar.svelte';
@@ -34,6 +62,11 @@
   let centerAreaEl = $state<HTMLElement | null>(null);
   let resourceOverlayTab = $state<ResourceManagerTab | null>(null);
   let usageOverlayOpen = $state(false);
+  let projectAddedToast = $state<{
+    project: ProjectSetupCreated;
+    expiresAtMs: number;
+    showStartAction: boolean;
+  } | null>(null);
 
   let dragStartRailWidth = 0;
   let dragStartRightWidth = 0;
@@ -46,6 +79,8 @@
   let dockDragStartHeight = 220;
   let dockDragPointerId: number | null = null;
   let syncedInitialProblemsDock = false;
+
+  const settingsOpen = $derived(workbenchNavigationStore.fullFrameScreen === 'settings');
 
   const chatVisible = $derived(
     workbenchNavigationStore.fullFrameScreen === null && !workbenchNavigationStore.secondaryExpanded
@@ -172,6 +207,94 @@
       nativeBridge?.setChatSlotElement(null);
     }
   });
+
+  $effect(() => {
+    const nowMs = backendClockStore.nowMs;
+    if (projectAddedToast && nowMs >= projectAddedToast.expiresAtMs) {
+      projectAddedToast = null;
+    }
+  });
+
+  $effect(() => {
+    const isAddRemoteOpen = addMachineModalStore.isOpen;
+    const suspendedReason = projectSetupRequestStore.suspendedReason;
+    if (suspendedReason !== 'add-remote') return;
+    untrack(() => {
+      projectSetupRequestStore.syncAddRemoteModal(
+        isAddRemoteOpen,
+        connectedRemoteMachineNames(machineDirectoryStore.list),
+        workbenchNavigationStore.fullFrameScreen
+      );
+    });
+  });
+
+  $effect(() => {
+    const screen = workbenchNavigationStore.fullFrameScreen;
+    const suspendedReason = projectSetupRequestStore.suspendedReason;
+    if (suspendedReason !== 'manage-remotes') return;
+    untrack(() => {
+      projectSetupRequestStore.syncFullFrameScreen(screen);
+    });
+  });
+
+  // Globally consume pending auto-sign-in so Capsule `Use <Provider>` works even with Settings closed.
+  $effect(() => {
+    const resolution = resolveCurrentPendingAutoSignIn();
+    if (resolution.kind === 'clear') {
+      untrack(() => providerOpsStore.clearPendingAutoSignIn(resolution.provider));
+    } else if (resolution.kind === 'open') {
+      untrack(() => {
+        providerOpsStore.clearPendingAutoSignIn(resolution.provider);
+        providerSignInModalStore.open(resolution.target);
+      });
+    }
+  });
+
+  function startSessionForProject(projectId: string): void {
+    projectAddedToast = null;
+    workbenchNavigationStore.openFullFrame(null);
+    if (workbenchNavigationStore.secondaryExpanded) {
+      workbenchNavigationStore.toggleSecondaryExpanded();
+    }
+    openNativeNewSession(projectId);
+  }
+
+  function handleProjectCreated(
+    project: ProjectSetupCreated,
+    req: Extract<ProjectSetupRequest, { mode: 'setup' }>
+  ): void {
+    void projectDirectoryStore.reload();
+    if (req.source === 'composer') {
+      notifyProjectCreated(project.id, project.machine, project.title);
+      req.onCreated?.(project);
+      return;
+    }
+    if (req.source === 'projects') {
+      req.onCreated?.(project);
+      return;
+    }
+    if (req.source === 'rail' || req.source === 'command_palette') {
+      req.onCreated?.(project);
+      const noActiveSession =
+        sessionDirectoryStore.list.length === 0 || !sessionSelectionStore.selectedId;
+      if (noActiveSession) {
+        startSessionForProject(project.id);
+      } else {
+        projectAddedToast = {
+          project,
+          expiresAtMs: backendClockStore.nowMs + 10_000,
+          showStartAction: true
+        };
+      }
+      return;
+    }
+    req.onCreated?.(project);
+    projectAddedToast = {
+      project,
+      expiresAtMs: backendClockStore.nowMs + 8_000,
+      showStartAction: true
+    };
+  }
 </script>
 
 <svelte:window
@@ -183,7 +306,7 @@
   onblur={() => endDockDrag()}
 />
 
-<div class="workbench">
+<div class="workbench" inert={settingsOpen}>
   <WorkbenchTopBar />
 
   <div class="body-row">
@@ -221,15 +344,8 @@
         <section class="full-frame-card">
           <AgentMailPage onBack={() => workbenchNavigationStore.openFullFrame(null)} />
         </section>
-      {:else if workbenchNavigationStore.fullFrameScreen === 'settings'}
-        {#snippet remoteConnections()}
-          <RemoteConnections />
-        {/snippet}
-        <SettingsPage
-          initialSection={workbenchNavigationStore.settingsSection}
-          onClose={() => workbenchNavigationStore.openFullFrame(null)}
-          {remoteConnections}
-        />
+      {:else if settingsOpen}
+        <!-- SettingsPage renders as a sibling outside `.workbench` so `inert={settingsOpen}` freezes background panes without freezing Settings. -->
       {:else if workbenchNavigationStore.fullFrameScreen !== null}
         <section class="overlay-card">
           <h2>{workbenchNavigationStore.fullFrameScreen}</h2>
@@ -383,9 +499,57 @@
     <UsagePage onClose={() => (usageOverlayOpen = false)} />
   {/if}
 
-  <ProviderSignInModal />
-  <AddMachineModal />
+  <ProjectSetupDialog
+    onProjectCreated={handleProjectCreated}
+    onAddRemote={() => addMachineModalStore.open()}
+    onManageRemotes={() => workbenchNavigationStore.openFullFrame('settings', 'connections')}
+  />
+
+  {#if projectAddedToast}
+    <div
+      class="project-toast glass-popover"
+      role="status"
+      aria-live="polite"
+      data-occludes-chat=""
+      data-testid="project-added-toast"
+    >
+      <Check size={14} class="toast-check" />
+      <span class="toast-copy">{projectAddedToast.project.title} added</span>
+      {#if projectAddedToast.showStartAction}
+        <button
+          type="button"
+          class="toast-action"
+          onclick={() => startSessionForProject(projectAddedToast!.project.id)}
+        >
+          Start session
+        </button>
+      {/if}
+      <button
+        type="button"
+        class="toast-dismiss"
+        aria-label="Dismiss notification"
+        onclick={() => (projectAddedToast = null)}
+      >
+        <X size={13} />
+      </button>
+    </div>
+  {/if}
 </div>
+
+{#if settingsOpen}
+  {#snippet remoteConnections()}
+    <RemoteConnections />
+  {/snippet}
+  <SettingsPage
+    initialSection={workbenchNavigationStore.settingsSection}
+    onClose={() => workbenchNavigationStore.openFullFrame(null)}
+    {remoteConnections}
+  />
+{/if}
+
+<ProviderSignInModal />
+<UsProxyPromptModal />
+<AddMachineModal />
 
 <style>
   .workbench { display: flex; flex-direction: column; width: 100%; height: 100%; background: transparent; overflow: hidden; }
@@ -408,4 +572,11 @@
   .right-column { flex-shrink: 0; min-height: 0; height: 100%; }
   .return-btn { height: 30px; padding: 0 12px; border-radius: var(--radius-sm); border: 1px solid var(--color-field-border); background: var(--color-selected); color: var(--color-text); font-size: 12px; cursor: pointer; }
   .muted { color: var(--color-text-3); font-size: 11.5px; }
+  .project-toast { position: fixed; bottom: 40px; left: 50%; transform: translateX(-50%); z-index: 260; display: inline-flex; align-items: center; gap: 10px; padding: 8px 10px 8px 12px; border-radius: var(--radius-md); color: var(--color-text); font-size: 12.5px; }
+  .project-toast :global(.toast-check) { color: var(--color-accent); flex-shrink: 0; }
+  .toast-copy { font-weight: 500; white-space: nowrap; }
+  .toast-action { height: 24px; padding: 0 9px; border: none; border-radius: var(--radius-sm); background: var(--color-accent); color: var(--color-on-accent); font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+  .toast-action:hover { filter: brightness(1.06); }
+  .toast-dismiss { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border: none; border-radius: 5px; background: transparent; color: var(--color-text-3); cursor: pointer; }
+  .toast-dismiss:hover { background: var(--color-hover); color: var(--color-text); }
 </style>

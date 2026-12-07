@@ -321,7 +321,7 @@ public sealed class SessionRailMutationsSocketTests : IDisposable
         var afterRow = afterRail.GetProperty("sessions").EnumerateArray()
             .Single(row => row.GetProperty("kind").GetString() == "session" && row.GetProperty("sessionId").GetString() == sessionId);
         Assert.Equal(remoteDirB, afterRow.GetProperty("repoUrl").GetString());
-        Assert.Equal("remote-proj-b", afterRow.GetProperty("group").GetString());
+        Assert.Equal("Remote Beta", afterRow.GetProperty("group").GetString());
 
         // Full disconnect + reconnect (even if Desktop's local session_info still held the old project_id)
         // must re-apply Remote's moved SessionItem snapshot cleanly without throwing SqliteException or bricking RemoteMachine.
@@ -371,7 +371,7 @@ public sealed class SessionRailMutationsSocketTests : IDisposable
         var reconnectRow = afterReconnect.GetProperty("sessions").EnumerateArray()
             .Single(row => row.GetProperty("kind").GetString() == "session" && row.GetProperty("sessionId").GetString() == sessionId);
         Assert.Equal(remoteDirB, reconnectRow.GetProperty("repoUrl").GetString());
-        Assert.Equal("remote-proj-b", reconnectRow.GetProperty("group").GetString());
+        Assert.Equal("Remote Beta", reconnectRow.GetProperty("group").GetString());
         Assert.Equal(1, hosts.Mac.Fixture.Number("SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name='session_project_once'"));
     }
 

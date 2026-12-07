@@ -201,8 +201,16 @@ internal sealed class SessionsFeature : IFeature
                     var inspected = await _remoteFolders.InspectAsync(args.CanonicalRoot, cancellation);
                     if (inspected.RootPath != args.CanonicalRoot)
                         throw new CallFailed("The project root changed.", "source_changed");
+                    var requestedCheckout = args.CheckoutPath ?? args.Create.CheckoutPath;
+                    string? resolvedCheckout = null;
+                    if (!string.IsNullOrWhiteSpace(requestedCheckout))
+                    {
+                        if (args.Create.ParentSessionId is not null)
+                            throw new CallFailed("A child session inherits its parent's checkout.", "invalid_folder");
+                        resolvedCheckout = await _remoteFolders.ResolveProjectCheckoutAsync(inspected.RootPath, requestedCheckout, cancellation);
+                    }
                     return new SessionCreationPreparation(args.TargetMachine, args.FromMachine, args.Create.ClientId,
-                        args.ProjectId, inspected.RootPath);
+                        args.ProjectId, inspected.RootPath, resolvedCheckout);
                 });
             }, order: args => CreateOrder(args.Create.ClientId, null));
     }
@@ -241,6 +249,19 @@ internal sealed class SessionsFeature : IFeature
             : CancellationTokenSource.CreateLinkedTokenSource(call.Cancellation, call.SourceGuard.Changed);
         var token = stop?.Token ?? call.Cancellation;
         var preparation = prepare is null ? null : await prepare(token);
+        if (preparation is null && !string.IsNullOrWhiteSpace(args.CheckoutPath))
+        {
+            if (args.ProjectId is null || args.ParentSessionId is not null)
+                throw new CallFailed("checkoutPath requires a top-level project session.", "invalid_folder");
+            var preProject = _projects?.Find(args.ProjectId);
+            if (preProject is null || preProject.Removed || preProject.Machine != "local")
+                throw new CallFailed("The selected project is unavailable on this owner.", "wrong_machine");
+            if (_remoteFolders is null)
+                throw new CallFailed("Checkout path validation is unavailable.", "invalid_folder");
+            var validatedCheckout = await _remoteFolders.ResolveProjectCheckoutAsync(preProject.RootPath, args.CheckoutPath, token);
+            preparation = new SessionCreationPreparation(_owningMachine!, _owningMachine!, args.ClientId,
+                preProject.Id, preProject.RootPath, validatedCheckout, isRemote: false);
+        }
         var machine = _machines.Named(null) ?? throw new CallFailed("The local owner is unavailable.", "unavailable");
         var configured = (await machine.AgentsAsync(token)).Any(agent => agent.Id == args.Agent);
         return scope =>
@@ -262,13 +283,17 @@ internal sealed class SessionsFeature : IFeature
                 parentLocation = _store.OwningLocation(scope, args.ParentSessionId);
                 if (parentLocation is null || !parentLocation.Ready) throw new CallFailed("The parent's checkout is not ready.", "checkout_not_ready");
             }
-            var folder = parentLocation?.Folder ?? preparation?.CanonicalRoot ?? BareSessionFolder.ForHome(_owningHome);
-            if (projectId is not null && preparation is null)
+            var folder = parentLocation?.Folder ?? preparation?.CheckoutFolder ?? preparation?.CanonicalRoot ?? BareSessionFolder.ForHome(_owningHome);
+            string? acceptedProjectRoot = preparation?.CanonicalRoot;
+            if (projectId is not null && preparation is not { IsRemote: true })
             {
                 var project = _projects?.Find(scope, projectId);
                 if (project is null || project.Removed || project.Machine != "local")
                     throw new CallFailed("The selected project is unavailable on this owner.", "wrong_machine");
-                if (parentLocation is null) folder = project.RootPath;
+                if (preparation is not null && project.RootPath != preparation.CanonicalRoot)
+                    throw new CallFailed("The project root changed.", "source_changed");
+                acceptedProjectRoot = project.RootPath;
+                if (parentLocation is null) folder = preparation?.CheckoutFolder ?? project.RootPath;
             }
             if (string.IsNullOrWhiteSpace(folder) || !Path.IsPathFullyQualified(folder))
                 throw new CallFailed("The owner's home is unavailable.", "configuration_unavailable");
@@ -277,7 +302,8 @@ internal sealed class SessionsFeature : IFeature
                 args.ParentSessionId, args.ParentSessionId is null ? args.Title : args.Title ?? "Session",
                 initialConfig: args.InitialConfig, preparation: preparation);
             var committed = _store.FindByClient(scope, args.ClientId, _owningMachine!);
-            return new Created(session.SessionId, committed.CheckoutOperationId, committed.ProjectId, committed.AcceptedRoot, committed.Facts);
+            var acceptedRoot = committed.AcceptedRoot is null ? null : acceptedProjectRoot ?? committed.AcceptedRoot;
+            return new Created(session.SessionId, committed.CheckoutOperationId, committed.ProjectId, acceptedRoot, committed.Facts);
         };
     }
 
@@ -302,13 +328,15 @@ internal sealed class SessionsFeature : IFeature
     internal sealed record CreateArgs([property: JsonRequired] string Agent, [property: JsonRequired] string ClientId,
         string? ProjectId = null, string? Machine = null, CheckoutIntent? Checkout = null,
         string? ParentSessionId = null, string? Title = null, InitialSessionConfig? InitialConfig = null,
-        ExpectedSource? ExpectedSource = null);
+        ExpectedSource? ExpectedSource = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? CheckoutPath = null);
 
     [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
     internal sealed record ByClientArgs([property: JsonRequired] string ClientId, string? Machine = null, ExpectedSource? ExpectedSource = null);
     [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
     internal sealed record CreateAtRootArgs([property: JsonRequired] string TargetMachine, [property: JsonRequired] string FromMachine,
-        [property: JsonRequired] CreateArgs Create, [property: JsonRequired] string ProjectId, [property: JsonRequired] string CanonicalRoot);
+        [property: JsonRequired] CreateArgs Create, [property: JsonRequired] string ProjectId, [property: JsonRequired] string CanonicalRoot,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? CheckoutPath = null);
     internal sealed record ByClientReply(string? SessionId, string? CheckoutState, string? State, string? CheckoutOperationId = null, string? ProjectId = null, string? AcceptedRoot = null, CreatedSessionFacts? Facts = null);
 
     internal sealed record CreatedSessionFacts(string Machine, string Agent, string? ParentSessionId,

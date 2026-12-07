@@ -19,8 +19,16 @@ internal sealed class TerminalFeature : IFeature
     public void Register(ICallRegistry calls)
     {
         var json = TerminalJson.Default;
-        calls.Read("terminal", "start", json.StartArgs, json.TerminalInfo, (args, call) => _host.StartAsync(args, call.Cancellation));
-        calls.Read("terminal", "list", json.ListArgs, json.IReadOnlyListTerminalInfo, (args, call) => _host.ListAsync(args.Owner, call.Cancellation));
+        calls.Read("terminal", "start", json.StartArgs, json.TerminalInfo, (args, call) =>
+        {
+            RequireViewOwnerPeer(args.Owner, call);
+            return _host.StartAsync(args, call.Cancellation);
+        });
+        calls.Read("terminal", "list", json.ListArgs, json.IReadOnlyListTerminalInfo, (args, call) =>
+        {
+            RequireViewOwnerPeer(args.Owner, call);
+            return _host.ListAsync(args.Owner, call.Cancellation);
+        });
         calls.Read("terminal", "write", json.WriteArgs, json.Empty, async (args, call) =>
         {
             await _host.WriteAsync(args.Terminal, args.Data, call.Cancellation);
@@ -37,7 +45,19 @@ internal sealed class TerminalFeature : IFeature
             await _host.CloseAsync(args.Terminal, call.Cancellation);
             return new Empty();
         });
+        calls.Read("terminal", "closeOwner", json.CloseOwnerArgs, json.Empty, async (args, call) =>
+        {
+            RequireViewOwnerPeer(args.Owner, call);
+            await _host.CloseOwnerAsync(args.Owner, call.Cancellation);
+            return new Empty();
+        });
         // State is always empty: catch-up is terminal/read. Each change carries its published key, the terminal id.
         calls.Topic(OutputTopic, json.OutputRow, key: _ => "", state: (_, _) => [], terminal: true);
+    }
+
+    private static void RequireViewOwnerPeer(string? owner, CallContext call)
+    {
+        if (owner is { Length: > 0 } && owner.StartsWith("view:", StringComparison.Ordinal) && call.Peer is not OwnerPeer)
+            throw new CallFailed("Forbidden.", "forbidden");
     }
 }

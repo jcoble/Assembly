@@ -14,7 +14,7 @@ public sealed partial class ProjectStore
             throw new CallFailed("Another project already uses that folder.");
         s.Execute("UPDATE projects SET root_path=$root,repo_key=$repo WHERE id=$id", new SqlArg("$root", inspection.RootPath),
             new SqlArg("$repo", inspection.RepoKey), new SqlArg("$id", id));
-        Changed(s); return (p with { RootPath = inspection.RootPath, RepoKey = inspection.RepoKey }, inspection);
+        Changed(s, id); return (p with { RootPath = inspection.RootPath, RepoKey = inspection.RepoKey }, inspection);
     }
 
     public ProjectRecord Remove(IWriteScope s, string id, bool onlyIfEmpty)
@@ -27,6 +27,6 @@ public sealed partial class ProjectStore
         if (p.RemovedAt is not null) return p;
         var at = Now;
         s.Execute("UPDATE projects SET removed_at=$at WHERE id=$id", new SqlArg("$at", at), new SqlArg("$id", id));
-        Changed(s); return p with { RemovedAt = at };
+        Changed(s, id); return p with { RemovedAt = at };
     }
 }

@@ -8,7 +8,7 @@
   import { untrack } from 'svelte';
   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import type { MachineSummary } from '@/entities/machine';
-  import { providerDirectoryStore } from '@/entities/provider';
+  import { providerDirectoryStore, providerOpsStore } from '@/entities/provider';
   import { ProviderSignInPanel } from '@/features/provider-auth';
   import { fetchInstalledTools, isSocketAbort, socketConnectionStore } from '@/shared/api';
   import { createAbortScope } from '@/shared/lib';
@@ -30,7 +30,9 @@
   let checkingAll = $state(false);
 
   const isLocal = $derived(!machine || Boolean(machine.local) || machine.kind === 'local');
-  const machineLabel = $derived(isLocal ? 'This Mac' : (machine?.name ?? 'Remote machine'));
+  const machineLabel = $derived(
+    isLocal ? providerOpsStore.localMachineLabel : (machine?.name ?? 'Remote machine')
+  );
   const engineMachine = $derived(
     isLocal
       ? socketConnectionStore.localEngineMachine
@@ -288,6 +290,7 @@
         {#if engineMachine}
           <ProviderRuntimeSection
             machine={engineMachine}
+            detectMachine={isLocal ? '' : (machine?.name ?? '')}
             provider={selectedRow.id}
             providerName={selectedRow.name}
           />

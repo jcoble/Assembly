@@ -11,6 +11,7 @@ import SquareTerminal from '@lucide/svelte/icons/square-terminal';
 import Type from '@lucide/svelte/icons/type';
 import Zap from '@lucide/svelte/icons/zap';
 import type { Component } from 'svelte';
+import { getLocalMachineLabel } from '../../../shared/lib/localMachineLabel.ts';
 
 export interface SettingsSectionMeta {
   id: string;
@@ -71,7 +72,7 @@ export const SETTINGS_ROWS: SettingsRowMeta[] = [
     section: 'plugins',
     card: 'AI Subscriptions',
     title: 'Providers',
-    description: 'Turn on the AI subscriptions you use across This Mac and your connected machines.',
+    description: 'Turn on the AI subscriptions you use across this computer and your connected machines.',
     keywords: 'providers agents models sign in subscriptions'
   },
   {
@@ -237,36 +238,31 @@ export const SETTINGS_ROWS: SettingsRowMeta[] = [
     keywords: 'rust rust-analyzer lsp'
   },
   {
-    id: 'app-update-check',
+    id: 'updates-auto-tools',
     section: 'general',
     card: 'Updates',
-    title: 'Check for updates',
-    description: 'Look for a newer signed Assembly release.',
-    keywords: 'version release upgrade updates'
+    title: 'Automatic tool updates',
+    description:
+      'Quietly keep provider CLIs and ACP adapters up to date when sessions are idle. Never interrupts active work or restarts Assembly.',
+    keywords: 'automatic tool updates cli adapter background quiet track 1'
   },
   {
-    id: 'app-update-install',
+    id: 'updates-background-app',
     section: 'general',
     card: 'Updates',
-    title: 'Install update',
-    description: 'Download, verify, install and restart Assembly.',
-    keywords: 'download restart upgrade updates'
+    title: 'Background app updates',
+    description:
+      'Download and verify new Assembly desktop and remote host releases automatically; restart when you choose.',
+    keywords: 'automatic background app download upgrade release desktop remote'
   },
   {
-    id: 'provider-updates',
+    id: 'updates-machines',
     section: 'general',
     card: 'Updates',
-    title: 'Provider updates',
-    description: 'Manage background updates for connected provider runtimes.',
-    keywords: 'agents acp adapters provider update'
-  },
-  {
-    id: 'provider-cli-updates',
-    section: 'general',
-    card: 'Updates',
-    title: 'Installed CLIs',
-    description: 'Inspect or manually update command-line tools on this machine.',
-    keywords: 'cli command line provider version update'
+    title: 'Machines',
+    description:
+      'Review Assembly versions across this computer and connected remotes, check for updates, and restart safely.',
+    keywords: 'machines updates desktop remote host check restart safety guard'
   },
   {
     id: 'helper-route',
@@ -314,7 +310,20 @@ export const SETTINGS_ROWS: SettingsRowMeta[] = [
 const ROWS_BY_ID = new Map(SETTINGS_ROWS.map((row) => [row.id, row]));
 
 export function rowMeta(id: string): SettingsRowMeta {
-  return ROWS_BY_ID.get(id)!;
+  const meta = ROWS_BY_ID.get(id)!;
+  if (id === 'providers') {
+    return {
+      ...meta,
+      description: `Turn on the AI subscriptions you use across ${getLocalMachineLabel()} and your connected machines.`
+    };
+  }
+  if (id === 'updates-machines') {
+    return {
+      ...meta,
+      description: `Review Assembly versions across ${getLocalMachineLabel()} and connected remotes, check for updates, and restart safely.`
+    };
+  }
+  return meta;
 }
 
 export function filterSettingsRows(query: string): Set<string> {

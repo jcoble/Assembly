@@ -140,7 +140,7 @@
     const folder = record.canonicalCwd.trim();
     const branch = record.owned?.branch ?? record.available?.branchHint ?? '';
     const remote = record.machine !== 'local';
-    const turnCount = remote ? detail?.messageCount ?? 0 : record.messageCount ?? 0;
+    const turnCount = detail?.messageCount ?? record.messageCount ?? 0;
     const list: { label: string; value: string; title?: string }[] = [
       {
         label: 'Session',
@@ -188,6 +188,14 @@
   <button type="button" class="row-open" title={shownTitle} onclick={openRow}>
     <ProviderIcon icon={record.icon} remote={record.machine !== 'local'} size={13} />
     <span class="row-title">{shownTitle}</span>
+    {#if record.source === 'provider'}
+      <Chip
+        class="h-4 shrink-0 px-1.5 text-[10px] font-medium"
+        data-testid="session-history-external-badge"
+      >
+        Resumable
+      </Chip>
+    {/if}
     <span class="row-when" title={exactLocalTime(record.updatedAt)}>{age}</span>
   </button>
   <button

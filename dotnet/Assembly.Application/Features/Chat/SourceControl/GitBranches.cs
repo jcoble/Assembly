@@ -31,16 +31,20 @@ public sealed class GitBranches(IGit git)
     {
         if (Refusal(name) is { } reason) throw new CallFailed(reason);
         name = name.Trim();
+        expectedHead = Empty(expectedHead);
         var before = await new GitStatusReader(git).ReadAsync(root, ct);
         if (before.Head != expectedHead) throw new CallFailed("The branch moved since you looked. Refresh and try again.");
-        var run = await git.RunAsync(root, ["branch", name], null, null, ct);
-        if (run.ExitCode != 0) throw GitErrors.From("branch", run);
+        // On an unborn repository (0 commits), `git branch <name>` fails; `git switch -c <name>` updates the unborn HEAD branch cleanly.
+        string[] args = before.Head is null ? ["switch", "-c", name] : ["branch", name];
+        var run = await git.RunAsync(root, args, null, null, ct);
+        if (run.ExitCode != 0) throw GitErrors.From(args[0], run);
         return new("Created branch " + name, await new GitStatusReader(git).ReadAsync(root, ct));
     }
     public async Task<GitWriteResult> SwitchAsync(string root, string name, bool create, string? expectedHead, CancellationToken ct)
     {
         if (Refusal(name) is { } reason) throw new CallFailed(reason);
         name = name.Trim();
+        expectedHead = Empty(expectedHead);
         if (create && (await new GitStatusReader(git).ReadAsync(root, ct)).Head != expectedHead) throw new CallFailed("The branch moved since you looked. Refresh and try again.");
         var run = await git.RunAsync(root, create ? ["switch", "-c", name] : ["switch", name], null, null, ct);
         if (run.ExitCode != 0) throw GitErrors.From("switch", run);
@@ -56,5 +60,5 @@ public sealed class GitBranches(IGit git)
         if (name.Contains("..", StringComparison.Ordinal) || name.StartsWith('/') || name.EndsWith('/') || name.EndsWith(".lock", StringComparison.Ordinal)) return "That is not a name git will accept for a branch";
         return null;
     }
-    private static string? Empty(string value) => value.Length == 0 ? null : value;
+    private static string? Empty(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 }

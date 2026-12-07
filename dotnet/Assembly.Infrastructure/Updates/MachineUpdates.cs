@@ -13,13 +13,16 @@ namespace Assembly.Infrastructure.Updates;
 /// of the app so a failure can't repeat forever; the button can always try again. An app that's behind gets ready the same
 /// way, and restarts only when someone says so. A machine this app can't update has nothing behind and no update of its own.
 /// </summary>
-internal sealed class MachineUpdates(IUpdateSource source, MachineStatus status, InstalledCalls local,
+internal sealed partial class MachineUpdates(IUpdateSource source, MachineStatus status, InstalledCalls local,
     Func<string, CancellationToken, Task<InstalledTools?>> remote, Action? reload, BackgroundWork work, TextWriter log, UpdateProgress? progress = null) : IFeature
 {
     private readonly UpdateProgress _progress = progress ?? new(status);
+    private TwoTrackUpdateCoordinator? _twoTrack;
     private const string ThisApp = "";
     private readonly HashSet<string> _updating = [];
     private readonly HashSet<string> _started = [];
+    private readonly Dictionary<string, (string Place, CancellationTokenSource Cts)> _installCancels = new(StringComparer.Ordinal);
+    private CancellationTokenSource? _restartCts;
     private TaskCompletionSource _freed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private bool _restarting;
 
@@ -44,15 +47,15 @@ internal sealed class MachineUpdates(IUpdateSource source, MachineStatus status,
             if (call.Peer is not OwnerPeer) throw new CallFailed("Owner access is required.", "forbidden");
             return Task.FromResult(new UpdateStarted(Start(args.Machine)));
         });
-        calls.Read("updates", "cancel", UpdatesJson.Default.InstalledArgs, UpdatesJson.Default.UpdateStarted, (_, call) =>
+        calls.Read("updates", "cancel", UpdatesJson.Default.CancelArgs, UpdatesJson.Default.UpdateStarted, (args, call) =>
         {
             if (call.Peer is not OwnerPeer) throw new CallFailed("Owner access is required.", "forbidden");
-            return Task.FromResult(new UpdateStarted(Cancel()));
+            return Task.FromResult(new UpdateStarted(Cancel(args.Machine)));
         });
         calls.Read("updates", "install", UpdatesJson.Default.InstallArgs, UpdatesJson.Default.UpdateStarted, (args, call) =>
         {
             if (call.Peer is not OwnerPeer) throw new CallFailed("Owner access is required.", "forbidden");
-            return Task.FromResult(new UpdateStarted(Install(args.Machine)));
+            return Task.FromResult(new UpdateStarted(Install(args.Machine, args.ResetUnrecognized)));
         });
         calls.Read("updates", "restart", UpdatesJson.Default.InstalledArgs, UpdatesJson.Default.UpdateStarted, (_, call) =>
         {
@@ -77,6 +80,63 @@ internal sealed class MachineUpdates(IUpdateSource source, MachineStatus status,
             await CheckNowAsync(null, call.Cancellation);
             return new UpdateChecked(true);
         });
+        calls.Read("updates", "applyPreview", UpdatesJson.Default.ApplyPreviewArgs, UpdatesJson.Default.ApplyPreviewReply, async (args, call) =>
+        {
+            if (call.Peer is not OwnerPeer) throw new CallFailed("Owner access is required.", "forbidden");
+            return _twoTrack is { } coordinator
+                ? await coordinator.ApplyPreviewAsync(args.Machine, call.Cancellation)
+                : new ApplyPreviewReply(source.AppReady, source.AppReady is not null, [], [], [], []);
+        });
+        calls.Read("updates", "applyAll", UpdatesJson.Default.ApplyAllArgs, UpdatesJson.Default.ApplyAllReply, async (args, call) =>
+        {
+            if (call.Peer is not OwnerPeer) throw new CallFailed("Owner access is required.", "forbidden");
+            if (_twoTrack is { } coordinator)
+                return await coordinator.ApplyAllAsync(args, call.Cancellation);
+            return new ApplyAllReply(RestartApp());
+        });
+        calls.Read("updates", "cancelApplyWait", UpdatesJson.Default.CancelApplyWaitArgs, UpdatesJson.Default.CancelApplyWaitReply, (args, call) =>
+        {
+            if (call.Peer is not OwnerPeer) throw new CallFailed("Owner access is required.", "forbidden");
+            return Task.FromResult(new CancelApplyWaitReply(_twoTrack?.CancelApplyWait(args.Machine) ?? false));
+        });
+    }
+
+    internal void EnableTwoTrack(TwoTrackUpdateCoordinator coordinator) => _twoTrack = coordinator;
+
+    internal void NotifyActivityChanged() => _twoTrack?.NotifyActivityChanged();
+
+    /// <summary>Calls off everything pre-commit in the run or on a specific machine. False once commit/install has started, or with nothing to call off.</summary>
+    internal bool Cancel(string? machine = null)
+    {
+        var isGlobal = string.IsNullOrEmpty(machine);
+        var normalized = isGlobal || machine == "local" ? null : machine;
+        var applyScope = isGlobal ? null : machine;
+
+        var progressCancelled = isGlobal ? _progress.Cancel() : _progress.CancelMachine(normalized);
+
+        List<CancellationTokenSource> opCancels = [];
+        lock (_updating)
+        {
+            foreach (var (name, entry) in _installCancels)
+            {
+                if ((isGlobal || string.Equals(name, normalized, StringComparison.Ordinal)) && !_progress.IsInstalling(entry.Place))
+                    opCancels.Add(entry.Cts);
+            }
+            if ((isGlobal || normalized is null) && _restartCts is not null)
+                opCancels.Add(_restartCts);
+        }
+        foreach (var cts in opCancels)
+        {
+            try { cts.Cancel(); }
+            catch (ObjectDisposedException) { }
+        }
+
+        var applyCancelled = _twoTrack?.CancelApplyWait(applyScope) ?? false;
+        var stageCancelled = isGlobal
+            ? (_twoTrack?.CancelAllStages() ?? false)
+            : (_twoTrack?.CancelStage(normalized) ?? false);
+
+        return progressCancelled || opCancels.Count > 0 || applyCancelled || stageCancelled;
     }
 
     /// <summary>
@@ -93,7 +153,7 @@ internal sealed class MachineUpdates(IUpdateSource source, MachineStatus status,
     }
 
     /// <summary>Calls off everything downloading in the run. False once an install has started, or with nothing to call off.</summary>
-    internal bool Cancel() => _progress.Cancel();
+    internal bool Cancel() => Cancel(null);
 
     /// <summary>The first check, and every remote's check from here on.</summary>
     internal void Begin()
@@ -127,6 +187,12 @@ internal sealed class MachineUpdates(IUpdateSource source, MachineStatus status,
         if (machine is null)
         {
             var here = UpdateCheck.Local(BackendBuild.Version, await TryRead(async () => await local.ReadAsync(stop)), wanted);
+            if (_twoTrack is { } coordinator)
+            {
+                if (fresh) coordinator.ClearStageSuppression(null);
+                coordinator.AfterCheck(null, true, here);
+                return;
+            }
             status.Updates(null, here);
             if (here.Any(item => item.Kind == "desktop" && item.State == UpdateItem.Behind && item.Wanted is not null && source.StartsAppUpdate(item.Wanted))) StartBy(ThisApp);
             return;
@@ -140,6 +206,12 @@ internal sealed class MachineUpdates(IUpdateSource source, MachineStatus status,
         {
             // Offered nothing and started by nothing: pressing it could only fail. The reason is on the card.
             status.Updates(machine, [.. items.Select(item => item.State == UpdateItem.Behind ? item with { State = UpdateItem.Unknown } : item)]);
+            return;
+        }
+        if (_twoTrack is { } remoteCoordinator)
+        {
+            if (fresh) remoteCoordinator.ClearStageSuppression(machine);
+            remoteCoordinator.AfterCheck(machine, reachable, items);
             return;
         }
         status.Updates(machine, items);
@@ -167,24 +239,43 @@ internal sealed class MachineUpdates(IUpdateSource source, MachineStatus status,
     /// A saved machine with no remote gets one, and then it's in the normal rule: its hello is checked like any other's.
     /// Takes the same place as that machine's update.
     /// </summary>
-    internal bool Install(string machine)
+    internal bool Install(string machine, bool resetUnrecognized = false)
     {
-        if (status.Items.All(item => item.Name != machine)) throw new CallFailed("Unknown remote machine.", "unknown_machine");
+        var item = status.Items.FirstOrDefault(i => i.Name == machine) ?? throw new CallFailed("Unknown remote machine.", "unknown_machine");
         if (!Take(machine)) return false;
+        var place = item.Ssh ?? machine;
+        var opCts = new CancellationTokenSource();
+        lock (_updating) _installCancels[machine] = (place, opCts);
+        status.Updating(machine, true, null);
+        var run = _progress.Begin(machine, place, 0, downloads: true);
         work.Start("remote install", async stop =>
         {
             string? ending = null;
+            string? errorReason = null;
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(stop, opCts.Token, run);
             try
             {
-                status.Updating(machine, true, null);
-                await source.InstallAsync(machine, note => status.Updating(machine, true, note), stop);
+                await source.InstallAsync(machine, note => status.Updating(machine, true, note), linked.Token, resetUnrecognized);
+                run.ThrowIfCancellationRequested();
+                opCts.Token.ThrowIfCancellationRequested();
             }
-            catch (CallFailed error) { ending = "Install failed: " + error.Message; }
-            catch (Exception error) when (error is IOException or System.ComponentModel.Win32Exception) { ending = "Install failed: " + error.Message; }
+            catch (OperationCanceledException) when (opCts.IsCancellationRequested || run.IsCancellationRequested)
+            {
+            }
+            catch (OperationCanceledException error) when (!stop.IsCancellationRequested)
+            {
+                ending = "Install failed: " + error.Message;
+                errorReason = "cancelled";
+            }
+            catch (CallFailed error) { ending = "Install failed: " + error.Message; errorReason = error.Reason; }
+            catch (Exception error) when (error is IOException or System.ComponentModel.Win32Exception) { ending = "Install failed: " + error.Message; errorReason = "io_error"; }
             finally
             {
+                _progress.End(place);
+                lock (_updating) _installCancels.Remove(machine);
+                opCts.Dispose();
                 Free(machine);
-                status.Updating(machine, false, ending);
+                status.Updating(machine, false, ending, errorReason);
             }
         });
         return true;
@@ -198,29 +289,48 @@ internal sealed class MachineUpdates(IUpdateSource source, MachineStatus status,
     internal bool RestartApp()
     {
         if (source.AppReady is null) throw new CallFailed("No update is ready to restart into.", "no_update");
+        CancellationTokenSource opCts;
         lock (_updating)
         {
             if (_restarting) return false;
             _restarting = true;
+            _restartCts = opCts = new CancellationTokenSource();
         }
+        status.Restarting(true, null);
+        status.UpdateFigure(null, status.Items.FirstOrDefault(i => i.Name is null)?.UpdatePercent, true);
         work.Start("restart to update", async stop =>
         {
             string? ending = null;
             var taken = false;
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(stop, opCts.Token);
             try
             {
-                status.Restarting(true, null);
-                await TakeWhenFreeAsync(ThisApp, () => status.Restarting(true, WaitingForTools), stop);
+                await TakeWhenFreeAsync(ThisApp, () => status.Restarting(true, WaitingForTools), linked.Token);
                 taken = true;
-                await source.RestartAppAsync(note => status.Restarting(true, note), stop);
+                await source.RestartAppAsync(note => status.Restarting(true, note), linked.Token);
+                opCts.Token.ThrowIfCancellationRequested();
+            }
+            catch (OperationCanceledException) when (opCts.IsCancellationRequested)
+            {
+            }
+            catch (OperationCanceledException error) when (!stop.IsCancellationRequested)
+            {
+                ending = "Couldn't restart: " + error.Message;
             }
             catch (CallFailed error) { ending = "Couldn't restart: " + error.Message; }
             catch (Exception error) when (error is IOException or System.ComponentModel.Win32Exception) { ending = "Couldn't restart: " + error.Message; }
             finally
             {
                 if (taken) Free(null);
-                lock (_updating) _restarting = false;
+                lock (_updating)
+                {
+                    _restarting = false;
+                    if (ReferenceEquals(_restartCts, opCts)) _restartCts = null;
+                }
+                opCts.Dispose();
                 status.Restarting(false, ending);
+                if (Updating(null)) _progress.Republish(UpdateProgress.ThisMachine);
+                else status.UpdateFigure(null, null, false);
             }
         });
         return true;
@@ -276,6 +386,7 @@ internal sealed class MachineUpdates(IUpdateSource source, MachineStatus status,
     {
         var machine = item.Name;
         string? ending = null;
+        string? errorReason = null;
         var cancelled = false;
         var place = machine is null ? UpdateProgress.ThisMachine : item.Ssh ?? machine;
         var downloaded = (item.Updates ?? []).Count(update => update.State == UpdateItem.Behind && update.Kind is "desktop" or "backend");
@@ -300,14 +411,14 @@ internal sealed class MachineUpdates(IUpdateSource source, MachineStatus status,
             // What this run got ready goes with it, so there's no Restart to Update for an update someone called off.
             if (machine is null && source.AppReady != readyBefore) source.DropAppReady();
         }
-        catch (CallFailed error) { ending = "Update failed: " + error.Message; }
-        catch (Exception error) when (error is IOException or System.ComponentModel.Win32Exception) { ending = "Update failed: " + error.Message; }
+        catch (CallFailed error) { ending = "Update failed: " + error.Message; errorReason = error.Reason; }
+        catch (Exception error) when (error is IOException or System.ComponentModel.Win32Exception) { ending = "Update failed: " + error.Message; errorReason = "io_error"; }
         finally
         {
             _progress.End(place);
             Free(machine);
             if (machine is null) status.RestartReady(source.AppReady);
-            status.Updating(machine, false, ending);
+            status.Updating(machine, false, ending, errorReason);
         }
         if (cancelled) return;
         if (ending is null) Updated();

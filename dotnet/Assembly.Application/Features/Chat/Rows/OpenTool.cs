@@ -53,14 +53,14 @@ internal sealed class OpenTool(string itemId, string? runId = null, string? sess
         // Some agents fill the shown text with a description while the tool runs, so it counts as output only at the end.
         var output = _fields.Output ?? (IsDone ? _fields.ContentText : null);
         var path = ToolSummary.Path(_fields.Input, sessionFolder)
-            ?? ToolSummary.InFolder(_fields.Diffs?.SelectMany(diff => diff.Paths).FirstOrDefault() ?? _fields.Paths?[0], _fields.Input, sessionFolder);
+            ?? ToolSummary.InFolder(_fields.Diffs?.SelectMany(diff => diff.Paths).FirstOrDefault() ?? _fields.Paths?.FirstOrDefault(), _fields.Input, sessionFolder);
         var detail = new ToolDetail(ItemId, input, output, diff?.Text, path,
             TerminalIds: _fields.TerminalIds, AcpSessionId: _fields.AcpSessionId,
             OutputSource: _fields.Output is not null ? "raw" : output is not null ? "content" : null);
 
         var state = failed || _fields.Status == "failed" ? "failed" : _fields.Status is "completed" or "cancelled" ? _fields.Status : "started";
         var name = _fields.Name ?? _fields.Title ?? (_fields.Kind == "other" ? null : _fields.Kind) ?? "Tool";
-        var summary = ToolSummary.Of(_fields.Input) ?? _fields.Title;
+        var summary = ToolSummary.Of(_fields.Input, _fields.Kind, diff is not null) ?? _fields.Title;
         var line = new ToolPayload(name, state, summary == name ? null : summary, path, diff?.Added, diff?.Removed,
             HasDetail: input is not null || output is not null || diff is not null || _hasTerminal, _fields.Kind, diff is { Files.Count: > 1 } ? diff.Files : null, NamedPaths(path, diff));
 

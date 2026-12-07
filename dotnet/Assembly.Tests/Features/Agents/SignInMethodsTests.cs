@@ -56,6 +56,18 @@ public sealed class SignInMethodsTests
         Assert.DoesNotContain("SECRET", json);
     }
 
+    [Fact]
+    public void Device_method_is_preferred_when_requested_and_falls_back_when_absent()
+    {
+        AuthMethod[] mixed = [new("chat-gpt", "ChatGPT", "agent", null, [], [], null),
+            new("chat-gpt-device-code", "ChatGPT (device code)", "agent", null, [], [], null)];
+        Assert.Equal("chat-gpt-device-code", SignInMethods.Choose(SignInMethods.Runnable(mixed), preferDevice: true)!.MethodId);
+        Assert.Equal("chat-gpt", SignInMethods.Choose(SignInMethods.Runnable(mixed), preferDevice: false)!.MethodId);
+
+        AuthMethod[] browserOnly = [new("claude-ai-login", "Claude Subscription", "terminal", null, [], [], null)];
+        Assert.Equal("claude-ai-login", SignInMethods.Choose(SignInMethods.Runnable(browserOnly), preferDevice: true)!.MethodId);
+    }
+
     [Theory]
     [InlineData("http://localhost:1455/auth/callback", "localhost", 1455)]
     [InlineData("http://127.0.0.1:1455/auth/callback", "127.0.0.1", 1455)]

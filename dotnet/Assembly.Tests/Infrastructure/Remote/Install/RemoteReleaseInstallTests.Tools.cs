@@ -302,4 +302,30 @@ public sealed partial class RemoteReleaseInstallTests
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         while (!done()) await Task.Delay(10, deadline.Token);
     }
+
+    [Fact]
+    public async Task LocalReleaseTools_does_not_block_cancel_during_adapter_download_or_busy_cli_check()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var feed = SignedFeed(out var shell);
+        var topics = new TopicSet();
+        var status = new MachineStatus(topics, []);
+        var progress = new UpdateProgress(status);
+        var data = Path.Combine(Home, "mac-cancel");
+        Directory.CreateDirectory(data);
+        var agents = Path.Combine(data, "agents.json");
+        FakeCli("claude", "1.0.0", "2.0.0");
+        File.WriteAllText(agents, "[]");
+        var tools = new LocalReleaseTools(feed, shell, agents, Path.Combine(data, "adapters"), () => true,
+            Path.Combine(Repository(), "dotnet/scripts/agents-file.sh"), progress);
+
+        var token = progress.Begin(null, UpdateProgress.ThisMachine, 2, downloads: true);
+        Assert.True(status.Items[0].UpdateCancellable);
+        var busy = await Assert.ThrowsAsync<CallFailed>(() => tools.UpdateAsync(new(true, [new("claude", "2.0.0")]), _ => { }, token));
+        Assert.Equal("remote_busy", busy.Reason);
+        Assert.False(progress.IsInstalling(UpdateProgress.ThisMachine));
+        Assert.True(status.Items[0].UpdateCancellable);
+        Assert.True(progress.Cancel());
+        Assert.True(token.IsCancellationRequested);
+    }
 }

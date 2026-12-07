@@ -9,6 +9,7 @@ using Assembly.Application.Features.GitHub;
 using Assembly.Infrastructure.GitHub;
 using Assembly.Infrastructure.Persistence;
 using Assembly.Infrastructure.Topics;
+using Microsoft.Extensions.Time.Testing;
 
 namespace Assembly.Tests.Features.GitHub;
 
@@ -27,19 +28,26 @@ public sealed class GitHubFixture : IAsyncDisposable
     private GitHubCalls? _calls;
     private CaptureRegistry? _registry;
 
-    public GitHubFixture(string? brokerBaseUrl = null)
+    public GitHubFixture(string? baseUrl = null, TimeProvider? time = null)
     {
+        var clock = time ?? TimeProvider.System;
         Directory.CreateDirectory(_root);
-        Database = AppDatabase.Open(Path.Combine(_root, "test.db"), TimeProvider.System, Topics);
+        Database = AppDatabase.Open(Path.Combine(_root, "test.db"), clock, Topics);
         Client = new HttpClient(Handler);
         Http = new GitHubHttpClient(Client);
         Settings = new GitHubSettings(Database, Secrets, Http);
         Http.Bind(Settings);
-        OAuth = new GitHubOAuth(Client, Settings, TimeProvider.System, brokerBaseUrl);
+        OAuth = new GitHubOAuth(Client, Settings, clock, baseUrl);
     }
 
     public void Enqueue(string route, string body, int status = 200, string mediaType = "application/json") =>
-        Handler.Queue.Enqueue((route, body, status, mediaType));
+        Handler.Enqueue(route, (_, _) => Task.FromResult(new HttpResponseMessage((HttpStatusCode)status)
+        {
+            Content = new StringContent(body, Encoding.UTF8, mediaType)
+        }));
+
+    public void EnqueueHandler(string route, Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> responder) =>
+        Handler.Enqueue(route, responder);
 
     public async Task<string?> ActiveSecretText()
     {
@@ -109,7 +117,9 @@ public sealed class GitHubFixture : IAsyncDisposable
 
     public sealed class FakeHttp : HttpMessageHandler
     {
-        public Queue<(string Route, string Body, int Status, string MediaType)> Queue { get; } = new();
+        private readonly Lock _lock = new();
+        private Queue<(string Route, Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> Responder)> Queue { get; } = new();
+        private readonly List<(int TargetCount, TaskCompletionSource Signal)> _waiters = [];
         public List<RecordedRequest> Requests { get; } = [];
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
@@ -117,18 +127,101 @@ public sealed class GitHubFixture : IAsyncDisposable
             ct.ThrowIfCancellationRequested();
             var body = request.Content is null ? "" : await request.Content.ReadAsStringAsync(ct);
             var headers = request.Headers.ToDictionary(h => h.Key, h => string.Join(", ", h.Value), StringComparer.OrdinalIgnoreCase);
-            Requests.Add(new(request.Method.Method, request.RequestUri!.ToString(), request.RequestUri.PathAndQuery, body, headers));
-            Assert.True(Queue.Count > 0, $"Unexpected HTTP request to {request.RequestUri.PathAndQuery}");
-            var next = Queue.Dequeue();
-            Assert.Equal(next.Route, request.RequestUri.PathAndQuery);
-            return new HttpResponseMessage((HttpStatusCode)next.Status)
+            (string Route, Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> Responder) next;
+            List<TaskCompletionSource>? ready = null;
+            lock (_lock)
             {
-                Content = new StringContent(next.Body, Encoding.UTF8, next.MediaType)
-            };
+                Requests.Add(new(request.Method.Method, request.RequestUri!.ToString(), request.RequestUri.PathAndQuery, body, headers));
+                Assert.True(Queue.Count > 0, $"Unexpected HTTP request to {request.RequestUri.PathAndQuery}");
+                next = Queue.Dequeue();
+                for (var i = _waiters.Count - 1; i >= 0; i--)
+                {
+                    if (Requests.Count >= _waiters[i].TargetCount)
+                    {
+                        ready ??= [];
+                        ready.Add(_waiters[i].Signal);
+                        _waiters.RemoveAt(i);
+                    }
+                }
+            }
+            if (ready is not null)
+            {
+                foreach (var signal in ready) signal.TrySetResult();
+            }
+            Assert.Equal(next.Route, request.RequestUri.PathAndQuery);
+            return await next.Responder(request, ct);
+        }
+
+        public void Enqueue(string route, Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> responder)
+        {
+            lock (_lock) Queue.Enqueue((route, responder));
+        }
+
+        public Task WaitForRequestCountAsync(int count, CancellationToken ct = default)
+        {
+            lock (_lock)
+            {
+                if (Requests.Count >= count) return Task.CompletedTask;
+                var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                _waiters.Add((count, tcs));
+                return tcs.Task.WaitAsync(ct);
+            }
+        }
+
+        public int RequestCount
+        {
+            get { lock (_lock) return Requests.Count; }
         }
     }
 
     public sealed record RecordedRequest(string Method, string FullUri, string PathAndQuery, string Body, Dictionary<string, string> Headers);
+
+    public sealed class PollingClock : FakeTimeProvider
+    {
+        private readonly Lock _lock = new();
+        private readonly List<TimeSpan> _createdDelays = [];
+        private readonly List<(int TargetCount, TaskCompletionSource Signal)> _waiters = [];
+
+        public IReadOnlyList<TimeSpan> CreatedDelays
+        {
+            get { lock (_lock) return [.. _createdDelays]; }
+        }
+
+        public Task WaitForTimerCountAsync(int count, CancellationToken ct = default)
+        {
+            lock (_lock)
+            {
+                if (_createdDelays.Count >= count) return Task.CompletedTask;
+                var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                _waiters.Add((count, tcs));
+                return tcs.Task.WaitAsync(ct);
+            }
+        }
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = base.CreateTimer(callback, state, dueTime, period);
+            List<TaskCompletionSource>? ready = null;
+            lock (_lock)
+            {
+                _createdDelays.Add(dueTime);
+                for (var i = _waiters.Count - 1; i >= 0; i--)
+                {
+                    if (_createdDelays.Count >= _waiters[i].TargetCount)
+                    {
+                        ready ??= [];
+                        ready.Add(_waiters[i].Signal);
+                        _waiters.RemoveAt(i);
+                    }
+                }
+            }
+            if (ready is not null)
+            {
+                foreach (var signal in ready) signal.TrySetResult();
+            }
+            return timer;
+        }
+    }
 
     private sealed class CaptureRegistry(IAppDatabase db) : ICallRegistry
     {

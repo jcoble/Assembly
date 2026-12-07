@@ -22,7 +22,11 @@ internal sealed class WorktreesFeature(
     IUtilityModel? utility = null,
     WorktreeAgentStarter? agentStarter = null,
     TimeProvider? time = null,
-    Func<string?>? readDefaultAgent = null) : IFeature
+    Func<string?>? readDefaultAgent = null,
+    IAppDatabase? db = null,
+    Func<string, CancellationToken, ValueTask>? closeViewTerminals = null,
+    Action<string>? onWorktreeRemoved = null,
+    string? defaultWorktreeRoot = null) : IFeature
 {
     private const int MaxInspectFactsBytes = 32 * 1024;
 
@@ -44,10 +48,23 @@ internal sealed class WorktreesFeature(
             return new WorktreeList((await new WorktreeReader(_git).ReadAsync(SessionPaths.RootOf(sessions, args.Session), call.Cancellation)).ToArray());
         });
 
+        calls.Write("worktrees", "create", WorktreesJson.Default.CreateArgs, WorktreesJson.Default.WorktreeCreateResult,
+            async (args, call) =>
+            {
+                var ops = CreateOperations();
+                var result = routes is not null
+                    ? await routes.RouteWorktreeAsync("create", WorktreesJson.Default.CreateArgs, WorktreesJson.Default.WorktreeCreateResult,
+                        args, args.Session, args.ProjectId, args.Root, args.ExpectedSource, call, isWrite: true,
+                        root => _writes.RunAsync(root, () => ops.CreateAsync(root, args.Branch, args.Base, args.CreateBranch, args.Path, call.Cancellation)))
+                    : await RunLocalAsync(args.Session, args.Root, call,
+                        root => _writes.RunAsync(root, () => ops.CreateAsync(root, args.Branch, args.Base, args.CreateBranch, args.Path, call.Cancellation)));
+                return _ => result;
+            }, args => OrderKey(args.Session, args.ProjectId, args.Root, args.Path ?? args.Branch));
+
         calls.Write("worktrees", "remove", WorktreesJson.Default.RemoveArgs, WorktreesJson.Default.WorktreeActionResult,
             async (args, call) =>
             {
-                var ops = new WorktreeOperations(_git, _time);
+                var ops = CreateOperations();
                 var result = routes is not null
                     ? await routes.RouteWorktreeAsync("remove", WorktreesJson.Default.RemoveArgs, WorktreesJson.Default.WorktreeActionResult,
                         args, args.Session, args.ProjectId, args.Root, args.ExpectedSource, call, isWrite: true,
@@ -60,7 +77,7 @@ internal sealed class WorktreesFeature(
         calls.Write("worktrees", "archive", WorktreesJson.Default.ArchiveArgs, WorktreesJson.Default.WorktreeArchiveResult,
             async (args, call) =>
             {
-                var ops = new WorktreeOperations(_git, _time);
+                var ops = CreateOperations();
                 var result = routes is not null
                     ? await routes.RouteWorktreeAsync("archive", WorktreesJson.Default.ArchiveArgs, WorktreesJson.Default.WorktreeArchiveResult,
                         args, args.Session, args.ProjectId, args.Root, args.ExpectedSource, call, isWrite: true,
@@ -145,10 +162,23 @@ internal sealed class WorktreesFeature(
         return await execute(resolvedRoot);
     }
 
+    private WorktreeOperations CreateOperations() =>
+        new(_git, _time, db, closeViewTerminals, onWorktreeRemoved, defaultWorktreeRoot);
+
     private static string OrderKey(string? session, string? projectId, string? root, string path) =>
         "worktree:" + (session ?? projectId ?? root ?? path);
 
     internal sealed record Args([property: JsonRequired] string Session,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ExpectedSource? ExpectedSource = null);
+
+    internal sealed record CreateArgs(
+        [property: JsonRequired] string Branch,
+        string? Base = null,
+        bool CreateBranch = true,
+        string? Path = null,
+        string? Root = null,
+        string? Session = null,
+        string? ProjectId = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ExpectedSource? ExpectedSource = null);
 
     internal sealed record RemoveArgs([property: JsonRequired] string Path, bool Force = false,
@@ -175,6 +205,7 @@ internal sealed class WorktreesFeature(
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? FromMachine = null);
 
     internal sealed record WorktreeList(Worktree[] Worktrees);
+    internal sealed record WorktreeCreateResult(string Message, Worktree Worktree, Worktree[] Worktrees);
     internal sealed record WorktreeActionResult(string Message, Worktree[] Worktrees);
     internal sealed record WorktreeArchiveResult(string Message, string ArchivePath, Worktree[] Worktrees);
     internal sealed record WorktreeInspectResult(string Answer);
@@ -184,11 +215,13 @@ internal sealed class WorktreesFeature(
 /// <summary>The arguments and answers for the worktrees socket feature.</summary>
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 [JsonSerializable(typeof(WorktreesFeature.Args))]
+[JsonSerializable(typeof(WorktreesFeature.CreateArgs))]
 [JsonSerializable(typeof(WorktreesFeature.RemoveArgs))]
 [JsonSerializable(typeof(WorktreesFeature.ArchiveArgs))]
 [JsonSerializable(typeof(WorktreesFeature.InspectHelperArgs))]
 [JsonSerializable(typeof(WorktreesFeature.StartAgentSessionArgs))]
 [JsonSerializable(typeof(WorktreesFeature.WorktreeList))]
+[JsonSerializable(typeof(WorktreesFeature.WorktreeCreateResult))]
 [JsonSerializable(typeof(WorktreesFeature.WorktreeActionResult))]
 [JsonSerializable(typeof(WorktreesFeature.WorktreeArchiveResult))]
 [JsonSerializable(typeof(WorktreesFeature.WorktreeInspectResult))]

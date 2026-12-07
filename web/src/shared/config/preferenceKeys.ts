@@ -11,5 +11,9 @@ export const PREFERENCE_KEYS = {
   layoutRightWidth: 'web.layout.rightWidth',
   layoutChatSplitRatio: 'web.layout.chatSplitRatio',
   disabledProviders: 'providers.disabled',
-  onboardingDismissed: 'onboarding.dismissed'
+  providerUsProxy: 'providers.usProxy',
+  onboardingDismissed: 'onboarding.dismissed',
+  onboardingFirstRunShown: 'onboarding.firstRunShown',
+  autoUpdateTools: 'updates.autoUpdateTools',
+  autoDownloadUpdates: 'updates.autoDownloadUpdates'
 } as const;

@@ -398,4 +398,55 @@ cp "$GITHUB_FIXTURE/$(basename "$url")" "$out"
         Assert.Contains("nothing was stopped", failed.Message, StringComparison.Ordinal);
         Assert.DoesNotContain(" stop ", SystemctlLog, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public async Task Cancelling_ApplyStaged_wait_kills_wait_idle_pid_and_remote_busy_restores_cancellability()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var (install, _, _, _) = Fixture();
+        var staged = await install.StageLatestAsync(Machine, _ => { }, default);
+        var topics = new Assembly.Infrastructure.Topics.Topics();
+        var status = new Assembly.Application.Common.Machines.MachineStatus(topics, ["box"]);
+        var progress = new Assembly.Infrastructure.Updates.UpdateProgress(status);
+        var installWithProgress = new RemoteReleaseInstall(
+            new RemoteReleaseFeed(new HttpClient(new RemoteReleaseFeedTests.Handler([]))),
+            new LocalShell(Home, Github, Path.Combine(_root, "python"), Bin),
+            TimeProvider.System,
+            updateProgress: progress);
+
+        using var session = RunningSession();
+        Session(session.Id);
+        var runToken = progress.Begin("box", "fixture-host", 0, downloads: true);
+        using var stop = new CancellationTokenSource();
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(runToken, stop.Token);
+        var waitSeen = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var applying = installWithProgress.ApplyStagedAsync(Machine, staged, phase =>
+        {
+            if (phase == RemoteReleaseInstall.WaitingWords) waitSeen.TrySetResult();
+        }, linked.Token);
+        await waitSeen.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+        var pidFile = Path.Combine(staged.StageDirectory, "wait-idle.pid");
+        Assert.True(File.Exists(pidFile));
+        var waiterPid = int.Parse(File.ReadAllText(pidFile).Trim());
+        Assert.True(status.Items[1].UpdateCancellable);
+
+        Assert.True(progress.CancelMachine("box"));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => applying.WaitAsync(TimeSpan.FromSeconds(30)));
+        Assert.False(File.Exists(pidFile));
+        Assert.True(Directory.Exists(staged.StageDirectory));
+        Assert.Throws<ArgumentException>(() => { using var gone = Process.GetProcessById(waiterPid); });
+
+        // Verify remote_busy after Installing restores cancellability on UpdateProgress.
+        progress.End("fixture-host");
+        var busyToken = progress.Begin("box", "fixture-host", 0, downloads: true);
+        progress.Installing("fixture-host");
+        Assert.False(status.Items[1].UpdateCancellable);
+        progress.ClearInstalling("fixture-host");
+        Assert.True(status.Items[1].UpdateCancellable);
+        Assert.True(progress.Cancel());
+        Assert.True(busyToken.IsCancellationRequested);
+        session.StandardInput.Close();
+        await session.WaitForExitAsync();
+    }
 }

@@ -1,3 +1,5 @@
+import type { ProviderCatalogAgent, ProviderRecord } from '@/entities/provider';
+import { getLocalMachineLabel } from '../../../shared/lib/localMachineLabel.ts';
 import type {
   PresenceKind,
   RailCursor,
@@ -122,7 +124,7 @@ export function sessionDetailsLine(entry: RailEntry, offline: boolean): string {
   const parts: string[] = [];
   if (offline) parts.push('offline');
   if (entry.handle) parts.push(entry.handle);
-  parts.push(entry.machine ?? 'This Mac');
+  parts.push(entry.machine ?? getLocalMachineLabel());
   const loc = entry.branch?.trim() || entry.worktree?.trim();
   if (loc) parts.push(loc);
   return parts.join(' · ');
@@ -131,4 +133,62 @@ export function sessionDetailsLine(entry: RailEntry, offline: boolean): string {
 export function sessionDeepLink(sessionId: string, machine?: string | null): string {
   const base = `assembly://session/${encodeURIComponent(sessionId)}`;
   return machine ? `${base}?profile=${encodeURIComponent(machine)}` : base;
+}
+
+export interface ReadyProviderCheckInput {
+  railAgentsCount: number;
+  disabledIds: ReadonlySet<string>;
+  records: readonly Pick<
+    ProviderRecord,
+    'id' | 'entityId' | 'authState' | 'installation' | 'checkedMs' | 'reason'
+  >[];
+  agentsByMachine: Readonly<Record<string, readonly ProviderCatalogAgent[]>>;
+}
+
+function isCustomOrigin(origin?: string | null): boolean {
+  return origin === 'custom' || origin === 'openai';
+}
+
+export function hasAnyReadyProvider(input: ReadyProviderCheckInput): boolean {
+  if (input.railAgentsCount > 0) return true;
+  const { disabledIds, records, agentsByMachine } = input;
+  const allAgents = Object.values(agentsByMachine).flat();
+
+  for (const r of records) {
+    if (disabledIds.has(r.id)) continue;
+    if (r.authState === 'signed_in' || r.authState === 'signedIn') return true;
+    const custom = allAgents.some((a) => a.id === r.id && isCustomOrigin(a.origin));
+    const cleanReason = !r.reason || (custom && r.reason === 'version_unknown');
+    if (
+      r.authState === 'unverified' &&
+      r.checkedMs !== null &&
+      cleanReason &&
+      r.installation === 'installed'
+    ) {
+      return true;
+    }
+  }
+
+  for (const agent of allAgents) {
+    if (disabledIds.has(agent.id)) continue;
+    if (agent.isApiKey) {
+      if (agent.hasKey !== false) return true;
+      continue;
+    }
+    const matching = records.filter(
+      (r) => r.id === agent.id || (agent.providerTargetId && r.entityId === agent.providerTargetId)
+    );
+    const blocked = matching.some(
+      (r) =>
+        r.authState === 'needs_sign_in' ||
+        r.authState === 'needsSignIn' ||
+        r.authState === 'could_not_check' ||
+        r.authState === 'unsupported' ||
+        r.installation === 'not_installed' ||
+        r.installation === 'notInstalled'
+    );
+    if (!blocked) return true;
+  }
+
+  return false;
 }

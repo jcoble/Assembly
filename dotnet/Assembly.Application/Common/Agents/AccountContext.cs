@@ -14,6 +14,15 @@ public enum ContextLimitSource
     TomlAutoCompactLimit,
 }
 
+/// <summary>How a provider CLI resumes a native session from a terminal command.</summary>
+public enum CliResumeStyle
+{
+    None,
+    FlagResume,
+    SubcommandResume,
+    FlagConversation,
+}
+
 public static class AccountContext
 {
     private const string Prefix = "acct-v1:";
@@ -68,6 +77,29 @@ public static class AccountContext
         "codex" => ContextLimitSource.TomlAutoCompactLimit,
         _ => ContextLimitSource.None,
     };
+
+    public static CliResumeStyle ResumeCommandStyle(string? vendorFamily) => vendorFamily switch
+    {
+        "claude" => CliResumeStyle.FlagResume,
+        "codex" => CliResumeStyle.SubcommandResume,
+        "muse" => CliResumeStyle.SubcommandResume,
+        "antigravity" => CliResumeStyle.FlagConversation,
+        _ => CliResumeStyle.None,
+    };
+
+    public static string? DefaultCliExecutable(string? vendorFamily) => vendorFamily switch
+    {
+        "antigravity" => "agy",
+        "muse" => "muse",
+        _ => null,
+    };
+
+    /// <summary>True when this built-in provider executes its ACP server directly from the CLI binary.</summary>
+    public static bool UsesDirectCliCommand(string? vendorFamily) => DefaultCliExecutable(vendorFamily) is not null;
+
+    /// <summary>True when runtime settings allow overriding the CLI executable path for this built-in provider family.</summary>
+    public static bool SupportsBinaryOverride(string? vendorFamily) =>
+        ExecutableVariable(vendorFamily) is not null || UsesDirectCliCommand(vendorFamily);
 
     public static string? ConfigHome(string? vendorFamily, IReadOnlyDictionary<string, string> environment)
     {

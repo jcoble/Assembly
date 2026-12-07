@@ -1,4 +1,6 @@
-import { isMachineConnected, type MachineSummary } from '@/entities/machine';
+import type { MachineSummary } from '@/entities/machine';
+import type { SshHostDto } from '@/shared/api';
+import { isMachineConnected } from '../../../entities/machine/model/machineSummary.ts';
 
 export const DEFAULT_REMOTE_PORT = '9797';
 export const DEFAULT_REMOTE_TOKEN_FILE = '.config/assembly-host/env';
@@ -17,6 +19,13 @@ export interface SaveMachinePayload {
   tokenFile?: string;
 }
 
+export interface ExistingRemoteMachine {
+  name: string;
+  ssh?: string | null;
+  port?: number | null;
+  tokenFile?: string | null;
+}
+
 export type SaveMachineArgsResult =
   | { ok: true; args: SaveMachinePayload }
   | { ok: false; error: string };
@@ -24,17 +33,19 @@ export type SaveMachineArgsResult =
 /**
  * Validates and builds `machines/set` arguments matching `desktop/src/features/settings/machine_edits.rs`.
  * Leaving port or token file empty omits the field so `.NET` `SavedMachine` defaults apply.
+ * Rejects duplicate `(ssh, port)` targets across distinct saved machines.
  */
 export function buildSaveMachineArgs(
   draft: RemoteMachineDraft,
-  existingNames: readonly string[],
+  existingMachines: readonly (string | ExistingRemoteMachine)[],
   editingName: string | null
 ): SaveMachineArgsResult {
   const name = (editingName ?? draft.name).trim();
   if (!name) return { ok: false, error: 'Name the machine.' };
   if (name === 'local') {
-    return { ok: false, error: '“local” is this Mac’s name; choose another.' };
+    return { ok: false, error: '“local” is reserved for the local computer; choose another.' };
   }
+  const existingNames = existingMachines.map((entry) => (typeof entry === 'string' ? entry : entry.name));
   if (!editingName && existingNames.includes(name)) {
     return { ok: false, error: `A machine named “${name}” already exists. Edit it instead.` };
   }
@@ -56,12 +67,63 @@ export function buildSaveMachineArgs(
     args.port = parsedPort;
   }
 
+  const effectivePort = args.port ?? Number(DEFAULT_REMOTE_PORT);
+  const normalizedSsh = ssh.toLowerCase();
+  for (const entry of existingMachines) {
+    if (typeof entry === 'string') continue;
+    if (entry.name === name || (editingName && entry.name === editingName)) continue;
+    const otherSsh = (entry.ssh ?? '').trim().toLowerCase();
+    const otherPort = entry.port ?? Number(DEFAULT_REMOTE_PORT);
+    if (otherSsh && otherSsh === normalizedSsh && otherPort === effectivePort) {
+      return {
+        ok: false,
+        error: `A remote machine for '${ssh}' on port ${effectivePort} is already saved as '${entry.name}'.`
+      };
+    }
+  }
+
   const tokenFile = draft.tokenFile.trim();
   if (tokenFile) {
     args.tokenFile = tokenFile;
   }
 
   return { ok: true, args };
+}
+
+export function isHostNotInstalled(machine: MachineSummary): boolean {
+  return !isMachineConnected(machine) && machine.reasonCode === 'host_not_installed';
+}
+
+export interface MachineStatusNotice {
+  about: string | null;
+  text: string;
+  kind: 'info' | 'install_started' | 'update_started';
+}
+
+export interface MachineUpdateSnapshot {
+  updating: boolean;
+  updateNote: string | null;
+}
+
+/**
+ * True when a transient local row notice (such as "Started installing Assembly on ...") has been
+ * superseded by backend progress/failure/completion state and must be cleared immediately.
+ */
+export function shouldClearMachineStatusNotice(
+  notice: MachineStatusNotice | null,
+  machine: MachineSummary,
+  previous: MachineUpdateSnapshot | undefined
+): boolean {
+  if (!notice || notice.about !== machine.name) return false;
+  const curUpdating = Boolean(machine.updating);
+  const curNote = machine.updateNote ?? null;
+  const finishedUpdating = previous?.updating === true && !curUpdating;
+  const noteAppearedOrChanged = previous !== undefined && previous.updateNote !== curNote && Boolean(curNote);
+  const staleStarted =
+    (notice.kind === 'install_started' || notice.kind === 'update_started') &&
+    !curUpdating &&
+    (Boolean(curNote) || Boolean(machine.updateErrorReason) || isMachineConnected(machine));
+  return finishedUpdating || noteAppearedOrChanged || staleStarted;
 }
 
 export interface MachineStatusPresentation {
@@ -94,6 +156,10 @@ export function presentMachineStatus(machine: MachineSummary): MachineStatusPres
     tone = 'good';
     chipLabel = 'Connected';
     statusText = 'Connected';
+  } else if (machine.reasonCode === 'host_not_installed') {
+    tone = 'attention';
+    chipLabel = 'Not installed';
+    statusText = machine.reason || 'Assembly host isn’t installed yet';
   } else {
     tone = 'bad';
     chipLabel = 'Offline';
@@ -188,4 +254,35 @@ export function remoteUpdateButtonLabel(machine: MachineSummary): string {
   if (hasBackend && hasTools) return 'Update all';
   if (hasBackend) return 'Update backend';
   return 'Update tools';
+}
+
+export function filterSshHostSuggestions(
+  hosts: readonly SshHostDto[],
+  queryText: string,
+  limit = 9
+): SshHostDto[] {
+  const query = queryText.trim().toLowerCase();
+  const matched = query
+    ? hosts.filter(
+        (entry) =>
+          entry.host.toLowerCase().includes(query) ||
+          (entry.hostName ?? '').toLowerCase().includes(query)
+      )
+    : [...hosts];
+  return matched.slice(0, limit);
+}
+
+export function createInitialAddMachineDraft(
+  editingName: string | null,
+  existing: ExistingRemoteMachine | null
+): RemoteMachineDraft {
+  if (editingName) {
+    return {
+      name: editingName,
+      ssh: existing?.ssh ?? '',
+      port: existing?.port ? String(existing.port) : '',
+      tokenFile: existing?.tokenFile ?? ''
+    };
+  }
+  return { name: '', ssh: '', port: '', tokenFile: '' };
 }

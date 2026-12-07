@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startRemoteUpdate } from './app-dev-remote.ts';
-import { agentsNeedInstall, profileFor, worktreeProfileId } from './seed-dev.ts';
+import { agentsNeedInstall, ensureEmptyAgentsIfUnseeded, profileFor, worktreeProfileId } from './seed-dev.ts';
 import { claimHome } from './app-dev-owner.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -119,7 +119,7 @@ try {
   // No agents, or an adapter or its program gone, means nothing to run. Otherwise the update above, the button and
   // `npm run deploy:remote` install them. Over a file that is there, the installer is asked only to repair what it
   // owns, so an entry it cannot put right costs no download at every start.
-  if (!managed && agentsNeedInstall(join(home, 'agents.json'))) {
+  if (!managed && agentsNeedInstall(join(home, 'agents.json'), ensureEmptyAgentsIfUnseeded(home))) {
   if (existsSync(join(home, 'agents.json'))) env.ASSEMBLY_REPAIR_ONLY = '1';
   const installer = ['dotnet/scripts/agents-file.sh', process.env.ADAPTERS ?? adapters, join(home, 'agents.json')];
   const installed = await attempt('bash', installer);

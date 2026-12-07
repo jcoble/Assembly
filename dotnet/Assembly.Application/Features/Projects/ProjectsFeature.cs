@@ -16,8 +16,38 @@ internal sealed class ProjectsFeature(ProjectStore store, Func<string, IProjectF
             (a, c) => Task.FromResult(store.List(a.Filter, a.Machine, a.After, a.Limit, c.Cancellation)));
         calls.Read("projects", "recentParent", ProjectsJson.Default.ProjectMachineArgs, ProjectsJson.Default.ProjectRecentParent,
             (a, c) => Task.FromResult(new ProjectRecentParent(store.RecentParent(a.Machine, c.Cancellation))));
-        calls.Read("projects", "folders", ProjectsJson.Default.ProjectPathArgs, ProjectsJson.Default.FolderListing,
-            (a, c) => Folders(a.Machine).ListAsync(a.Path, c.Cancellation));
+        calls.Read("projects", "folders", ProjectsJson.Default.ProjectFoldersArgs, ProjectsJson.Default.FolderListing,
+            async (a, c) =>
+            {
+                var limit = Math.Clamp(a.Limit ?? 500, 1, 500);
+                var listing = await Folders(a.Machine).ListAsync(a.Path, a.Filter, a.IncludeHidden, limit, c.Cancellation);
+                if (listing.Entries is not { Count: > 0 } entries) return listing;
+                var addedByRoot = store.ActiveIdsByRoot(a.Machine, c.Cancellation);
+                if (addedByRoot.Count == 0) return listing;
+                var hydrated = entries.Select(entry =>
+                    addedByRoot.TryGetValue(entry.Path, out var id) ? entry with { AlreadyAddedProjectId = id } : entry).ToArray();
+                return listing with { Entries = hydrated };
+            });
+        calls.Read("projects", "inspectPath", ProjectsJson.Default.ProjectInspectPathArgs, ProjectsJson.Default.ProjectInspectPathResult,
+            async (a, c) =>
+            {
+                var folders = Folders(a.Machine);
+                var inspected = await folders.InspectAsync(a.Path, allowSubfolder: true, c.Cancellation);
+                string? mainCheckoutPath = null;
+                var isLinkedWorktree = false;
+                IReadOnlyList<string> siblingPaths = [];
+                if (inspected.IsGit)
+                {
+                    var wtRoots = await folders.WorktreeRootsAsync(inspected.RootPath, c.Cancellation);
+                    mainCheckoutPath = wtRoots.MainCheckoutPath;
+                    siblingPaths = wtRoots.CheckoutPaths;
+                    isLinkedWorktree = mainCheckoutPath is not null
+                        ? !string.Equals(inspected.RootPath, mainCheckoutPath, StringComparison.Ordinal)
+                        : inspected.CommonDir is { } common && !string.Equals(common, Path.Combine(inspected.RootPath, ".git"), StringComparison.Ordinal);
+                }
+                var existing = FindActiveProject(path => store.AtRoot(a.Machine, path), inspected, mainCheckoutPath, siblingPaths, includeSelf: true);
+                return new ProjectInspectPathResult(inspected, existing, isLinkedWorktree, mainCheckoutPath);
+            });
         calls.Read("projects", "inspect", ProjectsJson.Default.ProjectIdArgs, ProjectsJson.Default.FolderInspection,
             (a, c) => { var p = Live(a.ProjectId); return Folders(p.Machine).InspectAsync(p.RootPath, c.Cancellation); });
         calls.Read("projects", "refs", ProjectsJson.Default.ProjectRefsArgs, ProjectsJson.Default.RefPage,
@@ -32,15 +62,23 @@ internal sealed class ProjectsFeature(ProjectStore store, Func<string, IProjectF
                 var selected = await folderPicker.PickFolderAsync(a.InitialPath, c.Cancellation);
                 return new ProjectPickFolderResult(string.IsNullOrWhiteSpace(selected) ? null : selected.Trim());
             });
-        calls.Write("projects", "add", ProjectsJson.Default.ProjectPathArgs, ProjectsJson.Default.ProjectAddResult, async (a, c) =>
+        calls.Write("projects", "add", ProjectsJson.Default.ProjectAddArgs, ProjectsJson.Default.ProjectAddResult, async (a, c) =>
         {
-            var inspected = await Folders(a.Machine).InspectAsync(a.Path, c.Cancellation);
+            var folders = Folders(a.Machine);
+            var inspected = await folders.InspectAsync(a.Path, c.Cancellation);
+            var wtRoots = inspected.IsGit ? await folders.WorktreeRootsAsync(inspected.RootPath, c.Cancellation) : null;
+            var explicitTitle = !string.IsNullOrWhiteSpace(a.Title);
+            var chosenTitle = explicitTitle ? a.Title!.Trim() : inspected.Title;
             return s =>
             {
-                var main = inspected.CommonDir is { } common && common != Path.Combine(inspected.RootPath, ".git")
-                    ? store.AtRoot(s, a.Machine, Path.GetDirectoryName(common)!) : null;
-                if (main is { RemovedAt: null }) return new(main, inspected, true);
-                var result = store.AddOrRestore(s, a.Machine, inspected.RootPath, inspected.Title, inspected.RepoKey);
+                var direct = store.AtRoot(s, a.Machine, inspected.RootPath);
+                if (direct is not { RemovedAt: null })
+                {
+                    var related = FindActiveProject(path => store.AtRoot(s, a.Machine, path), inspected,
+                        wtRoots?.MainCheckoutPath, wtRoots?.CheckoutPaths ?? [], includeSelf: false);
+                    if (related is not null) return new(related, inspected, true);
+                }
+                var result = store.AddOrRestore(s, a.Machine, inspected.RootPath, chosenTitle, inspected.RepoKey, explicitTitle);
                 return new(result.Project, inspected, result.AlreadyExisted);
             };
         }, a => $"machine {a.Machine}");
@@ -75,4 +113,28 @@ internal sealed class ProjectsFeature(ProjectStore store, Func<string, IProjectF
     }
     private ProjectRecord Live(string id) => store.Get(id) is { RemovedAt: null } p ? p : throw new KeyNotFoundException("That project is gone.");
     private IProjectFolders Folders(string machine) => foldersOn(machine) ?? throw new KeyNotFoundException("That machine is unavailable.");
+
+    private static ProjectRecord? FindActiveProject(Func<string, ProjectRecord?> lookup, FolderInspection inspected,
+        string? mainCheckoutPath, IReadOnlyList<string> siblingPaths, bool includeSelf)
+    {
+        if (includeSelf && lookup(inspected.RootPath) is { RemovedAt: null } direct) return direct;
+        if (!string.IsNullOrWhiteSpace(mainCheckoutPath)
+            && !string.Equals(mainCheckoutPath, inspected.RootPath, StringComparison.Ordinal)
+            && lookup(mainCheckoutPath) is { RemovedAt: null } main)
+            return main;
+        if (inspected.CommonDir is { } common
+            && !string.Equals(common, Path.Combine(inspected.RootPath, ".git"), StringComparison.Ordinal)
+            && Path.GetDirectoryName(common) is { Length: > 0 } commonParent
+            && !string.Equals(commonParent, inspected.RootPath, StringComparison.Ordinal)
+            && lookup(commonParent) is { RemovedAt: null } fromCommon)
+            return fromCommon;
+        foreach (var sibling in siblingPaths)
+        {
+            if (string.IsNullOrWhiteSpace(sibling) || string.Equals(sibling, inspected.RootPath, StringComparison.Ordinal))
+                continue;
+            if (lookup(sibling) is { RemovedAt: null } matched)
+                return matched;
+        }
+        return null;
+    }
 }

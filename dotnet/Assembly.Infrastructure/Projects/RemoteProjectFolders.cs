@@ -12,9 +12,16 @@ namespace Assembly.Infrastructure.Projects;
 internal sealed class RemoteProjectFolders(RemoteConnections connections, string savedName) : IProjectFolders
 {
     public Task<FolderListing> ListAsync(string path, CancellationToken ct) =>
-        CallAsync("list", new FolderPathArgs(path), ProjectsJson.Default.FolderPathArgs, ProjectsJson.Default.FolderListing, ct);
+        CallAsync("list", new FolderListArgs(path), ProjectsJson.Default.FolderListArgs, ProjectsJson.Default.FolderListing, ct);
+    public Task<FolderListing> ListAsync(string path, string? filter, bool includeHidden, int limit, CancellationToken ct) =>
+        CallAsync("list", new FolderListArgs(path, filter, includeHidden, Math.Clamp(limit, 1, 500)),
+            ProjectsJson.Default.FolderListArgs, ProjectsJson.Default.FolderListing, ct);
     public Task<FolderInspection> InspectAsync(string path, CancellationToken ct) =>
         CallAsync("inspect", new FolderPathArgs(path), ProjectsJson.Default.FolderPathArgs, ProjectsJson.Default.FolderInspection, ct);
+    public Task<FolderInspection> InspectAsync(string path, bool allowSubfolder, CancellationToken ct) =>
+        CallAsync("inspect", new FolderPathArgs(path, allowSubfolder), ProjectsJson.Default.FolderPathArgs, ProjectsJson.Default.FolderInspection, ct);
+    public Task<WorktreeRootsInfo> WorktreeRootsAsync(string root, CancellationToken ct) =>
+        CallAsync("worktreeRoots", new FolderRootArgs(root), ProjectsJson.Default.FolderRootArgs, ProjectsJson.Default.WorktreeRootsInfo, ct);
     public Task<RefPage> RefsAsync(string root, string? checkoutPath, string? filter, string? after, int limit, CancellationToken ct) =>
         CallAsync("refs", new FolderRefsArgs(root, checkoutPath, filter, after, limit), ProjectsJson.Default.FolderRefsArgs, ProjectsJson.Default.RefPage, ct);
     public async Task<IReadOnlyList<Worktree>> WorktreesAsync(string root, CancellationToken ct) =>

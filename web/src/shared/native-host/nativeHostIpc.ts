@@ -4,6 +4,7 @@
  */
 
 import { createPendingRequestBridge } from '../api/socket/socketChannel.ts';
+import { getLocalMachineLabel } from '../lib/localMachineLabel.ts';
 
 export function hasNativeHostIpc(): boolean {
   return typeof window !== 'undefined' && Boolean(window.ipc?.postMessage);
@@ -66,10 +67,11 @@ export function sendNativeFilesCommand(
   });
 }
 
-export function openNativeNewSession(projectId?: string | null): void {
+export function openNativeNewSession(projectId?: string | null, folder?: string | null): void {
   postHybridIpc({
     t: 'new_session',
-    project_id: projectId ?? null
+    project_id: projectId ?? null,
+    folder: folder ?? null
   });
 }
 
@@ -100,8 +102,24 @@ export function notifyProviderSignedIn(): void {
   postHybridIpc({ t: 'provider_signed_in' });
 }
 
+export function retryRegionBlockedPrompt(sessionId?: string | null): void {
+  postHybridIpc({
+    t: 'retry_region_blocked_prompt',
+    session_id: sessionId ?? null
+  });
+}
+
 export function notifyProvidersChanged(): void {
   postHybridIpc({ t: 'providers_changed' });
+}
+
+export function notifyProjectCreated(projectId: string, machine: string, title: string): void {
+  postHybridIpc({
+    t: 'project_created',
+    project_id: projectId,
+    machine,
+    title
+  });
 }
 
 /**
@@ -212,9 +230,32 @@ export type HybridHostEvent =
       accountContext: string;
     }
   | {
+      type: 'openProviderProxyPrompt';
+      sessionId: string;
+      machine: string | null;
+      machineLabel: string;
+      isRemote: boolean;
+      provider: string;
+    }
+  | {
       type: 'openNeed';
       machine: string;
       id: string;
+    }
+  | {
+      type: 'openSettings';
+      section: string;
+    }
+  | {
+      type: 'chatFocused';
+    }
+  | {
+      type: 'openNewProject';
+      machine: string | null;
+      source: 'composer' | 'command_palette';
+    }
+  | {
+      type: 'openProviderSettings';
     };
 
 export type NativeBrowserHostEvent =
@@ -412,11 +453,31 @@ export function parseHybridHostEvent(raw: unknown): HybridHostEvent | null {
     return {
       type: 'openProviderSignIn',
       machine: candidate.machine,
-      machineLabel: typeof candidate.machineLabel === 'string' ? candidate.machineLabel : 'This Mac',
+      machineLabel:
+        typeof candidate.machineLabel === 'string' && candidate.machineLabel.trim()
+          ? candidate.machineLabel
+          : getLocalMachineLabel(),
       provider: candidate.provider,
       providerName: typeof candidate.providerName === 'string' ? candidate.providerName : candidate.provider,
       providerTargetId: candidate.providerTargetId,
       accountContext: typeof candidate.accountContext === 'string' ? candidate.accountContext : ''
+    };
+  }
+  if (
+    candidate.type === 'openProviderProxyPrompt' &&
+    typeof candidate.sessionId === 'string' &&
+    typeof candidate.provider === 'string'
+  ) {
+    return {
+      type: 'openProviderProxyPrompt',
+      sessionId: candidate.sessionId,
+      machine: typeof candidate.machine === 'string' && candidate.machine.length > 0 ? candidate.machine : null,
+      machineLabel:
+        typeof candidate.machineLabel === 'string' && candidate.machineLabel.length > 0
+          ? candidate.machineLabel
+          : 'This computer',
+      isRemote: Boolean(candidate.isRemote),
+      provider: candidate.provider
     };
   }
   if (
@@ -431,6 +492,34 @@ export function parseHybridHostEvent(raw: unknown): HybridHostEvent | null {
       machine: candidate.machine,
       id: candidate.id
     };
+  }
+  if (
+    candidate.type === 'openSettings' &&
+    typeof candidate.section === 'string' &&
+    candidate.section.trim().length > 0
+  ) {
+    return {
+      type: 'openSettings',
+      section: candidate.section.trim()
+    };
+  }
+  if (candidate.type === 'chatFocused') {
+    return { type: 'chatFocused' };
+  }
+  if (candidate.type === 'openNewProject') {
+    const source = candidate.source === 'command_palette' ? 'command_palette' : 'composer';
+    const machine =
+      typeof candidate.machine === 'string' && candidate.machine.trim().length > 0
+        ? candidate.machine.trim()
+        : null;
+    return {
+      type: 'openNewProject',
+      machine,
+      source
+    };
+  }
+  if (candidate.type === 'openProviderSettings') {
+    return { type: 'openProviderSettings' };
   }
   return null;
 }

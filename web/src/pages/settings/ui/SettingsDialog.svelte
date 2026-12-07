@@ -69,8 +69,7 @@
     'editor-line-height',
     'terminal-font-size',
     'terminal-line-height',
-    'provider-updates',
-    'provider-cli-updates',
+    'updates-machines',
     'helper-key'
   ]);
 
@@ -389,7 +388,7 @@
                     {:else if id === 'helpers_per_session'}
                       {#snippet helperLimit()}<HelperSessionSettings setting="helpers_per_session" />{/snippet}
                       {@render settingRow(id, helperLimit)}
-                    {:else if id === 'app-update-check' || id === 'app-update-install' || id === 'provider-updates' || id === 'provider-cli-updates'}
+                    {:else if id === 'updates-auto-tools' || id === 'updates-background-app' || id === 'updates-machines'}
                       {#snippet updateRow()}<SettingsUpdatesControls rowId={id} />{/snippet}
                       {@render settingRow(id, updateRow)}
                     {:else if id === 'helper-route' || id === 'helper-vendor' || id === 'helper-model' || id === 'helper-key' || id === 'helper-test'}
@@ -451,6 +450,7 @@
     position: fixed;
     inset: 0;
     z-index: 200;
+    pointer-events: auto;
     display: flex;
     flex-direction: column;
     background: var(--color-bg);

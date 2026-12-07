@@ -1,10 +1,11 @@
 /**
  * Live `.NET` WebSocket helpers for `OtherProjectPicker`:
  * - `projects/worktrees` for every visible project
- * - typed `backendGap()` for creating a new session straight from a viewed folder
+ * - native host `new_session` launch for starting a session in a viewed folder
  */
 
-import { backendGap, fetchProjectWorktrees, isSocketAbort, type WorktreeDto } from '@/shared/api';
+import { fetchProjectWorktrees, isSocketAbort, type WorktreeDto } from '@/shared/api';
+import { openNativeNewSession } from '@/shared/native-host';
 import type { ProjectRecord } from '@/entities/project';
 
 /**
@@ -36,15 +37,11 @@ export async function fetchWorktreesForProjects(
   return result;
 }
 
-/** Starting a brand-new session directly in a viewed project folder from the picker. */
-export async function startNewSessionInViewedFolder(
-  _projectId: string,
-  _folder: string,
+/** Opens the native new-session composer preselected to the viewed project and folder. */
+export function startNewSessionInViewedFolder(
+  projectId: string,
+  folder: string,
   _machine: string
-): Promise<never> {
-  return backendGap(
-    'otherProjectPicker',
-    'newSessionHere',
-    'shell/components/OpenOtherProject.svelte'
-  );
+): void {
+  openNativeNewSession(projectId, folder);
 }

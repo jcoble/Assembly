@@ -1,4 +1,6 @@
 <script lang="ts">
+  import Check from '@lucide/svelte/icons/check';
+  import Copy from '@lucide/svelte/icons/copy';
   import ExternalLink from '@lucide/svelte/icons/external-link';
   import GitPullRequest from '@lucide/svelte/icons/git-pull-request';
   import { untrack } from 'svelte';
@@ -42,16 +44,43 @@
     >
       <p class="flex items-center gap-2 text-[12px] text-muted-foreground">
         <WorkingSpinner size={12} />
-        <span>Finish signing in to GitHub in your browser, then return to Assembly.</span>
+        <span>
+          {githubAuthStore.codeCopied
+            ? 'Enter this code on GitHub in your browser (copied to clipboard):'
+            : 'Enter this code on GitHub in your browser to finish signing in:'}
+        </span>
       </p>
+      <div class="flex flex-wrap items-center gap-2">
+        <code
+          class="rounded-md border border-border bg-background px-2.5 py-1 font-mono text-[14px] font-semibold tracking-widest text-foreground select-all"
+          data-testid="github-device-code"
+        >
+          {githubAuthStore.oauthAttempt.userCode}
+        </code>
+        <Button
+          size="sm"
+          variant="secondary"
+          onclick={() => void githubAuthStore.copyCode()}
+          data-testid="github-copy-code"
+        >
+          {#if githubAuthStore.codeCopied}
+            <Check class="size-3.5" aria-hidden="true" />
+            Copied
+          {:else}
+            <Copy class="size-3.5" aria-hidden="true" />
+            Copy code
+          {/if}
+        </Button>
+      </div>
       <div class="flex flex-wrap items-center gap-1.5">
         <Button
           size="sm"
           variant="secondary"
           disabled={githubAuthStore.busy}
           onclick={() => githubAuthStore.openAuthorizationAgain()}
+          data-testid="github-open-again"
         >
-          Open browser again
+          Open GitHub again
           <ExternalLink class="size-3.5" aria-hidden="true" />
         </Button>
         <Button
@@ -59,6 +88,7 @@
           variant="ghost"
           disabled={githubAuthStore.busy}
           onclick={() => void githubAuthStore.cancelSignIn()}
+          data-testid="github-cancel"
         >
           Cancel
         </Button>

@@ -462,6 +462,18 @@ impl Composer {
             .collect()
     }
 
+    /// The composer's current error banner text, for other features' tests.
+    #[cfg(test)]
+    pub fn error_text(&self) -> Option<&SharedString> {
+        self.error.as_ref()
+    }
+
+    /// Triggers Enter/Send handling, for other features' tests.
+    #[cfg(test)]
+    pub fn send_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.send(window, cx);
+    }
+
     /// The draft's text and whether it has the keys, for other features' tests.
     #[cfg(test)]
     pub fn draft_state(&self, window: &Window, cx: &App) -> (String, bool) {

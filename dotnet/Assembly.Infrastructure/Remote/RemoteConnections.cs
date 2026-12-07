@@ -101,7 +101,92 @@ internal sealed partial class RemoteConnections : IAsyncDisposable
     internal IReadOnlyList<(string Name, RemoteMachine Machine)> ActiveMachines() =>
         [.. _active.Select(entry => (entry.Key, entry.Value.Machine))];
 
+    internal Task<bool> WaitForMirroredSessionAsync(
+        IAppDatabase db,
+        string remoteName,
+        string sessionId,
+        TimeSpan timeout,
+        CancellationToken ct)
+    {
+        if (HasLiveMirroredSession(db, remoteName, sessionId, ct))
+            return Task.FromResult(true);
+        if (!_active.TryGetValue(remoteName, out var active))
+            return Task.FromResult(false);
+        var mirror = active.Mirror;
+        return WaitForMirroredSessionCoreAsync(
+            () => HasLiveMirroredSession(db, remoteName, sessionId, ct),
+            handler =>
+            {
+                mirror.Applied += handler;
+                mirror.CaughtUp += handler;
+            },
+            handler =>
+            {
+                mirror.Applied -= handler;
+                mirror.CaughtUp -= handler;
+            },
+            mirror.Stopping,
+            timeout,
+            ct);
+    }
+
+    internal static bool HasLiveMirroredSession(IAppDatabase db, string remoteName, string sessionId, CancellationToken ct) =>
+        db.QueryFirst("""
+            SELECT COUNT(*) FROM engine_mirror_row r
+            JOIN engine_mirror m ON m.machine=r.machine AND m.generation=r.generation
+            WHERE m.name=$name AND m.state='live'
+              AND r.entity_kind='session' AND r.entity_id=$id
+            """, row => row.Long(0), ct, new SqlArg("$name", remoteName), new("$id", sessionId)) > 0;
+
+    internal static async Task<bool> WaitForMirroredSessionCoreAsync(
+        Func<bool> checkPresent,
+        Action<Action> subscribe,
+        Action<Action> unsubscribe,
+        CancellationToken mirrorStopping,
+        TimeSpan timeout,
+        CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (checkPresent()) return true;
+
+        var ready = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Check()
+        {
+            try
+            {
+                if (checkPresent())
+                    ready.TrySetResult(true);
+            }
+            catch (Exception error) when (error is ObjectDisposedException or OperationCanceledException)
+            {
+                ready.TrySetResult(false);
+            }
+        }
+
+        using var timer = new CancellationTokenSource(timeout);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, timer.Token, mirrorStopping);
+        subscribe(Check);
+        try
+        {
+            // Re-check immediately after subscribing so a commit racing subscribe cannot lose the wakeup.
+            Check();
+            if (ready.Task.IsCompleted) return await ready.Task.ConfigureAwait(false);
+
+            await using var reg = linked.Token.Register(
+                static state => ((TaskCompletionSource<bool>)state!).TrySetResult(false),
+                ready);
+            var found = await ready.Task.ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            return found;
+        }
+        finally
+        {
+            unsubscribe(Check);
+        }
+    }
+
     internal RemoteHistorySync? HistorySync => _historySync;
+    internal Action<string>? RemoteCaughtUp { get; set; }
 
     internal RemoteMachine? ByEngineMachine(IAppDatabase db, string machine)
     {
@@ -121,6 +206,17 @@ internal sealed partial class RemoteConnections : IAsyncDisposable
         if (name is null) return null;
         var saved = _store.GetCliLocator(name, ct);
         return saved?.Locator.MachineId == machine ? saved : null;
+    }
+
+    internal void RefreshCliLocator(string name)
+    {
+        if (!_active.TryGetValue(name, out var active)) return;
+        CliRefresh? cli;
+        lock (_gate) _cliRefresh.TryGetValue(name, out cli);
+        if (cli is null) return;
+        var snapshot = _store.CaptureProfile(name, CancellationToken.None);
+        if (snapshot is not null)
+            RequestCliLocator(name, active.Machine, active.Mirror, snapshot, cli);
     }
 
     private void RequestCliLocator(string name, RemoteMachine remote, EngineMirror mirror, MachineProfileSnapshot profile, CliRefresh refresh)
@@ -283,7 +379,12 @@ internal sealed partial class RemoteConnections : IAsyncDisposable
                         var mirror = new EngineMirror(remote, _writer, TimeProvider.System, _log, _mirrored);
                         var cli = new CliRefresh();
                         lock (_gate) _cliRefresh[name] = cli;
-                        mirror.CaughtUp += () => RequestCliLocator(name, remote, mirror, capturedProfile!, cli);
+                        mirror.CaughtUp += () =>
+                        {
+                            RequestCliLocator(name, remote, mirror, capturedProfile!, cli);
+                            RemoteCaughtUp?.Invoke(name);
+                            MachineReady?.Invoke(name);
+                        };
                         _active[name] = (remote, mirror, tunnel, scoped, opened.Config with { Name = name }, profile);
                         tunnel = null;
                         _machines.Set(remote);
@@ -294,7 +395,13 @@ internal sealed partial class RemoteConnections : IAsyncDisposable
                             catch (MachineUnreachable) { }
                     }
                     catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
-                    catch (Exception error) { scoped.Unreachable(name, error.Message); }
+                    catch (Exception error)
+                    {
+                        var reasonCode = error is RemoteHostNotInstalledException
+                            ? RemoteTunnel.HostNotInstalledReason
+                            : error.Data[RemoteTunnel.ReasonCodeKey] as string;
+                        scoped.Unreachable(name, error.Message, reasonCode);
+                    }
                     finally { if (tunnel is not null) await tunnel.DisposeAsync(); }
                 }
                 catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
@@ -321,6 +428,7 @@ internal sealed partial class RemoteConnections : IAsyncDisposable
 
     private async Task CleanupAsync(string name)
     {
+        MachineDisconnected?.Invoke(name);
         _historySync?.PauseMachine(name);
         try { await _feature.StopProbesAsync(name); }
         finally

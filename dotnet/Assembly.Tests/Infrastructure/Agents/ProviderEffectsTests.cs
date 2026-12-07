@@ -126,7 +126,9 @@ public sealed class ProviderEffectsTests
             _ => "UPDATE engine_outbox SET payload_json=json_set(payload_json,'$.providerVersion',99)"
         };
         h.Core.Db.Writer.Write("test.actual-mismatch", scope => scope.Execute(sql));
-        Assert.Equal(EffectDisposition.Unknown, (await h.Effects.ExecuteAsync(effect, default)).Disposition);
+        var receipt = await h.Effects.ExecuteAsync(effect, default);
+        Assert.Equal(EffectDisposition.Failed, receipt.Disposition);
+        Assert.Equal("interrupted", receipt.Error);
         Assert.Equal(0, h.Probe.Calls);
         Assert.Null(h.Text("SELECT facts_json FROM engine_provider"));
     }
@@ -148,7 +150,8 @@ public sealed class ProviderEffectsTests
         h.Launcher.Agent = h.Launcher.Agent with { Command = "replacement", Env = new Dictionary<string, string> { ["CODEX_HOME"] = "/other/context" } };
         h.Probe.Release.TrySetResult();
         var result = await (pending ?? h.Effects.ExecuteAsync(effect, default));
-        Assert.Equal(EffectDisposition.Unknown, result.Disposition);
+        Assert.Equal(EffectDisposition.Failed, result.Disposition);
+        Assert.Equal("interrupted", result.Error);
         Assert.Equal(whileAwaiting ? 1 : 0, h.Probe.Calls);
         Assert.Null(h.Text("SELECT facts_json FROM engine_provider"));
     }
@@ -164,7 +167,9 @@ public sealed class ProviderEffectsTests
         ((Dictionary<string, string>)h.Launcher.Agent.Env!)["CODEX_HOME"] = "/replacement";
         Assert.Equal(h.RawHome, original.Env!["CODEX_HOME"]);
         h.Probe.Release.TrySetResult();
-        Assert.Equal(EffectDisposition.Unknown, (await pending).Disposition);
+        var result = await pending;
+        Assert.Equal(EffectDisposition.Failed, result.Disposition);
+        Assert.Equal("interrupted", result.Error);
         Assert.Null(h.Text("SELECT facts_json FROM engine_provider"));
     }
 
@@ -193,10 +198,51 @@ public sealed class ProviderEffectsTests
         await using var h = new Harness();
         var effect = h.Claim();
         Assert.Equal(EffectDisposition.Confirmed, (await h.Effects.ExecuteAsync(effect, default)).Disposition);
-        Assert.Equal(EffectDisposition.Unknown, (await h.Effects.ReconcileAsync(effect, default)).Disposition);
-        Assert.Equal(EffectDisposition.Unknown, (await h.Effects.ReconcileAsync(effect, default)).Disposition);
+        Assert.Equal(EffectDisposition.Confirmed, (await h.Effects.ReconcileAsync(effect, default)).Disposition);
+        Assert.Equal(EffectDisposition.Confirmed, (await h.Effects.ReconcileAsync(effect, default)).Disposition);
         Assert.Equal(1, h.Probe.Calls);
         Assert.NotNull(h.Text("SELECT facts_json FROM engine_provider"));
+    }
+
+    [Fact]
+    public async Task Reconcile_reprobes_uncertain_probe_and_confirms_without_deadlocking_queue()
+    {
+        await using var h = new Harness();
+        Assert.True(h.Apply(new CheckProvider()).Applied);
+        var id = $"probe_provider/{h.Target}/1";
+        Assert.True(h.Apply(new ClaimEffect(), 0, id, new(ActorKind.System, "engine.worker")).Applied);
+        Assert.True(h.Apply(new CompleteEffect(new(EffectDisposition.Unknown,
+            JsonSerializer.SerializeToElement((string?)null, EngineJson.Default.String), "interrupted")), 1, id, new(ActorKind.System, "engine.worker")).Applied);
+        Assert.Equal("uncertain", h.OutboxField("state", id));
+        h.Core.Time.Advance(TimeSpan.FromSeconds(1));
+        h.Ready.TrySetResult();
+        await h.Until(() => h.OutboxField("state", id) == "done");
+        Assert.Equal(1, h.Probe.Calls);
+        Assert.Equal("unverified", h.Text("SELECT auth_state FROM engine_provider"));
+    }
+
+    [Fact]
+    public async Task Config_drift_mid_probe_retires_cleanly_exits_checking_and_allows_subsequent_check()
+    {
+        await using var h = new Harness();
+        h.Probe.Block = true;
+        Assert.True(h.Apply(new CheckProvider()).Applied);
+        var firstProbeId = $"probe_provider/{h.Target}/1";
+        h.Ready.TrySetResult();
+        await h.Probe.Entered.Task.WaitAsync(Limit);
+        h.Launcher.Agent = h.Launcher.Agent with { Command = "replacement" };
+        h.Probe.Block = false;
+        h.Probe.Release.TrySetResult();
+        await h.Until(() => h.OutboxField("state", firstProbeId) == "failed");
+        Assert.Equal("interrupted", h.OutboxField("last_error", firstProbeId));
+        Assert.Equal("could_not_check", h.Text("SELECT auth_state FROM engine_provider"));
+        Assert.Null(h.Text("SELECT facts_json FROM engine_provider"));
+
+        var version = h.Core.Number("SELECT version FROM engine_provider");
+        Assert.True(h.Apply(new CheckProvider(), version).Applied);
+        var secondProbeId = $"probe_provider/{h.Target}/{version + 1}";
+        await h.Until(() => h.OutboxField("state", secondProbeId) == "done");
+        Assert.Equal("unverified", h.Text("SELECT auth_state FROM engine_provider"));
     }
 
     [Fact]
@@ -244,7 +290,9 @@ public sealed class ProviderEffectsTests
             _ => h.Launcher.Agent with { Env = new Dictionary<string, string> { ["CODEX_HOME"] = "/other" } }
         };
         h.Probe.Release.TrySetResult();
-        Assert.Equal(EffectDisposition.Unknown, (await pending).Disposition);
+        var result = await pending;
+        Assert.Equal(EffectDisposition.Failed, result.Disposition);
+        Assert.Equal("interrupted", result.Error);
         Assert.Null(h.Text("SELECT facts_json FROM engine_provider"));
     }
 
@@ -328,6 +376,8 @@ public sealed class ProviderEffectsTests
             Assert.True(sink.Progress(attempt, "signed_in", null).Applied);
         }
         internal string? Text(string sql) => Core.Text(sql);
+        internal string? OutboxField(string column, string id) => Core.Db.QueryFirst($"SELECT {column} FROM engine_outbox WHERE id=$id",
+            row => row.IsNull(0) ? null : row.Text(0), default, new Assembly.Application.Common.Database.SqlArg("$id", id));
         internal async Task<EngineEvent> ProviderChange(long version)
         {
             using var deadline = new CancellationTokenSource(Limit);

@@ -28,12 +28,13 @@ public sealed class ProvidersSocketTests : IAsyncLifetime
     private Uri _address = null!;
     private bool _overridePeer;
     private CallPeer? _peer;
+    private readonly RecordingSignOut _signOut = new();
 
     public async Task InitializeAsync()
     {
         _db = TestDatabase.Open(_file.Path);
         var calls = new SocketDispatcher(_db.Writer, new TopicSet(), TimeProvider.System, _log);
-        new ProvidersFeature(_board, "local-machine").Register(new PeerGate(calls, this));
+        new ProvidersFeature(_board, "local-machine", signOut: _signOut).Register(new PeerGate(calls, this));
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(k => k.Listen(IPAddress.Loopback, 0));
@@ -90,6 +91,9 @@ public sealed class ProvidersSocketTests : IAsyncLifetime
             Assert.Equal("result", result.GetProperty("t").GetString());
             Assert.True(await consent.WaitAsync(Wait));
             AssertError(await Call(socket, "acknowledgeUrl", new { operationId = "op", expectedGeneration = generation, originalUrl = url }), "challenge_consumed");
+            var preserved = (await Call(socket, "challenge", new { operationId = "op" })).GetProperty("result");
+            Assert.Equal(url, preserved.GetProperty("link").GetString());
+            _board.Clear("op");
             Assert.Null(_board.Current("op"));
         }
         finally { _board.Clear("op"); }
@@ -156,6 +160,25 @@ public sealed class ProvidersSocketTests : IAsyncLifetime
         _board.Clear("op");
     }
 
+    [Fact]
+    public async Task SignOut_requires_owner_peer_and_invokes_local_sign_out_for_matching_machine()
+    {
+        using var socket = await Open();
+        _overridePeer = true;
+        _peer = new PhonePeer("paired-phone");
+        AssertError(await Call(socket, "signOut", new { targetId = "claude/" }), "forbidden");
+        Assert.Empty(_signOut.Targets);
+
+        _overridePeer = false;
+        AssertError(await Call(socket, "signOut", new { targetId = "claude/", machine = "other-machine" }), "wrong_machine");
+        Assert.Empty(_signOut.Targets);
+
+        var ok = await Call(socket, "signOut", new { targetId = "claude/", machine = "local-machine" });
+        Assert.Equal("result", ok.GetProperty("t").GetString());
+        Assert.True(ok.GetProperty("result").GetProperty("signedOut").GetBoolean());
+        Assert.Equal(["claude/"], _signOut.Targets);
+    }
+
     private static void AssertError(JsonElement frame, string expectedCode)
     {
         Assert.Equal("error", frame.GetProperty("t").GetString());
@@ -212,10 +235,21 @@ public sealed class ProvidersSocketTests : IAsyncLifetime
     {
         public void Read<A, R>(string feature, string method, JsonTypeInfo<A> args, JsonTypeInfo<R> result, Func<A, CallContext, Task<R>> handler, bool bulk = false) => inner.Read(feature, method, args, result,
             (a, c) => handler(a, fixture._overridePeer ? c with { Peer = fixture._peer } : c), bulk);
-        public void Write<A, R>(string feature, string method, JsonTypeInfo<A> args, JsonTypeInfo<R> result, Func<A, CallContext, Task<Func<IWriteScope, R>>> handler, Func<A, string?>? order = null, Action<A, CallContext>? failed = null, bool bulk = false) => inner.Write(feature, method, args, result, handler, order, failed, bulk);
+        public void Write<A, R>(string feature, string method, JsonTypeInfo<A> args, JsonTypeInfo<R> result, Func<A, CallContext, Task<Func<IWriteScope, R>>> handler, Func<A, string?>? order = null, Action<A, CallContext>? failed = null, bool bulk = false) => inner.Write(feature, method, args, result,
+            (a, c) => handler(a, fixture._overridePeer ? c with { Peer = fixture._peer } : c), order, failed, bulk);
         public void Save<V>(string feature, JsonTypeInfo<V> value, Action<string, V, IWriteScope> save) => inner.Save(feature, value, save);
         public void Closed(Action<string> connection) => inner.Closed(connection);
         public void Topic<I>(string topic, JsonTypeInfo<I> item, Func<I, string> key, Func<string?, CallContext, IReadOnlyList<I>> state, bool terminal = false) => inner.Topic(topic, item, key, state, terminal);
         public void Rows(string topic, Func<string, long?, CallContext, (long Seq, IReadOnlyList<string> Rows)> state, Action<string, CallContext>? opened = null) => inner.Rows(topic, state, opened);
+    }
+
+    private sealed class RecordingSignOut : IProviderSignOut
+    {
+        public List<string> Targets { get; } = [];
+        public Task SignOutAsync(string targetId, CancellationToken ct)
+        {
+            Targets.Add(targetId);
+            return Task.CompletedTask;
+        }
     }
 }

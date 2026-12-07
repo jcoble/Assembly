@@ -12,12 +12,277 @@ internal sealed class CodexTranscriptAdapter : IProviderTranscriptAdapter
     private static readonly string[] InjectedUserPrefixes =
     [
         "# AGENTS.md instructions",
+        "# Files mentioned by the user",
         "<recommended_plugins>",
         "<codex_internal_context",
         "<permissions instructions>"
     ];
 
     public string VendorFamily => "codex";
+
+    public IReadOnlyList<DiscoveredExternalSession> DiscoverExternalSessions(
+        string providerHome,
+        string providerId,
+        string? icon,
+        int maxSessions,
+        CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (maxSessions <= 0 || string.IsNullOrWhiteSpace(providerHome))
+            return [];
+
+        var candidates = new List<(string Path, DateTime LastWriteUtc)>();
+        foreach (var relative in new[] { "sessions", "archived_sessions" })
+        {
+            var folder = Path.Combine(providerHome, relative);
+            candidates.AddRange(ProviderTranscriptRegistry.CollectRecentJsonlCandidates(
+                folder,
+                ProviderTranscriptRegistry.DiscoveryMaxWalkDepth,
+                skipDirectoryName: null,
+                skipFileName: null,
+                ct));
+        }
+
+        candidates.Sort(static (left, right) =>
+        {
+            var cmp = right.LastWriteUtc.CompareTo(left.LastWriteUtc);
+            return cmp != 0 ? cmp : string.CompareOrdinal(left.Path, right.Path);
+        });
+
+        var nonSubagentCap = Math.Max(maxSessions * 2, 32);
+        var totalCap = Math.Min(candidates.Count, Math.Max(maxSessions * 4, 64));
+        var results = new List<DiscoveredExternalSession>(Math.Min(maxSessions, nonSubagentCap));
+        var seenIds = new HashSet<string>(StringComparer.Ordinal);
+        var nonSubagentInspected = 0;
+
+        for (var i = 0; i < totalCap && nonSubagentInspected < nonSubagentCap && results.Count < maxSessions; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var (filePath, lastWriteUtc) = candidates[i];
+            var (item, isSubagent) = TryInspectCandidate(filePath, lastWriteUtc, providerId, icon, ct);
+            if (!isSubagent)
+                nonSubagentInspected++;
+            if (item is not null && seenIds.Add(item.NativeSessionId))
+                results.Add(item);
+        }
+
+        results.Sort(static (left, right) =>
+        {
+            var cmp = right.UpdatedAtMs.CompareTo(left.UpdatedAtMs);
+            return cmp != 0 ? cmp : string.CompareOrdinal(left.NativeSessionId, right.NativeSessionId);
+        });
+        return results;
+    }
+
+    private (DiscoveredExternalSession? Session, bool IsSubagent) TryInspectCandidate(
+        string filePath,
+        DateTime lastWriteUtc,
+        string providerId,
+        string? icon,
+        CancellationToken ct)
+    {
+        IReadOnlyList<string> headLines;
+        IReadOnlyList<string> tailLines;
+        try
+        {
+            (headLines, tailLines) = ProviderTranscriptRegistry.ReadBoundedHeadAndTailLines(
+                filePath,
+                ProviderTranscriptRegistry.DiscoveryHeadBytes,
+                ProviderTranscriptRegistry.DiscoveryTailBytes,
+                ct);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return (null, false);
+        }
+
+        var fileMtimeMs = new DateTimeOffset(lastWriteUtc, TimeSpan.Zero).ToUnixTimeMilliseconds();
+        var state = new CodexDiscoveryState();
+
+        if (!ScanDiscoveryLines(headLines, state, ct))
+            return (null, true);
+        if (!ScanDiscoveryLines(tailLines, state, ct))
+            return (null, true);
+
+        if (!ProviderTranscriptRegistry.IsSafeSessionId(state.SessionId))
+            return (null, false);
+
+        var canonicalCwd = ProviderTranscriptRegistry.TryCanonicalExistingDirectory(state.Cwd);
+        if (canonicalCwd is null)
+            return (null, false);
+
+        var canonicalPath = ProviderTranscriptRegistry.TryCanonicalExistingFile(filePath);
+        if (canonicalPath is null)
+            return (null, false);
+
+        var sessionId = state.SessionId!;
+        var title = ProviderTranscriptRegistry.ResolveTitle(null, state.FirstUserPrompt, canonicalCwd, sessionId);
+        var resumeCommand = ProviderTranscriptRegistry.FormatResumeCommand(VendorFamily, null, sessionId, canonicalCwd);
+        var updatedAtMs = state.LatestTimestampMs > 0 ? state.LatestTimestampMs : fileMtimeMs;
+
+        return (new DiscoveredExternalSession(
+            NativeSessionId: sessionId,
+            Provider: providerId,
+            Icon: icon,
+            TranscriptPath: canonicalPath,
+            Cwd: canonicalCwd,
+            Title: title,
+            Model: state.Model,
+            BranchHint: state.GitBranch,
+            UpdatedAtMs: updatedAtMs,
+            MessageCount: state.MessageCount > 0 ? state.MessageCount : null,
+            LatestTurnPreview: state.LatestTurnPreview,
+            ResumeCommand: resumeCommand), false);
+    }
+
+    private static bool ScanDiscoveryLines(IReadOnlyList<string> lines, CodexDiscoveryState state, CancellationToken ct)
+    {
+        foreach (var line in lines)
+        {
+            ct.ThrowIfCancellationRequested();
+            JsonDocument doc;
+            try { doc = JsonDocument.Parse(line); }
+            catch (JsonException) { continue; }
+
+            using (doc)
+            {
+                var root = doc.RootElement;
+                if (root.ValueKind != JsonValueKind.Object) continue;
+
+                var ts = ProviderTranscriptRegistry.ParseTimestampMs(root, 0);
+                if (ts > state.LatestTimestampMs)
+                    state.LatestTimestampMs = ts;
+
+                var type = ProviderTranscriptRegistry.ReadNonEmptyString(root, "type");
+                if (!root.TryGetProperty("payload", out var payload) || payload.ValueKind != JsonValueKind.Object)
+                    continue;
+
+                if (type == "session_meta")
+                {
+                    if (IsSubagentSessionMeta(payload))
+                        return false;
+
+                    state.SessionId ??= ProviderTranscriptRegistry.ReadNonEmptyString(payload, "id");
+                    state.Cwd ??= ProviderTranscriptRegistry.ReadNonEmptyString(payload, "cwd");
+                    state.Model ??= ProviderTranscriptRegistry.ReadNonEmptyString(payload, "model");
+                    var metaTs = ProviderTranscriptRegistry.ParseTimestampMs(payload, 0);
+                    if (metaTs > state.LatestTimestampMs)
+                        state.LatestTimestampMs = metaTs;
+
+                    if (payload.TryGetProperty("git", out var git) && git.ValueKind == JsonValueKind.Object &&
+                        ProviderTranscriptRegistry.ReadNonEmptyString(git, "branch") is { } branch &&
+                        !string.Equals(branch, "HEAD", StringComparison.Ordinal))
+                        state.GitBranch = branch;
+                    continue;
+                }
+
+                if (type == "turn_context")
+                {
+                    if (ProviderTranscriptRegistry.ReadNonEmptyString(payload, "model") is { } model)
+                        state.Model = model;
+                    state.Cwd ??= ProviderTranscriptRegistry.ReadNonEmptyString(payload, "cwd");
+                    continue;
+                }
+
+                if (type == "event_msg")
+                {
+                    var payloadType = ProviderTranscriptRegistry.ReadNonEmptyString(payload, "type");
+                    if (payloadType is "user_message" or "agent_message" &&
+                        payload.TryGetProperty("message", out var msg) && msg.ValueKind == JsonValueKind.String)
+                    {
+                        var role = payloadType == "user_message" ? "user" : "assistant";
+                        RecordSpokenTurn(state, role, msg.GetString() ?? string.Empty);
+                    }
+                    continue;
+                }
+
+                if (type == "response_item" &&
+                    ProviderTranscriptRegistry.ReadNonEmptyString(payload, "type") == "message" &&
+                    ProviderTranscriptRegistry.ReadNonEmptyString(payload, "role") is ("user" or "assistant") and var roleName &&
+                    payload.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.Array)
+                {
+                    var textParts = new List<string>();
+                    foreach (var block in content.EnumerateArray())
+                    {
+                        if (block.ValueKind != JsonValueKind.Object) continue;
+                        var bt = ProviderTranscriptRegistry.ReadNonEmptyString(block, "type");
+                        if (bt is "input_text" or "output_text" or "text" &&
+                            block.TryGetProperty("text", out var txt) && txt.ValueKind == JsonValueKind.String)
+                        {
+                            var part = txt.GetString() ?? string.Empty;
+                            if (roleName == "user") part = CleanDiscoveryUserText(part);
+                            if (!string.IsNullOrWhiteSpace(part))
+                                textParts.Add(part);
+                        }
+                    }
+                    if (textParts.Count > 0)
+                        RecordSpokenTurn(state, roleName, string.Join("\n\n", textParts));
+                }
+            }
+        }
+        return true;
+    }
+
+    private static void RecordSpokenTurn(CodexDiscoveryState state, string role, string rawText)
+    {
+        var text = role == "user" ? CleanDiscoveryUserText(rawText) : rawText.Trim();
+        if (string.IsNullOrWhiteSpace(text)) return;
+
+        var compact = ProviderTranscriptRegistry.CollapseSingleLine(text);
+        if (string.IsNullOrEmpty(compact)) return;
+
+        // Avoid double-counting consecutive duplicate event_msg + response_item lines.
+        if (state.LastTurnRole == role && string.Equals(state.LastTurnCompact, compact, StringComparison.Ordinal))
+            return;
+
+        if (!(role == "assistant" && state.LastTurnRole == "assistant"))
+            state.MessageCount++;
+
+        state.LastTurnRole = role;
+        state.LastTurnCompact = compact;
+        if (role == "user" && state.FirstUserPrompt is null)
+            state.FirstUserPrompt = text;
+        state.LatestTurnPreview = ProviderTranscriptRegistry.FormatTurnPreview(role, compact);
+    }
+
+    private static string CleanDiscoveryUserText(string text)
+    {
+        var cleaned = StripInjected(text).Trim();
+        if (string.IsNullOrEmpty(cleaned) || cleaned[0] == '<')
+            return string.Empty;
+        return cleaned;
+    }
+
+    private static bool IsSubagentSessionMeta(JsonElement payload)
+    {
+        if (ProviderTranscriptRegistry.ReadNonEmptyString(payload, "parent_thread_id") is not null)
+            return true;
+        if (string.Equals(ProviderTranscriptRegistry.ReadNonEmptyString(payload, "thread_source"), "subagent", StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (payload.TryGetProperty("source", out var source))
+        {
+            if (source.ValueKind == JsonValueKind.String &&
+                string.Equals(source.GetString(), "subagent", StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (source.ValueKind == JsonValueKind.Object && source.TryGetProperty("subagent", out _))
+                return true;
+        }
+        return false;
+    }
+
+    private sealed class CodexDiscoveryState
+    {
+        public string? SessionId;
+        public string? Cwd;
+        public string? GitBranch;
+        public string? Model;
+        public string? FirstUserPrompt;
+        public string? LatestTurnPreview;
+        public string? LastTurnRole;
+        public string? LastTurnCompact;
+        public long LatestTimestampMs;
+        public int MessageCount;
+    }
 
     public string? DiscoverChildTranscript(string providerHome, string parentNativeSessionId, string childSessionId, CancellationToken ct)
     {

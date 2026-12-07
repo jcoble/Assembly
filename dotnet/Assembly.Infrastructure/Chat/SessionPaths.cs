@@ -1,5 +1,7 @@
 using Assembly.Application.Common.Calls;
+using Assembly.Application.Common.Engine;
 using Assembly.Application.Features.Chat.Sessions;
+using Assembly.Domain.Sessions;
 
 namespace Assembly.Infrastructure.Chat;
 
@@ -16,8 +18,20 @@ public static class SessionPaths
         var session = sessions.Get(sessionId) ?? throw new CallFailed("unknown session");
         if (!string.IsNullOrEmpty(session.Machine))
             throw new CallFailed($"this session's files are on {session.Machine}, which this window can't show yet");
-        var root = sessions.Root(session) ?? throw new CallFailed("this session has no folder");
-        return Directory.Exists(root) ? root : throw new CallFailed("this session's folder is made on its first message");
+        var location = sessions.Location(session) ?? throw new CallFailed("this session has no folder");
+        var root = location.Folder;
+        return Directory.Exists(root) ? root : throw MissingFolderError(sessions.Top(session), location, root);
+    }
+
+    internal static CallFailed MissingFolderError(SessionInfo session, SessionLocation? location, string root)
+    {
+        var materialized = (location?.Ready ?? true)
+            && ((location is not null && !location.ManagedCheckout)
+                || session.CheckoutRoot is not null
+                || session.AcpSessionId is not null);
+        return materialized
+            ? new CallFailed($"Checkout folder is missing on disk: {root}", "checkout_unavailable")
+            : new CallFailed("this session's folder is made on its first message");
     }
 
     /// <summary>Files-specific contract; shared Git/worktree root resolution keeps its existing semantics.</summary>

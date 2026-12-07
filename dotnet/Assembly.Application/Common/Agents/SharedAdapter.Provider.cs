@@ -5,6 +5,12 @@ using Assembly.Application.Common.Acp.Messages;
 
 namespace Assembly.Application.Common.Agents;
 
+internal interface ICliAuthStatusProvider
+{
+    Task<AuthStatus?> CheckCliAuthStatusAsync(AgentDescriptor descriptor,
+        IReadOnlyDictionary<string, string> environment, CancellationToken ct);
+}
+
 public sealed partial class SharedAdapter
 {
     private readonly CancellationTokenSource _providerStop = new();
@@ -46,6 +52,8 @@ public sealed partial class SharedAdapter
         {
             observed = link;
             link.Client.AuthStatusChanged += Status;
+            if (link.Client.LatestAuthStatus is { } current)
+                Interlocked.CompareExchange(ref auth, current, null);
         }
         try
         {
@@ -84,6 +92,14 @@ public sealed partial class SharedAdapter
             }
         }
         if (cancelled) throw new OperationCanceledException(ct);
+        if (problem is null && !required && session is not null && Volatile.Read(ref auth) is null
+            && launcher is ICliAuthStatusProvider cliAuthProvider)
+        {
+            var cliAuth = await cliAuthProvider.CheckCliAuthStatusAsync(
+                descriptor, descriptor.Env ?? new Dictionary<string, string>(), ct);
+            if (cliAuth is not null)
+                Interlocked.CompareExchange(ref auth, cliAuth, null);
+        }
         return new(initialize, session, Volatile.Read(ref auth), required, problem);
     }
 

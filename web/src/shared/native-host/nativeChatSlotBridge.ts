@@ -7,6 +7,7 @@
 import {
   CHAT_OCCLUDER_SELECTOR,
   WINDOW_DRAG_REGION_SELECTOR,
+  shouldSkipOccluderStyle,
   type SlotRect
 } from './chatOcclusion';
 import { focusNativeWebView, postHybridIpc } from './nativeHostIpc';
@@ -23,10 +24,19 @@ function toSlotRect(rect: DOMRect): SlotRect | null {
 
 function collectRects(selector: string): SlotRect[] {
   const results: SlotRect[] = [];
+  const bodyPointerEvents = document.body ? getComputedStyle(document.body).pointerEvents : '';
   const nodes = document.querySelectorAll<HTMLElement>(selector);
   for (const el of nodes) {
     const style = getComputedStyle(el);
-    if (style.display === 'none' || style.visibility === 'hidden' || style.pointerEvents === 'none') {
+    if (
+      shouldSkipOccluderStyle({
+        display: style.display,
+        visibility: style.visibility,
+        pointerEvents: style.pointerEvents,
+        inlinePointerEvents: el.style.pointerEvents,
+        bodyPointerEvents
+      })
+    ) {
       continue;
     }
     const rect = toSlotRect(el.getBoundingClientRect());

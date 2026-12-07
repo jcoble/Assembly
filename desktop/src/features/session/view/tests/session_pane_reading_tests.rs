@@ -134,3 +134,118 @@ fn a_streaming_turn_sends_no_read_until_it_ends(cx: &mut TestAppContext) {
     );
     assert_eq!(client.reads(), [json!({ "session": "s1", "seq": 7 })]);
 }
+
+#[gpui::test]
+fn sending_over_tall_history_with_open_thinking_stays_tail_following_at_bottom(
+    cx: &mut TestAppContext,
+) {
+    let (pane, client, cx) = open(cx);
+    show(&pane, "s1", cx);
+    client.queue_answer(Ok(page(users(1..=30), false, None)));
+    jump(&client, 30, cx);
+    cx.run_until_parked();
+    cx.update(|window, cx| _ = window.draw(cx));
+
+    let timeline = cx.update(|_, cx| pane.read(cx).timeline.clone());
+    assert!(
+        cx.update(|_, cx| timeline.read(cx).is_following_tail(cx)),
+        "fresh session starts tail-following"
+    );
+
+    // Reader scrolls up into >1 viewport of history, then sends a new prompt.
+    cx.update(|_, cx| timeline.update(cx, |timeline, cx| timeline.scroll_to_row(0, cx)));
+    cx.run_until_parked();
+    cx.update(|window, cx| _ = window.draw(cx));
+    assert_eq!(top(&pane, cx), 0);
+    assert!(!cx.update(|_, cx| timeline.read(cx).is_following_tail(cx)));
+
+    let composer = cx.update(|_, cx| pane.read(cx).composer.clone());
+    cx.update(|_, cx| composer.update(cx, |_, cx| cx.emit(ComposerEvent::Sending)));
+    live(&client, user(31, "follow me"), cx);
+    live(
+        &client,
+        row(32, "turn", None, json!({ "state": "started" })),
+        cx,
+    );
+    live(
+        &client,
+        row(
+            33,
+            "thinking",
+            Some("th1"),
+            json!({
+                "text": "step 1\nstep 2\nstep 3\nstep 4\nstep 5\nstep 6\nstep 7\nstep 8",
+                "done": false
+            }),
+        ),
+        cx,
+    );
+    cx.run_until_parked();
+    cx.update(|window, cx| _ = window.draw(cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| _ = window.draw(cx));
+
+    assert!(
+        cx.update(|_, cx| timeline.read(cx).is_following_tail(cx)),
+        "sent prompt + working + auto-expanded thinking must stay tail-following"
+    );
+    assert!(
+        !cx.update(|_, cx| timeline.read(cx).is_scrolled_up(cx)),
+        "jump-to-latest must stay hidden while following at the bottom"
+    );
+    let top_after = top(&pane, cx);
+    assert!(
+        top_after > 0 && top_after < 30,
+        "sent prompt (index 30) must stay anchored near the bottom rather than pinned at the top (top_row={top_after})"
+    );
+}
+
+#[gpui::test]
+fn manual_scroll_away_from_tail_is_honored_across_passive_updates_and_late_user_arrival(
+    cx: &mut TestAppContext,
+) {
+    let (pane, client, cx) = open(cx);
+    show(&pane, "s1", cx);
+    client.queue_answer(Ok(page(users(1..=30), false, None)));
+    jump(&client, 30, cx);
+    cx.run_until_parked();
+    cx.update(|window, cx| _ = window.draw(cx));
+
+    let timeline = cx.update(|_, cx| pane.read(cx).timeline.clone());
+    cx.update(|_, cx| timeline.update(cx, |timeline, cx| timeline.scroll_to_row(0, cx)));
+    cx.run_until_parked();
+    cx.update(|window, cx| _ = window.draw(cx));
+
+    // Passive updates (e.g. a remote turn/thinking/user row without Sending here) must not yank the reader down.
+    live(&client, user(31, "from elsewhere"), cx);
+    live(
+        &client,
+        row(32, "turn", None, json!({ "state": "started" })),
+        cx,
+    );
+    live(
+        &client,
+        row(
+            33,
+            "thinking",
+            Some("th1"),
+            json!({ "text": "thinking", "done": false }),
+        ),
+        cx,
+    );
+    cx.run_until_parked();
+    cx.update(|window, cx| _ = window.draw(cx));
+    assert!(!cx.update(|_, cx| timeline.read(cx).is_following_tail(cx)));
+    assert_eq!(top(&pane, cx), 0);
+
+    // Sending jumps to tail, and manually scrolling away before User arrives cancels the pending send scroll.
+    let composer = cx.update(|_, cx| pane.read(cx).composer.clone());
+    cx.update(|_, cx| composer.update(cx, |_, cx| cx.emit(ComposerEvent::Sending)));
+    cx.update(|_, cx| timeline.update(cx, |timeline, cx| timeline.scroll_to_row(0, cx)));
+    cx.run_until_parked();
+    live(&client, user(34, "late arrival"), cx);
+    cx.run_until_parked();
+    cx.update(|window, cx| _ = window.draw(cx));
+    assert!(!cx.update(|_, cx| timeline.read(cx).is_following_tail(cx)));
+    assert_eq!(top(&pane, cx), 0);
+}

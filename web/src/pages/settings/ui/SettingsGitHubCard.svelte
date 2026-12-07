@@ -1,4 +1,6 @@
 <script lang="ts">
+  import Check from '@lucide/svelte/icons/check';
+  import Copy from '@lucide/svelte/icons/copy';
   import ExternalLink from '@lucide/svelte/icons/external-link';
   import GitPullRequest from '@lucide/svelte/icons/git-pull-request';
   import LogOut from '@lucide/svelte/icons/log-out';
@@ -74,31 +76,61 @@
 
   {#if githubAuthStore.oauthAttempt}
     <div
-      class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2.5"
+      class="flex flex-col gap-2.5 rounded-lg border border-border bg-muted/40 px-3 py-2.5"
       data-testid="settings-github-waiting"
     >
       <p class="flex items-center gap-2 text-[12px] text-muted-foreground">
         <WorkingSpinner size={12} />
-        <span>Finish signing in to GitHub in your browser, then return to Assembly.</span>
+        <span>
+          {githubAuthStore.codeCopied
+            ? 'Enter this code on GitHub in your browser (copied to clipboard):'
+            : 'Enter this code on GitHub in your browser:'}
+        </span>
       </p>
-      <div class="flex items-center gap-1.5">
-        <Button
-          size="sm"
-          variant="secondary"
-          disabled={githubAuthStore.busy}
-          onclick={() => githubAuthStore.openAuthorizationAgain()}
-        >
-          Open browser again
-          <ExternalLink class="size-3.5" aria-hidden="true" />
-        </Button>
-        <Button
-          size="sm"
-          variant="ghost"
-          disabled={githubAuthStore.busy}
-          onclick={() => void githubAuthStore.cancelSignIn()}
-        >
-          Cancel
-        </Button>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center gap-2">
+          <code
+            class="rounded-md border border-border bg-background px-2.5 py-1 font-mono text-[14px] font-semibold tracking-widest text-foreground select-all"
+            data-testid="settings-github-device-code"
+          >
+            {githubAuthStore.oauthAttempt.userCode}
+          </code>
+          <Button
+            size="sm"
+            variant="secondary"
+            onclick={() => void githubAuthStore.copyCode()}
+            data-testid="settings-github-copy-code"
+          >
+            {#if githubAuthStore.codeCopied}
+              <Check class="size-3.5" aria-hidden="true" />
+              Copied
+            {:else}
+              <Copy class="size-3.5" aria-hidden="true" />
+              Copy code
+            {/if}
+          </Button>
+        </div>
+        <div class="flex items-center gap-1.5">
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={githubAuthStore.busy}
+            onclick={() => githubAuthStore.openAuthorizationAgain()}
+            data-testid="settings-github-open-again"
+          >
+            Open GitHub again
+            <ExternalLink class="size-3.5" aria-hidden="true" />
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={githubAuthStore.busy}
+            onclick={() => void githubAuthStore.cancelSignIn()}
+            data-testid="settings-github-cancel"
+          >
+            Cancel
+          </Button>
+        </div>
       </div>
     </div>
   {/if}

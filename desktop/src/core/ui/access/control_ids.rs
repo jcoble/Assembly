@@ -37,6 +37,14 @@ ids! {
     chat {
         SESSIONS_TOGGLE = "chat.sessions-toggle",
         PARENT_SESSION = "chat.parent-session",
+        SETUP_PROVIDERS = "chat.setup-providers",
+        SKIP_WELCOME = "chat.skip-welcome",
+        START_SESSION = "chat.start-session",
+    }
+    new_session {
+        AGENT = "new-session.agent",
+        PLACE = "new-session.place",
+        SETUP_PROVIDERS = "new-session.setup-providers",
     }
     sessions {
         SEARCH = "sessions.search",
@@ -61,6 +69,11 @@ ids! {
         STOP = "composer.stop",
         MIC = "composer.mic",
         CONNECT = "composer.connect",
+        PROJECT_PICKER = "composer.project-picker",
+        PROJECT_FILTER = "composer.project-filter",
+        NO_PROJECT = "composer.no-project",
+        NEW_PROJECT = "composer.new-project",
+        OPEN_PROVIDER_SETTINGS = "composer.open-provider-settings",
     }
     settings {
         SEARCH = "settings.search",

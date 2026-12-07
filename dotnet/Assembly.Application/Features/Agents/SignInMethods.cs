@@ -20,9 +20,12 @@ public static class SignInMethods
             method.Type == "agent" ? SignInKind.Agent : SignInKind.Terminal,
             method.Args?.ToArray() ?? [], method.Env?.ToArray() ?? [])).ToArray();
 
-    public static RunnableMethod? Choose(IReadOnlyList<RunnableMethod> runnable) =>
-        runnable.FirstOrDefault(method => !method.MethodId.Contains("device", StringComparison.OrdinalIgnoreCase))
-        ?? runnable.FirstOrDefault();
+    public static RunnableMethod? Choose(IReadOnlyList<RunnableMethod> runnable, bool preferDevice = false) =>
+        preferDevice
+            ? runnable.FirstOrDefault(method => method.MethodId.Contains("device", StringComparison.OrdinalIgnoreCase))
+              ?? runnable.FirstOrDefault()
+            : runnable.FirstOrDefault(method => !method.MethodId.Contains("device", StringComparison.OrdinalIgnoreCase))
+              ?? runnable.FirstOrDefault();
 
     public static SignInChoice Present(RunnableMethod method) =>
         new(method.MethodId, method.Name, method.Kind == SignInKind.Agent ? "agent" : "terminal");

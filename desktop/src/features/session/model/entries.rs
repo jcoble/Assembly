@@ -93,6 +93,12 @@ impl Entry {
                     continue;
                 }
             }
+            // A steered user prompt during an active turn splits the turn chronologically: flush any
+            // buffered live thoughts and replies from before the steer so they stay above the prompt.
+            if matches!(item.kind, ItemKind::User { .. }) {
+                list.extend(live_thoughts.drain(..).map(Entry::Item));
+                list.extend(live_tail_replies.drain(..).map(Entry::Item));
+            }
             let draws = match &item.kind {
                 ItemKind::Error { message, code } => {
                     Notice::of_error(message, code.as_deref()).is_some()

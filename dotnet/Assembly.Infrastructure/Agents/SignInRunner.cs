@@ -6,6 +6,7 @@ using Assembly.Application.Common.Acp.Messages;
 using Assembly.Application.Common.Agents;
 using Assembly.Application.Common.Terminals;
 using Assembly.Application.Features.Agents;
+using Assembly.Infrastructure.Updates;
 
 namespace Assembly.Infrastructure.Agents;
 
@@ -20,7 +21,7 @@ public interface ISignInSession : IAsyncDisposable
 
 /// <summary>Each handle owns one lazy, dedicated sign-in attempt. Effects register it before reading Completion.</summary>
 public sealed class SignInRunner(ChallengeBoard board, IProgramTerminals terminals, IAgentLauncher launcher,
-    string probeFolder, TimeProvider time, TextWriter log)
+    string probeFolder, TimeProvider time, TextWriter log, bool preferDeviceMethod = false)
 {
     private static readonly Implementation ClientInfo = new("assembly-backend", "0.1.0");
     private readonly ChallengeBoard _board = board;
@@ -29,6 +30,7 @@ public sealed class SignInRunner(ChallengeBoard board, IProgramTerminals termina
     private readonly string _probeFolder = probeFolder;
     private readonly TimeProvider _time = time;
     private readonly TextWriter _log = log;
+    private readonly bool _preferDeviceMethod = preferDeviceMethod;
 
     public Task<ISignInSession> StartAsync(AgentDescriptor agent, string? selectedMethodId, string operationId, CancellationToken ct)
     {
@@ -128,21 +130,25 @@ public sealed class SignInRunner(ChallengeBoard board, IProgramTerminals termina
             token.ThrowIfCancellationRequested();
             var initialized = await _link.Client.InitializeAsync(ClientInfo, _runner._launcher.CanRunTerminalAuthentication, agent.VendorFamily, token);
             var methods = SignInMethods.Runnable(initialized.AuthMethods);
-            var method = selectedMethodId is null ? SignInMethods.Choose(methods) : methods.FirstOrDefault(m => m.MethodId == selectedMethodId);
+            var method = selectedMethodId is null ? SignInMethods.Choose(methods, _runner._preferDeviceMethod) : methods.FirstOrDefault(m => m.MethodId == selectedMethodId);
             if (method is null) return SignInEnd.Refused;
             if (method.Kind == SignInKind.Agent)
             {
                 // Presentation alone never posts or grants a competing URL generation.
                 await _link.Client.LoginAsync(method.MethodId, _ => { },
-                    (url, consentToken) => _runner._board.RequestUrlConsentAsync(operationId, url, consentToken), token);
+                    (url, message, consentToken) => _runner._board.RequestUrlConsentAsync(operationId, url, consentToken, message), token);
                 return SignInEnd.SignedIn;
             }
             if (!_runner._launcher.CanRunTerminalAuthentication) return SignInEnd.Refused;
             if (!await CloseLinkAsync()) return SignInEnd.Failed;
-            var terminalEnvironment = environment.ToDictionary(pair => pair.Key, pair => (string?)pair.Value, StringComparer.Ordinal);
+            var terminalEnvironment = environment.ToDictionary(pair => pair.Key, pair => (string?)pair.Value, ConfigTargetIdentity.EnvironmentComparer);
+            BuiltinProviderCatalog.ApplySignInEnvironment(agent, terminalEnvironment, isRemote: false);
+            if (agent.Cli is { Length: > 0 } cli && AccountContext.ExecutableVariable(agent.VendorFamily) is { } executableVar)
+                terminalEnvironment[executableVar] = cli;
             foreach (var value in method.Env) terminalEnvironment[value.Name] = value.Value;
+            _runner._launcher.ApplyRuntimeEnvironment(agent.Id, terminalEnvironment);
             var program = new ProgramStart(agent.Command, [.. agent.Args, .. method.Args], terminalEnvironment,
-                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "signin:" + operationId);
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "signin:" + operationId, Cols: 512);
             var terminal = await _runner._terminals.StartProgramAsync(program, token);
             _terminal = terminal.Id;
             _input = new TerminalInput(this, terminal.Id);
@@ -151,8 +157,13 @@ public sealed class SignInRunner(ChallengeBoard board, IProgramTerminals termina
             return await VerifyAsync(token);
         }
 
-        private Task<IAgentLink> LaunchAsync(CancellationToken token) =>
-            _runner._launcher.LaunchSignInAsync(agent, environment, new DenyPermission(), new StageTimes(_runner._time), token);
+        private async Task<IAgentLink> LaunchAsync(CancellationToken token)
+        {
+            using var remoteScope = _runner._preferDeviceMethod && _runner._launcher is AdapterLauncher adapter
+                ? adapter.EnterRemoteSignInScope()
+                : null;
+            return await _runner._launcher.LaunchSignInAsync(agent, environment, new DenyPermission(), new StageTimes(_runner._time), token);
+        }
 
         private async Task<SignInEnd> VerifyAsync(CancellationToken token)
         {
@@ -161,6 +172,8 @@ public sealed class SignInRunner(ChallengeBoard board, IProgramTerminals termina
             AuthStatus? status = null;
             void Changed(AuthStatus value) => Volatile.Write(ref status, value);
             _link.Client.AuthStatusChanged += Changed;
+            if (_link.Client.LatestAuthStatus is { } initialStatus)
+                Interlocked.CompareExchange(ref status, initialStatus, null);
             InitializeResponse? initialized = null;
             NewSessionResponse? session = null;
             var authRequired = false;
@@ -169,6 +182,13 @@ public sealed class SignInRunner(ChallengeBoard board, IProgramTerminals termina
                 initialized = await _link.Client.InitializeAsync(ClientInfo, _runner._launcher.CanRunTerminalAuthentication, agent.VendorFamily, token);
                 try { session = await _link.Client.NewSessionAsync(new(_runner._probeFolder, []), token); }
                 catch (JsonRpcException error) when (error.Error.IsAuthRequired) { authRequired = true; }
+                if (!authRequired && session is not null && Volatile.Read(ref status) is null
+                    && _runner._launcher is ICliAuthStatusProvider cliAuthProvider)
+                {
+                    var cliAuth = await cliAuthProvider.CheckCliAuthStatusAsync(agent, environment, token);
+                    if (cliAuth is not null)
+                        Interlocked.CompareExchange(ref status, cliAuth, null);
+                }
                 var facts = ProviderFactsClassifier.Classify(agent,
                     new(initialized, session, Volatile.Read(ref status), authRequired, null), _runner._time.GetUtcNow().ToUnixTimeMilliseconds());
                 return initialized is not null && session is not null && !authRequired && facts.Installation == Installation.Installed
@@ -208,20 +228,30 @@ public sealed class SignInRunner(ChallengeBoard board, IProgramTerminals termina
 
         private bool PostLink(ref string pending, bool ended)
         {
-            var start = pending.IndexOf("https://", StringComparison.OrdinalIgnoreCase);
-            if (start < 0) return false;
-            var stop = start;
-            while (stop < pending.Length && !char.IsWhiteSpace(pending[stop]) && pending[stop] != '\u001b') stop++;
-            if (stop == pending.Length && !ended) return false;
-            if (!Uri.TryCreate(pending[start..stop], UriKind.Absolute, out var url)) return false;
-            lock (_gate)
+            while (true)
             {
-                if (_closing || _stop.IsCancellationRequested) return false;
-                _input!.Post(url);
+                var start = pending.IndexOf("https://", StringComparison.OrdinalIgnoreCase);
+                if (start < 0) return false;
+                var stop = start;
+                // Stop on any whitespace, ASCII control char (e.g. OSC 8 BEL \x07 or ESC \x1b), or URI delimiter.
+                while (stop < pending.Length && !IsUrlTerminator(pending[stop])) stop++;
+                if (stop == pending.Length && !ended) return false;
+                if (Uri.TryCreate(pending[start..stop], UriKind.Absolute, out var url))
+                {
+                    lock (_gate)
+                    {
+                        if (_closing || _stop.IsCancellationRequested) return false;
+                        _input!.Post(url);
+                    }
+                    pending = "";
+                    return true;
+                }
+                pending = pending[stop..];
             }
-            pending = "";
-            return true;
         }
+
+        private static bool IsUrlTerminator(char c) =>
+            char.IsWhiteSpace(c) || char.IsControl(c) || c is '"' or '\'' or '<' or '>';
 
         private async Task<bool> CloseLinkAsync()
         {

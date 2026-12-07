@@ -443,6 +443,34 @@ public sealed class V1NormalizationTests
             && item.GetProperty("terminalId").GetString() == "term-anchor");
     }
 
+    [Fact]
+    public void Multi_turn_v1_messages_and_thoughts_across_restarted_normalizers_never_collide()
+    {
+        using var thoughtChunk = JsonDocument.Parse("""{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"thinking"}}""");
+        using var msgChunk = JsonDocument.Parse("""{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"reply"}}""");
+
+        static (string ThoughtId, string MessageId) RunTurn(string turnPromptId, JsonElement thought, JsonElement msg)
+        {
+            var normalizer = new UpdateNormalizer(new SessionNormalizer(), new SubagentNormalizer(), new TerminalNormalizer());
+            normalizer.BeginTurn("s1", turnPromptId);
+            var t = Assert.Single(normalizer.Normalize(new SessionNotification("s1", thought.Clone())));
+            var m = Assert.Single(normalizer.Normalize(new SessionNotification("s1", msg.Clone())));
+            normalizer.EndTurn("s1");
+            return (t.Update.GetProperty("messageId").GetString()!, m.Update.GetProperty("messageId").GetString()!);
+        }
+
+        var turn1 = RunTurn("v1:turn-aaa", thoughtChunk.RootElement, msgChunk.RootElement);
+        var turn2 = RunTurn("v1:turn-bbb", thoughtChunk.RootElement, msgChunk.RootElement);
+        var turn3 = RunTurn("v1:turn-ccc", thoughtChunk.RootElement, msgChunk.RootElement);
+
+        Assert.Equal("v1:turn-aaa:thought:1", turn1.ThoughtId);
+        Assert.Equal("v1:turn-aaa:msg:1", turn1.MessageId);
+        Assert.NotEqual(turn1.MessageId, turn2.MessageId);
+        Assert.NotEqual(turn2.MessageId, turn3.MessageId);
+        Assert.NotEqual(turn1.ThoughtId, turn2.ThoughtId);
+        Assert.NotEqual(turn2.ThoughtId, turn3.ThoughtId);
+    }
+
     private sealed class UtilityLink : IAgentLink
     {
         private readonly TaskCompletionSource _exit = new(TaskCreationOptions.RunContinuationsAsynchronously);

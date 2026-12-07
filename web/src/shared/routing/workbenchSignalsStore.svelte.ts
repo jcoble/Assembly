@@ -1,6 +1,7 @@
 class WorkbenchSignalsStore {
   fileTreeRevision = $state<number>(0);
   gitWorkingCopyRevision = $state<number>(0);
+  chatFocusedRevision = $state<number>(0);
 
   bumpFileTree(): void {
     this.fileTreeRevision += 1;
@@ -8,6 +9,10 @@ class WorkbenchSignalsStore {
 
   bumpGitWorkingCopy(): void {
     this.gitWorkingCopyRevision += 1;
+  }
+
+  bumpChatFocused(): void {
+    this.chatFocusedRevision += 1;
   }
 }
 

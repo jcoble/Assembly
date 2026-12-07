@@ -73,4 +73,27 @@ public sealed class CheckForUpdatesTests : IDisposable
         Assert.Empty(Named(items, UpdateItem.Behind));
         Assert.DoesNotContain(items, item => item.State == UpdateItem.Behind && item.Kind == "cli");
     }
+
+    [Fact]
+    public void Release_http_client_disables_default_100s_total_timeout()
+    {
+        using var client = Assembly.Desktop.Serve.DesktopBackend.CreateReleaseHttp();
+        Assert.Equal(Timeout.InfiniteTimeSpan, client.Timeout);
+    }
+
+    [Fact]
+    public void MachineStatus_Updating_false_clears_stale_download_byte_counters()
+    {
+        var status = new MachineStatus(new Topics(), ["box"]);
+        status.Updating("box", true, "Downloading");
+        status.DownloadBytes("box", 60, 560);
+        Assert.Equal(60L, status.Items[1].BytesDownloaded);
+        Assert.Equal(560L, status.Items[1].BytesTotal);
+
+        status.Updating("box", false, "Failed", "release_unavailable");
+        Assert.False(status.Items[1].Updating);
+        Assert.Null(status.Items[1].BytesDownloaded);
+        Assert.Null(status.Items[1].BytesTotal);
+        Assert.Equal("release_unavailable", status.Items[1].UpdateErrorReason);
+    }
 }

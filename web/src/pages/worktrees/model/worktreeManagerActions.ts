@@ -6,7 +6,11 @@
 
 import { isSocketAbort } from '@/shared/api';
 import { createAbortScope, presentError } from '@/shared/lib';
-import { workbenchTargetKey, type WorkbenchTarget } from '@/shared/routing';
+import {
+  workbenchSignalsStore,
+  workbenchTargetKey,
+  type WorkbenchTarget
+} from '@/shared/routing';
 import {
   archiveWorktreeEntry,
   fetchTargetCheckoutSummaries,
@@ -114,6 +118,7 @@ export async function removeWorktree(path: string, force = false): Promise<void>
       repoName
     });
     finishWorktreeAction(result.message, result.worktrees);
+    workbenchSignalsStore.bumpGitWorkingCopy();
   } catch (error) {
     failWorktreeAction(`The worktree was not removed: ${presentError(error).summary}`);
   }
@@ -136,6 +141,7 @@ export async function clearWorktreeEntry(path: string, branch: string): Promise<
         : `${cleared} This app build clears them together, so any other row whose folder was gone is cleared too.`,
       result.worktrees
     );
+    workbenchSignalsStore.bumpGitWorkingCopy();
   } catch (error) {
     failWorktreeAction(`Nothing was cleared: ${presentError(error).summary}`);
   }
@@ -152,6 +158,7 @@ export async function archiveWorktree(path: string): Promise<void> {
       repoName
     });
     finishWorktreeAction(`${result.message} The backup is in ${result.archivePath}.`, result.worktrees);
+    workbenchSignalsStore.bumpGitWorkingCopy();
   } catch (error) {
     failWorktreeAction(`Nothing was backed up: ${presentError(error).summary}`);
   }

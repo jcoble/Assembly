@@ -6,30 +6,43 @@
 -->
 <script lang="ts">
   import { untrack } from 'svelte';
+  import ArrowDownToLine from '@lucide/svelte/icons/arrow-down-to-line';
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
+  import Info from '@lucide/svelte/icons/info';
   import Search from '@lucide/svelte/icons/search';
   import Terminal from '@lucide/svelte/icons/terminal';
   import { isMachineConnected, machineDirectoryStore } from '@/entities/machine';
   import {
+    cancelMachineUpdates,
     connectMachine,
     fetchSshHosts,
+    installMachineUpdate,
     isSocketAbort,
+    removeMachine,
     resolveSshTarget,
     saveMachine,
     type SshHostDto,
     type SshTargetDto
   } from '@/shared/api';
   import { createAbortScope, presentError } from '@/shared/lib';
+  import { workbenchNavigationStore } from '@/shared/routing';
   import { Button } from '@/shared/ui/button';
   import * as Dialog from '@/shared/ui/dialog';
   import { Input } from '@/shared/ui/input';
   import { WorkingSpinner } from '@/shared/ui/working-spinner';
+  import {
+    cleanupCancelledAddMachine,
+    executeSaveAndConnectMachine,
+    resolveAddMachineCancelCleanup
+  } from '../model/addMachineCancelCleanup';
   import { addMachineModalStore } from '../model/addMachineModalStore.svelte';
   import {
     buildSaveMachineArgs,
+    createInitialAddMachineDraft,
     DEFAULT_REMOTE_PORT,
     DEFAULT_REMOTE_TOKEN_FILE,
+    filterSshHostSuggestions,
     type RemoteMachineDraft
   } from '../model/remoteMachineEdits';
 
@@ -41,9 +54,16 @@
   let loadingHosts = $state(false);
   let resolvingHost = $state<string | null>(null);
   let resolvedTarget = $state<SshTargetDto | null>(null);
+  let sshConfigHint = $state('');
+  let resolveHint = $state('');
   let dropdownOpen = $state(false);
   let showAdvanced = $state(false);
   let saving = $state(false);
+  let installingNow = $state(false);
+  let nameEditedManually = $state(false);
+  let savedMachineName = $state<string | null>(null);
+  let inFlightNewMachineName = $state<string | null>(null);
+  let hostNotInstalled = $state<{ machineName: string; ssh: string; detail: string } | null>(null);
   let statusMessage = $state('');
   let errorMessage = $state('');
   let sessionGeneration = 0;
@@ -57,24 +77,13 @@
 
   const open = $derived(addMachineModalStore.isOpen);
   const editingName = $derived(addMachineModalStore.editingName);
+  const boundName = $derived(editingName ?? savedMachineName);
 
-  const savedNames = $derived(
-    machineDirectoryStore.list
-      .filter((m) => !m.local && m.kind !== 'local' && Boolean(m.name))
-      .map((m) => m.name)
+  const savedMachines = $derived(
+    machineDirectoryStore.list.filter((m) => !m.local && m.kind !== 'local' && Boolean(m.name))
   );
 
-  const filteredHosts = $derived.by(() => {
-    const query = draft.ssh.trim().toLowerCase();
-    const list = query
-      ? sshHosts.filter(
-          (entry) =>
-            entry.host.toLowerCase().includes(query) ||
-            (entry.hostName ?? '').toLowerCase().includes(query)
-        )
-      : sshHosts;
-    return list.slice(0, 9);
-  });
+  const filteredHosts = $derived(filterSshHostSuggestions(sshHosts, draft.ssh));
 
   function cancelPendingOperations(): void {
     sessionGeneration += 1;
@@ -84,13 +93,31 @@
     loadingHosts = false;
     resolvingHost = null;
     saving = false;
+    installingNow = false;
+    sshConfigHint = '';
+    resolveHint = '';
     statusMessage = '';
     errorMessage = '';
+    hostNotInstalled = null;
   }
 
-  function closeModal(): void {
+  function finishAndCloseModal(): void {
     cancelPendingOperations();
+    savedMachineName = null;
+    inFlightNewMachineName = null;
+    nameEditedManually = false;
     addMachineModalStore.close();
+  }
+
+  function cancelAndCloseModal(): void {
+    const cleanupPlan = resolveAddMachineCancelCleanup({
+      editingName,
+      installingNow,
+      savedMachineName,
+      inFlightNewMachineName
+    });
+    finishAndCloseModal();
+    void cleanupCancelledAddMachine(cleanupPlan, { cancelMachineUpdates, removeMachine });
   }
 
   $effect(() => {
@@ -99,23 +126,18 @@
     untrack(() => {
       cancelPendingOperations();
       resolvedTarget = null;
+      savedMachineName = null;
+      inFlightNewMachineName = null;
+      nameEditedManually = false;
       if (!isOpen) {
         dropdownOpen = false;
         return;
       }
       showAdvanced = false;
-      if (edit) {
-        const existing = machineDirectoryStore.getByName(edit);
-        draft = {
-          name: edit,
-          ssh: existing?.ssh ?? '',
-          port: existing?.port ? String(existing.port) : '',
-          tokenFile: existing?.tokenFile ?? ''
-        };
-        dropdownOpen = false;
-      } else {
-        draft = { name: '', ssh: '', port: '', tokenFile: '' };
-        dropdownOpen = true;
+      const existing = edit ? (machineDirectoryStore.getByName(edit) ?? null) : null;
+      draft = createInitialAddMachineDraft(edit, existing);
+      dropdownOpen = !edit;
+      if (!edit) {
         void loadSshHosts(sessionGeneration);
       }
     });
@@ -133,6 +155,7 @@
   async function loadSshHosts(generation: number): Promise<void> {
     const signal = listScope.next();
     loadingHosts = true;
+    sshConfigHint = '';
     try {
       const res = await fetchSshHosts({ signal, key: 'sshHosts:list' });
       if (signal.aborted || generation !== sessionGeneration) return;
@@ -140,6 +163,7 @@
     } catch (error) {
       if (!signal.aborted && generation === sessionGeneration && !isSocketAbort(error)) {
         sshHosts = [];
+        sshConfigHint = `Couldn't read ~/.ssh/config (${presentError(error).summary}). Enter an SSH address directly.`;
       }
     } finally {
       if (!signal.aborted && generation === sessionGeneration) loadingHosts = false;
@@ -147,13 +171,15 @@
   }
 
   async function pickSshHost(entry: SshHostDto): Promise<void> {
-    if (saving || !open) return;
+    if (saving || installingNow || !open) return;
     draft.ssh = entry.host;
-    if (!editingName && !draft.name.trim()) {
+    if (!boundName && !nameEditedManually) {
       draft.name = entry.host;
     }
     dropdownOpen = false;
     errorMessage = '';
+    resolveHint = '';
+    hostNotInstalled = null;
 
     const generation = sessionGeneration;
     const signal = resolveScope.next();
@@ -165,9 +191,12 @@
       });
       if (signal.aborted || generation !== sessionGeneration) return;
       resolvedTarget = target;
-    } catch {
+    } catch (error) {
       if (!signal.aborted && generation === sessionGeneration) {
         resolvedTarget = null;
+        if (!isSocketAbort(error)) {
+          resolveHint = `Couldn't read SSH settings for ${entry.host}: ${presentError(error).summary}`;
+        }
       }
     } finally {
       if (!signal.aborted && generation === sessionGeneration && resolvingHost === entry.host) {
@@ -177,14 +206,15 @@
   }
 
   async function handleSave(connectAfter: boolean): Promise<void> {
-    if (saving || !open) return;
+    if (saving || installingNow || !open) return;
     statusMessage = '';
     errorMessage = '';
+    hostNotInstalled = null;
     const effectiveDraft: RemoteMachineDraft = {
       ...draft,
       name: draft.name.trim() || draft.ssh.trim()
     };
-    const validated = buildSaveMachineArgs(effectiveDraft, savedNames, editingName);
+    const validated = buildSaveMachineArgs(effectiveDraft, savedMachines, boundName);
     if (!validated.ok) {
       errorMessage = validated.error;
       return;
@@ -192,29 +222,83 @@
 
     const generation = sessionGeneration;
     const signal = saveScope.next();
+    const wasNew = !boundName;
     saving = true;
     const savedName = validated.args.name;
+    if (wasNew) {
+      inFlightNewMachineName = savedName;
+    }
     try {
-      await saveMachine(validated.args, { signal });
-      if (signal.aborted || generation !== sessionGeneration) return;
-      if (connectAfter) {
-        statusMessage = `Connecting to ${savedName}…`;
-        const res = await connectMachine(savedName, { signal });
-        if (signal.aborted || generation !== sessionGeneration) return;
-        if (!isMachineConnected(res) && res.reason) {
-          errorMessage = `Saved ${savedName}, but couldn't connect yet: ${res.reason}`;
-          statusMessage = '';
-          return;
+      const outcome = await executeSaveAndConnectMachine(
+        {
+          args: validated.args,
+          connectAfter,
+          wasNew,
+          existingSavedMachineName: savedMachineName,
+          signal,
+          onConnecting: (name) => {
+            if (!signal.aborted && generation === sessionGeneration) {
+              statusMessage = `Connecting to ${name}…`;
+            }
+          }
+        },
+        {
+          saveMachine,
+          connectMachine,
+          removeMachine,
+          isMachineConnected,
+          presentErrorSummary: (error) => presentError(error).summary,
+          isAbort: isSocketAbort
         }
+      );
+      if (signal.aborted || generation !== sessionGeneration || outcome.status === 'aborted') {
+        return;
       }
-      closeModal();
+      inFlightNewMachineName = null;
+      if (outcome.status === 'connected') {
+        finishAndCloseModal();
+        return;
+      }
+      statusMessage = '';
+      if (outcome.status === 'host_not_installed') {
+        savedMachineName = outcome.machineName;
+        hostNotInstalled = {
+          machineName: outcome.machineName,
+          ssh: outcome.ssh,
+          detail: outcome.detail
+        };
+        return;
+      }
+      savedMachineName = outcome.savedMachineName;
+      errorMessage = outcome.errorMessage;
+    } finally {
+      if (!signal.aborted && generation === sessionGeneration) {
+        saving = false;
+      }
+    }
+  }
+
+  async function handleInstallNow(): Promise<void> {
+    if (!hostNotInstalled || installingNow || saving) return;
+    const targetName = hostNotInstalled.machineName;
+    const generation = sessionGeneration;
+    const signal = saveScope.next();
+    installingNow = true;
+    errorMessage = '';
+    statusMessage = `Starting Assembly install on ${targetName}…`;
+    try {
+      await installMachineUpdate(targetName, { signal });
+      if (signal.aborted || generation !== sessionGeneration) return;
+      finishAndCloseModal();
+      workbenchNavigationStore.openFullFrame('settings', 'connections');
     } catch (error) {
       if (!signal.aborted && generation === sessionGeneration && !isSocketAbort(error)) {
+        statusMessage = '';
         errorMessage = presentError(error).summary;
       }
     } finally {
       if (!signal.aborted && generation === sessionGeneration) {
-        saving = false;
+        installingNow = false;
       }
     }
   }
@@ -234,7 +318,7 @@
   }
 
   function handleOpenChange(next: boolean): void {
-    if (!next) closeModal();
+    if (!next) cancelAndCloseModal();
   }
 </script>
 
@@ -253,7 +337,7 @@
         </span>
         <div class="flex flex-col">
           <Dialog.Title class="text-[15px] font-semibold">
-            {editingName ? `Edit ${editingName}` : 'Add remote computer'}
+            {boundName ? `Edit ${boundName}` : 'Add remote computer'}
           </Dialog.Title>
           <Dialog.Description class="text-[12px] text-[var(--color-text-3)]">
             Pick a host from your local SSH config or enter an SSH address.
@@ -282,21 +366,26 @@
             bind:value={draft.ssh}
             placeholder="Search hosts or type user@host"
             autocomplete="off"
-            disabled={saving}
+            disabled={saving || installingNow}
             class="h-9 pl-8 font-mono text-[12.5px]"
             onfocus={() => {
-              if (!editingName && sshHosts.length > 0) dropdownOpen = true;
+              if (!boundName && sshHosts.length > 0) dropdownOpen = true;
             }}
-            oninput={() => {
+            oninput={(event) => {
               resolveScope.next();
               resolvingHost = null;
               resolvedTarget = null;
-              if (!editingName && sshHosts.length > 0) dropdownOpen = true;
+              resolveHint = '';
+              hostNotInstalled = null;
+              if (!boundName && !nameEditedManually) {
+                draft.name = event.currentTarget.value;
+              }
+              if (!boundName && sshHosts.length > 0) dropdownOpen = true;
             }}
           />
         </div>
 
-        {#if !editingName && dropdownOpen && (loadingHosts || filteredHosts.length > 0)}
+        {#if !boundName && dropdownOpen && (loadingHosts || filteredHosts.length > 0)}
           <div
             class="border-border/80 bg-popover mt-0.5 flex max-h-[210px] flex-col overflow-y-auto rounded-lg border p-1 shadow-lg"
             role="listbox"
@@ -343,18 +432,26 @@
             <span>SSH port: <strong>{resolvedTarget.port}</strong></span>
             <span>Assembly port: <strong>{draft.port.trim() || DEFAULT_REMOTE_PORT}</strong></span>
           </div>
+        {:else if resolveHint}
+          <span class="text-[11.5px] text-amber-300">{resolveHint}</span>
+        {/if}
+        {#if sshConfigHint}
+          <span class="text-[11.5px] text-[var(--color-text-3)]">{sshConfigHint}</span>
         {/if}
       </div>
 
-      {#if !editingName}
+      {#if !boundName}
         <label class="flex flex-col gap-1.5">
           <span class="text-[12px] font-medium">Display name</span>
           <Input
             bind:value={draft.name}
             placeholder={draft.ssh.trim() || 'Workbox'}
             autocomplete="off"
-            disabled={saving}
+            disabled={saving || installingNow}
             class="h-9 text-[13px]"
+            oninput={(event) => {
+              nameEditedManually = event.currentTarget.value.trim().length > 0;
+            }}
           />
         </label>
       {/if}
@@ -401,6 +498,51 @@
         {/if}
       </div>
 
+      {#if hostNotInstalled}
+        <div
+          class="flex flex-col gap-2.5 rounded-lg border border-sky-400/35 bg-sky-500/10 p-3 text-[12px]"
+          data-testid="host-not-installed-card"
+        >
+          <div class="flex items-start gap-2">
+            <Info class="mt-0.5 size-4 shrink-0 text-sky-300" aria-hidden="true" />
+            <div class="flex flex-col gap-0.5">
+              <span class="font-semibold text-[var(--color-text)]">
+                SSH connected to {hostNotInstalled.ssh} — Assembly host isn't installed yet
+              </span>
+              <span class="text-[var(--color-text-2)]">
+                Saved as <strong>{hostNotInstalled.machineName}</strong>. Install the signed Assembly remote host
+                over SSH now to connect.
+              </span>
+            </div>
+          </div>
+          <div class="flex items-center justify-end gap-2">
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              disabled={installingNow}
+              onclick={finishAndCloseModal}
+            >
+              Later
+            </Button>
+            <Button
+              type="button"
+              variant="default"
+              size="xs"
+              disabled={installingNow}
+              onclick={() => void handleInstallNow()}
+              data-testid="install-assembly-now-btn"
+            >
+              {#if installingNow}
+                <WorkingSpinner size={12} />Starting install…
+              {:else}
+                <ArrowDownToLine class="size-3" aria-hidden="true" />Install Assembly now
+              {/if}
+            </Button>
+          </div>
+        </div>
+      {/if}
+
       {#if statusMessage}
         <p class="flex items-center gap-2 text-[12px] text-[var(--color-text-2)]">
           <WorkingSpinner size={12} />{statusMessage}
@@ -415,7 +557,8 @@
           type="button"
           variant="ghost"
           size="sm"
-          onclick={closeModal}
+          onclick={cancelAndCloseModal}
+          data-testid="cancel-add-machine-btn"
         >
           Cancel
         </Button>
@@ -423,16 +566,21 @@
           type="button"
           variant="secondary"
           size="sm"
-          disabled={saving || !draft.ssh.trim()}
+          disabled={saving || installingNow || !draft.ssh.trim()}
           onclick={() => void handleSave(false)}
         >
-          {editingName ? 'Save' : 'Save only'}
+          {boundName ? 'Save' : 'Save only'}
         </Button>
-        <Button type="submit" variant="default" size="sm" disabled={saving || !draft.ssh.trim()}>
+        <Button
+          type="submit"
+          variant="default"
+          size="sm"
+          disabled={saving || installingNow || !draft.ssh.trim()}
+        >
           {#if saving}
             <WorkingSpinner size={12} />Connecting…
           {:else}
-            {editingName ? 'Save & connect' : 'Add & connect'}
+            {boundName ? 'Save & connect' : 'Add & connect'}
           {/if}
         </Button>
       </div>

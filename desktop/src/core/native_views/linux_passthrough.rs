@@ -99,6 +99,17 @@ pub(super) fn build_webview(
         _ => builder.build_as_child(window),
     }
     .map_err(|error| error.to_string())?;
+    {
+        use webkit2gtk::WebViewExt as _;
+        webview
+            .webview()
+            .connect_web_process_terminated(|wv, reason| {
+                eprintln!(
+                    "assembly: Linux WebKitWebProcess terminated ({reason:?}); reloading hybrid shell"
+                );
+                wv.reload();
+            });
+    }
     pump_events();
     Ok(webview)
 }

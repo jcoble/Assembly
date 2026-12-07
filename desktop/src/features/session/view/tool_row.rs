@@ -10,7 +10,7 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path};
 
 use crate::core::intents::open_file::{OpenFile, OpenFileDiff};
 use crate::core::socket::row_source::ExpectedRowSource;
@@ -93,47 +93,22 @@ pub fn line_summary(tool: &ToolPayload) -> Option<String> {
     }
 }
 
-/// The file a tool line's summary names, which opens as a link: a file call with no custom summary (where the line
-/// displays the path directly), or a summary matching the path before the backend joined it onto the call's folder and
-/// folded `.` and `..`. A folder or search pattern isn't one, nor a path still holding `.` or `..`, which can't open.
+/// The file a tool line's summary names, which opens as a link: any file call (`read`, `edit`, `delete`,
+/// `move`) or diff-bearing `other`/untyped call whose path is valid (non-empty, not `//host/...`, and free of
+/// `.` / `..` segments), even when `summary` is a human-readable title like `"Editing files"`.
 pub fn shown_path(tool: &ToolPayload) -> Option<&str> {
     let path = tool.path.as_deref()?;
     let file_kind = matches!(
         tool.kind.as_deref(),
         Some("read" | "edit" | "delete" | "move")
-    );
-    let plain = Path::new(path)
-        .components()
-        .all(|part| !matches!(part, Component::CurDir | Component::ParentDir));
-    if !file_kind || !plain {
-        return None;
-    }
-    match tool
-        .summary
-        .as_deref()
-        .filter(|summary| !summary.is_empty())
-    {
-        None => Some(path),
-        Some(summary) => {
-            let joined = !Path::new(summary).has_root() && ends_in(path, summary);
-            (summary == path || joined).then_some(path)
-        }
-    }
-}
-
-/// Whether `path` ends in the relative `summary` once that's folded as the backend folds a join: `.` dropped, each
-/// `..` taking off the part before it, and a `..` with nothing before it dropped, since it climbed into the call's
-/// folder. `../lib/./a.rs` is folded to `lib/a.rs`.
-fn ends_in(path: &str, summary: &str) -> bool {
-    let mut parts: Vec<&std::ffi::OsStr> = Vec::new();
-    for part in Path::new(summary).components() {
-        match part {
-            Component::Normal(name) => parts.push(name),
-            Component::ParentDir => _ = parts.pop(),
-            _ => {}
-        }
-    }
-    !parts.is_empty() && Path::new(path).ends_with(parts.iter().collect::<PathBuf>())
+    ) || (matches!(tool.kind.as_deref(), Some("other") | None)
+        && (tool.added.is_some() || tool.removed.is_some()));
+    let plain = !path.is_empty()
+        && !path.starts_with("//")
+        && Path::new(path)
+            .components()
+            .all(|part| !matches!(part, Component::CurDir | Component::ParentDir));
+    (file_kind && plain).then_some(path)
 }
 
 /// A run that failed (not one the user denied, which didn't run): its line reads "Failed to run" and it opens to its

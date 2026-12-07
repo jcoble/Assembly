@@ -55,6 +55,7 @@ PATH=$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin
 export PATH
 mode=install
 keep=
+from_stage=
 
 # Everything in the service's control group besides the host is a running session: an adapter, its CLI, a terminal.
 running() {
@@ -83,6 +84,53 @@ case "\${1:-}" in
       pidwait -F "$file" || [ "$?" -eq 1 ]
       rm -f "$file"
     done ;;
+  --uninstall)
+    shift
+    delete_data=
+    [ "\${1:-}" != "--delete-data" ] || { delete_data=1; shift; }
+    systemctl --user stop assembly-host.service >/dev/null 2>&1 || true
+    systemctl --user disable assembly-host.service >/dev/null 2>&1 || true
+    systemctl --user stop assembly-remote.service >/dev/null 2>&1 || true
+    systemctl --user disable assembly-remote.service >/dev/null 2>&1 || true
+    rm -f "$unit" "$HOME/.config/systemd/user/assembly-remote.service"
+    systemctl --user daemon-reload >/dev/null 2>&1 || true
+    rm -rf "$root/bin" "$root/adapters" "$root/runtimes" "$root/before-update" "$root/before-update.kept" "$root/.made-by-assembly" "$root/serve/backend-manifest.json" \
+      "$HOME/.local/bin/assembly-remote-server" "$HOME/.local/bin/assembly-adapters" "$HOME/.cache/.assembly-staged-"* "$HOME/.cache/.assembly-install-"*
+    if [ -n "$delete_data" ]; then
+      rm -rf "$root" "$HOME/.config/assembly-host" "$HOME/.local/share/assembly"
+    fi
+    exit 0 ;;
+  --stage)
+    shift
+    stage_dir=$1
+    [ -n "$stage_dir" ] || { echo "Stage directory is required" >&2; exit 1; }
+    [ "$(uname -s)" = "Linux" ] || { echo "Assembly remote backend requires Linux" >&2; exit 1; }
+    [ "$(uname -m)" = "x86_64" ] || { echo "Unsupported Linux architecture: $(uname -m)" >&2; exit 1; }
+    sha256sum -c SHA256SUMS
+    version_of_stage() { sed -n 's/^ *"version": *"\\([^"]*\\)".*/\\1/p' "$1" 2>/dev/null | head -n 1; }
+    installed=$(version_of_stage "$root/serve/backend-manifest.json")
+    offered=$(version_of_stage manifest.json)
+    if [ -n "$installed" ] && [ "$installed" != "$offered" ] && [ "$(printf '%s\\n%s\\n' "$installed" "$offered" | sort -V | tail -n 1)" = "$installed" ]; then
+      echo "This machine's backend is $installed, newer than $offered, so nothing was staged" >&2
+      exit 1
+    fi
+    stage_tmp="$stage_dir.staging.$$"
+    rm -rf "$stage_tmp"
+    install -d -m 700 "$stage_tmp"
+    cp -p manifest.json SHA256SUMS install.sh "$stage_tmp/"
+    cp -Rp payload "$stage_tmp/payload"
+    printf '{"version":"%s"}\\n' "$offered" >"$stage_tmp/staged.json"
+    rm -rf "$stage_dir"
+    mv "$stage_tmp" "$stage_dir"
+    exit 0 ;;
+  --from-stage)
+    shift
+    from_stage=$1
+    shift
+    [ -n "$from_stage" ] && [ -f "$from_stage/install.sh" ] && [ -f "$from_stage/manifest.json" ] && [ -f "$from_stage/SHA256SUMS" ] || {
+      echo "Staged Assembly backend is incomplete or missing" >&2; exit 1;
+    }
+    cd "$from_stage" ;;
 esac
 while :; do
   case "\${1:-}" in
@@ -150,7 +198,7 @@ if [ -e "$before/complete" ]; then
     restore || { echo "What an earlier install replaced couldn't be put back, and it's kept in $before" >&2; exit 1; }
     if [ -e "$before/first-install" ]; then
       systemctl --user disable assembly-host.service >/dev/null 2>&1 || true
-      rm -f "$unit" "$root/bin/assembly-remote-server"
+      rm -f "$unit" "$root/bin/assembly-remote-server" "$root/bin/agents-file.sh"
       rm -rf "$before"
       systemctl --user daemon-reload
     else
@@ -174,7 +222,7 @@ fi
 
 [ "$(uname -s)" = "Linux" ] || { echo "Assembly remote backend requires Linux" >&2; exit 1; }
 [ "$(uname -m)" = "x86_64" ] || { echo "Unsupported Linux architecture: $(uname -m)" >&2; exit 1; }
-for command in sha256sum systemctl install ss awk bash curl tar python3 node pidwait sed sort; do
+for command in sha256sum systemctl install ss awk bash curl tar python3 pidwait sed sort; do
   command -v "$command" >/dev/null 2>&1 || { echo "Required command is missing: $command" >&2; exit 1; }
 done
 
@@ -233,7 +281,7 @@ undo() {
   fi
   if [ "$mode" = install ] && [ -z "$had_server" ]; then
     systemctl --user disable assembly-host.service >/dev/null 2>&1
-    rm -f "$unit" "$root/bin/assembly-remote-server"
+    rm -f "$unit" "$root/bin/assembly-remote-server" "$root/bin/agents-file.sh"
     systemctl --user daemon-reload
     rm -rf "$before"
     echo "The install failed and there was no earlier one to go back to, so the service was removed" >&2
@@ -274,9 +322,14 @@ fi
 [ "$mode" != install ] || [ -n "$had_server" ] || : >"$before/first-install"
 : >"$before/complete"
 [ -z "$new_agents" ] || mv -f "$before/agents.new.json" "$root/serve/agents.json"
+[ -e "$root/serve/agents.json" ] || printf '[]\\n' >"$root/serve/agents.json"
 if [ "$mode" = install ]; then
 install -m 755 payload/assembly-remote-server "$root/bin/.assembly-remote-server.new"
 mv "$root/bin/.assembly-remote-server.new" "$root/bin/assembly-remote-server"
+if [ -e payload/dotnet/scripts/agents-file.sh ]; then
+  install -m 755 payload/dotnet/scripts/agents-file.sh "$root/bin/.agents-file.sh.new"
+  mv "$root/bin/.agents-file.sh.new" "$root/bin/agents-file.sh"
+fi
 
 cat >"$HOME/.config/systemd/user/.assembly-host.service.new" <<EOF
 [Unit]
@@ -285,7 +338,7 @@ After=network.target
 
 [Service]
 Type=simple
-Environment=PATH=$PATH
+Environment=PATH=$HOME/.local/bin:$HOME/.npm-global/bin:/opt/homebrew/bin:/usr/local/bin:$PATH
 EnvironmentFile=-$HOME/.config/assembly-host/phone.env
 UMask=0077
 WorkingDirectory=$root/serve
@@ -329,6 +382,7 @@ while :; do
     trap - EXIT HUP INT TERM
     rm -f "$before/complete"
     rm -rf "$before"
+    [ -z "\${from_stage:-}" ] || rm -rf "$from_stage"
     exit 0
   fi
   [ "$waited" -lt 120 ] || break

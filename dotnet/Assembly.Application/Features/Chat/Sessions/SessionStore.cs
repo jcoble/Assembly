@@ -424,11 +424,14 @@ public sealed partial class SessionStore
                   project_id = CASE WHEN $project IS NOT NULL THEN $project WHEN $bare = 1 THEN NULL ELSE project_id END,
                   is_bare = CASE WHEN $project IS NOT NULL THEN 0 WHEN $bare = 1 THEN 1 WHEN project_id IS NULL THEN $bare ELSE 0 END,
                   checkout_root = COALESCE($checkout, checkout_root),
-                  branch = CASE WHEN $checkout IS NOT NULL THEN $branch ELSE branch END
+                  branch = CASE WHEN $checkout IS NOT NULL THEN $branch ELSE branch END,
+                  acp_session_id = COALESCE($acp, acp_session_id)
                 WHERE session_id = $id;
                 """, new SqlArg("$id", item.SessionId), new SqlArg("$title", exactTitle),
                 new SqlArg("$source", item.TitleSource ?? "prompt"), new SqlArg("$at", item.UpdatedAt),
-                new SqlArg("$project", item.ProjectId), new SqlArg("$bare", item.IsBare ? 1 : 0), new SqlArg("$checkout", item.CheckoutRoot), new SqlArg("$branch", item.Branch)));
+                new SqlArg("$project", item.ProjectId), new SqlArg("$bare", item.IsBare ? 1 : 0),
+                new SqlArg("$checkout", item.CheckoutRoot), new SqlArg("$branch", item.Branch),
+                new SqlArg("$acp", item.AcpSessionId)));
             validate?.Invoke(scope);
             if (Get(scope, item.SessionId) is { } session)
             {
@@ -436,7 +439,7 @@ public sealed partial class SessionStore
                 // summary can advance EndSeq; the callback preserves that latest value rather than overwriting it.
                 var summary = _summaries is { } current
                     ? SessionSummaries.ProjectRemote(item, current.Get(item.SessionId)) : SessionSummary.None;
-                Publish(scope, session, SessionItem.From(session, summary, Root(scope, session)));
+                Publish(scope, session, SessionItem.From(session, summary, Root(scope, session), ProjectTitleOf(scope, session)));
             }
             if (_summaries is { } summaries) scope.AfterCommit(() => summaries.ApplyRemote(item));
             validate?.Invoke(scope);
@@ -446,10 +449,10 @@ public sealed partial class SessionStore
 
     /// <summary>The session's list item: its stored columns and its summary.</summary>
     public SessionItem Item(SessionInfo session) =>
-        SessionItem.From(session, _summaries?.Get(session.SessionId) ?? SessionSummary.None, Root(session));
+        SessionItem.From(session, _summaries?.Get(session.SessionId) ?? SessionSummary.None, Root(session), ProjectTitleOf(session));
 
     public SessionItem Item(IReadScope scope, SessionInfo session) =>
-        SessionItem.From(session, _summaries?.Get(session.SessionId) ?? SessionSummary.None, Root(scope, session));
+        SessionItem.From(session, _summaries?.Get(session.SessionId) ?? SessionSummary.None, Root(scope, session), ProjectTitleOf(scope, session));
 
     public string? Root(SessionInfo session) => Location(session)?.Folder;
     public string? Root(IReadScope scope, SessionInfo session) => Location(scope, session)?.Folder;

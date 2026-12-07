@@ -61,7 +61,61 @@ public sealed class ProviderAuthEvidenceTests
         Assert.Null(f.Text("engine_provider", "codex/", "facts_json"));
         Assert.Equal(effects, f.Core.Count("engine_outbox"));
         Assert.Equal(payload, f.Effect("probe_provider/codex//1").Payload.GetRawText());
-        Assert.Equal(state, f.Text("engine_outbox", "probe_provider/codex//1", "state"));
+        Assert.Equal("failed", f.Text("engine_outbox", "probe_provider/codex//1", "state"));
+        Assert.Equal("interrupted", f.Text("engine_outbox", "probe_provider/codex//1", "last_error"));
+    }
+
+    [Fact]
+    public async Task Startup_interrupt_retires_all_unresolved_probe_states_and_unblocks_provider_fifo()
+    {
+        var topics = new Assembly.Infrastructure.Topics.Topics();
+        using var f = new AuthRecordFixture((p, a) => p is "codex" or "claude" or "antigravity" or "muse" && a == "");
+        var targets = new[]
+        {
+            ("codex", "pending"),
+            ("claude", "inflight"),
+            ("antigravity", "uncertain"),
+            ("muse", "unavailable")
+        };
+        foreach (var (provider, state) in targets)
+        {
+            var targetId = provider + "/";
+            Assert.True(f.Apply(new CheckProvider(), targetId).Applied);
+            var effectId = $"probe_provider/{targetId}/1";
+            if (state != "pending")
+                Assert.True(f.Apply(new ClaimEffect(), effectId, actor: new(ActorKind.System, "engine.worker")).Applied);
+            if (state is "uncertain" or "unavailable")
+            {
+                var disp = state == "uncertain" ? EffectDisposition.Unknown : EffectDisposition.Unavailable;
+                Assert.True(f.Apply(new CompleteEffect(new(disp, JsonSerializer.SerializeToElement((string?)null), "interrupted")),
+                    effectId, 1, new(ActorKind.System, "engine.worker")).Applied);
+            }
+        }
+        // Also simulate an orphaned wedged row from before upgrade where engine_provider is already could_not_check.
+        f.Core.Db.Writer.Write("test.orphan-probe", s => s.Execute(
+            "UPDATE engine_provider SET auth_state='could_not_check',reason='interrupted' WHERE id='antigravity/'"));
+
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var runtime = Assembly.Infrastructure.Engine.EngineRuntime.Start(
+            f.Core.Db, topics, f.Core.Time, f.Core.Limits, effectsReady: ready.Task,
+            isConfiguredProvider: (p, a) => p is "codex" or "claude" or "antigravity" or "muse" && a == "");
+
+        foreach (var (provider, _) in targets)
+        {
+            var effectId = $"probe_provider/{provider}//1";
+            Assert.Equal("failed", f.Text("engine_outbox", effectId, "state"));
+            Assert.Equal("interrupted", f.Text("engine_outbox", effectId, "last_error"));
+        }
+
+        // Subsequent StartSignIn on the same provider order_key must be claimable immediately (not blocked by NoEarlierUnresolved).
+        var start = ((Assembly.Engine.Hosting.IEngineRuntime)runtime).Write(s => runtime.Commands.Apply(s,
+            new(Guid.NewGuid(), runtime.Machine, new(ActorKind.Window, "owner"), "op-after-restart", 0, 0, 2000),
+            new StartSignIn("antigravity", "", null, null)));
+        Assert.True(start.Applied, start.Error);
+        var claim = ((Assembly.Engine.Hosting.IEngineRuntime)runtime).Write(s => runtime.Commands.Apply(s,
+            new(Guid.NewGuid(), runtime.Machine, new(ActorKind.System, "engine.worker"), "begin_sign_in/op-after-restart", 0, 0, 2001),
+            new ClaimEffect()));
+        Assert.True(claim.Applied, claim.Error);
     }
 
     [Theory]

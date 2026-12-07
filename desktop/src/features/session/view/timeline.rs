@@ -28,6 +28,8 @@ pub struct Timeline {
     /// The entries on the list, each with its key.
     entries: Rc<Vec<(String, Entry)>>,
     follow: Follow,
+    /// Last known tail-following state so transitions to `false` register as `ReaderInput`.
+    following: bool,
     /// The top row and in-row pixel offset when the scroller last changed; reset on session switch.
     last_offset: Option<ListOffset>,
     _scrolled: Subscription,
@@ -52,6 +54,13 @@ impl Timeline {
         let scrolled = cx.observe(&scroller, |timeline: &mut Timeline, scroller, cx| {
             let offset = scroller.read(cx).logical_scroll_top();
             let following = scroller.read(cx).is_following_tail();
+            // When tail-following flips off outside our own programmatic scroll/reset, the reader
+            // scrolled away; disarm any pending send follow so late user rows won't yank them back.
+            let stopped_following = timeline.following && !following;
+            timeline.following = following;
+            if stopped_following {
+                timeline.follow.on(FollowEvent::ReaderInput);
+            }
             if timeline.last_offset != Some(offset) {
                 timeline.last_offset = Some(offset);
                 if offset.item_ix < LOAD_OLDER_WITHIN && !following {
@@ -83,6 +92,7 @@ impl Timeline {
             session: None,
             entries: Rc::default(),
             follow: Follow::default(),
+            following: true,
             last_offset: None,
             _scrolled: scrolled,
             _appearance: appearance,
@@ -107,6 +117,7 @@ impl Timeline {
         self.entries = Rc::new(entries);
         self.scroller
             .update(cx, |scroller, cx| scroller.reset(count, cx));
+        self.following = self.scroller.read(cx).is_following_tail();
         cx.notify();
     }
 
@@ -198,6 +209,7 @@ impl Timeline {
             self.scroller
                 .update(cx, |scroller, cx| scroller.scroll_to_end(cx));
         }
+        self.following = self.scroller.read(cx).is_following_tail();
         cx.notify();
         Ok(())
     }
@@ -213,12 +225,23 @@ impl Timeline {
 
     /// Tells the timeline what happened, for the one scroll the list doesn't make itself.
     pub fn follow(&mut self, event: FollowEvent, cx: &mut Context<Self>) {
-        if let FollowStep::ShowAtTop(key) = self.follow.on(event)
-            && let Some(at) = self.entries.iter().position(|(entry, _)| *entry == key)
-        {
+        if let FollowStep::ScrollToEnd = self.follow.on(event) {
             self.scroller
-                .update(cx, |scroller, cx| scroller.scroll_to_item(at, cx));
+                .update(cx, |scroller, cx| scroller.scroll_to_end(cx));
+            self.following = self.scroller.read(cx).is_following_tail();
         }
+    }
+
+    /// Whether the timeline is currently auto-following the tail, for tests.
+    #[cfg(test)]
+    pub fn is_following_tail(&self, cx: &App) -> bool {
+        self.scroller.read(cx).is_following_tail()
+    }
+
+    /// Whether the scroller considers the reader scrolled up away from the end, for tests.
+    #[cfg(test)]
+    pub fn is_scrolled_up(&self, cx: &App) -> bool {
+        self.scroller.read(cx).is_scrolled_up()
     }
 
     /// The top row on screen, for tests.

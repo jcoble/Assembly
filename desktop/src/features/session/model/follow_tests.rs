@@ -1,20 +1,20 @@
-//! A sent prompt goes to the top once its item arrives, unless the reader scrolled first.
+//! A sent prompt scrolls to the end and keeps tail-following unless the reader scrolled away first.
 
 use super::follow::{Follow, FollowEvent, FollowStep};
 
 // Pins: g0-session#5
 #[test]
-fn a_sent_prompt_goes_to_the_top_once_its_item_arrives() {
+fn a_sent_prompt_scrolls_to_the_end_and_keeps_tail_following() {
     let mut follow = Follow::default();
     assert_eq!(
         follow.on(FollowEvent::UserItem("u0".into())),
         FollowStep::None,
         "a prompt sent elsewhere stays put"
     );
-    assert_eq!(follow.on(FollowEvent::Send), FollowStep::None);
+    assert_eq!(follow.on(FollowEvent::Send), FollowStep::ScrollToEnd);
     assert_eq!(
         follow.on(FollowEvent::UserItem("u1".into())),
-        FollowStep::ShowAtTop("u1".into())
+        FollowStep::ScrollToEnd
     );
     assert_eq!(
         follow.on(FollowEvent::UserItem("u2".into())),

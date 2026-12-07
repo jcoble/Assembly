@@ -458,7 +458,7 @@ public sealed partial class SessionHost : IPermissionPolicy
         {
             await session.Adapter.Link.Client.CancelAsync(session.AcpSessionId, stopping);
         }
-        catch (Exception error) when (error is IOException or ObjectDisposedException)
+        catch (Exception error) when (error is IOException or ObjectDisposedException or JsonRpcException)
         {
             // The agent is gone, so the turn is ending anyway.
         }

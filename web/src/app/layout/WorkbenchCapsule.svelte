@@ -1,15 +1,15 @@
 <!--
-  WorkbenchCapsule.svelte — Spotify-inspired Dual-Orb Morphing Capsule for the top-left chrome.
-  • At rest: ONLY Orb 1 (30px) is visible, with a subtle outer ring when downloading, update ready,
-    or onboarding (X/5). Static visual amber count pip shows Build Board needs (never a tiny click trap).
-  • Hover (or while a menu is open): Orb 2 glides smoothly out to the right inside the frosted pill
-    in a non-drag zone so 100% of BOTH orbs are cleanly clickable with 0px tab jitter.
-  • Orb 1 click → App Menu (Build Board [4], Projects, Workflows, Messages, Settings, Update).
-  • Orb 2 click → Status / Setup / Updates / Machines / Subscriptions popover.
+  WorkbenchCapsule.svelte — Dual-Orb Morphing Capsule for the top-left chrome.
+  • Latched visible (`66px`) whenever signal !== 'calm' (0/5 onboarding, downloading, update_ready,
+    waiting_idle, attention); collapses cleanly to single Orb 1 only when calm.
+  • Zero chat-blocking `dismiss-backdrop` over native Chat: dismisses cleanly via `chatFocused`
+    native IPC, web outside click, or Escape.
+  • Orb 1 click → App Menu; Orb 2 click → 368px Status / Getting Started / Updates popover.
 -->
 <script lang="ts">
   import { untrack } from 'svelte';
   import ArrowDownToLine from '@lucide/svelte/icons/arrow-down-to-line';
+  import Clock from '@lucide/svelte/icons/clock';
   import Columns2 from '@lucide/svelte/icons/columns-2';
   import FolderOpen from '@lucide/svelte/icons/folder-open';
   import Home from '@lucide/svelte/icons/home';
@@ -18,14 +18,15 @@
   import Settings from '@lucide/svelte/icons/settings';
   import Workflow from '@lucide/svelte/icons/workflow';
   import { isMachineConnected, machineDirectoryStore } from '@/entities/machine';
-  import { providerDirectoryStore } from '@/entities/provider';
+  import { providerDirectoryStore, providerOpsStore } from '@/entities/provider';
   import { sessionDirectoryStore } from '@/entities/session';
   import { githubAuthStore, isGitHubConnected } from '@/features/github-auth';
   import { BuildBoardButton } from '@/pages/build-board';
   import { buildUnifiedProviders } from '@/pages/settings';
-  import { socketConnectionStore } from '@/shared/api';
+  import { fetchInstalledTools, socketConnectionStore } from '@/shared/api';
   import { PREFERENCE_KEYS, preferencesStore } from '@/shared/config';
-  import { workbenchNavigationStore } from '@/shared/routing';
+  import { createAbortScope } from '@/shared/lib';
+  import { workbenchNavigationStore, workbenchSignalsStore } from '@/shared/routing';
   import { deriveCapsuleState } from './capsuleModel';
   import CapsuleStatusPopover from './CapsuleStatusPopover.svelte';
 
@@ -33,6 +34,12 @@
   let openMenu = $state<'app' | 'status' | null>(null);
   let boardOpen = $state(false);
   let boardBadge = $state(0);
+  let localInstalledAdapters = $state<Record<string, string>>({});
+  let sessionsLoaded = $state(false);
+  let autoOpenedFirstRun = false;
+
+  const toolsScope = createAbortScope();
+  $effect(() => untrack(() => () => toolsScope.dispose()));
 
   const remoteMachines = $derived(
     machineDirectoryStore.list.filter(
@@ -50,7 +57,28 @@
     ].join('|')
   );
 
-  // Keep local + connected mirrored remote provider streams hydrated (zero polling).
+  // Track initial session load cleanly for one-shot first-run popover auto-open.
+  $effect(() =>
+    untrack(() =>
+      sessionDirectoryStore.onStateLoaded(() => {
+        sessionsLoaded = true;
+      })
+    )
+  );
+
+  // Dismiss menus cleanly whenever user focuses native GPUI Chat.
+  let lastChatFocusRev = workbenchSignalsStore.chatFocusedRevision;
+  $effect(() => {
+    const rev = workbenchSignalsStore.chatFocusedRevision;
+    if (rev !== lastChatFocusRev) {
+      lastChatFocusRev = rev;
+      untrack(() => {
+        openMenu = null;
+      });
+    }
+  });
+
+  // Keep local + connected mirrored remote provider streams & installed adapters hydrated.
   $effect(() => {
     void watchKey;
     const localEngine = socketConnectionStore.localEngineMachine;
@@ -63,6 +91,17 @@
       if (localEngine) {
         stops.push(providerDirectoryStore.watchMachine(localEngine));
         void providerDirectoryStore.refreshAgents('');
+        const sig = toolsScope.next();
+        void (async () => {
+          try {
+            const tools = await fetchInstalledTools({ signal: sig });
+            if (!sig.aborted) {
+              localInstalledAdapters = tools.adapters ?? {};
+            }
+          } catch {
+            // Best-effort hydration.
+          }
+        })();
       }
       for (const engineId of engineIds) {
         stops.push(providerDirectoryStore.watchMachine(engineId));
@@ -86,17 +125,23 @@
       remoteEngineIds: machineDirectoryStore.engineByName,
       records: providerDirectoryStore.list,
       agentsByMachine: providerDirectoryStore.agentsByMachine,
-      localInstalledAdapters: {},
-      disabledIds: providerDirectoryStore.disabledIds
+      localInstalledAdapters,
+      disabledIds: providerDirectoryStore.disabledIds,
+      localMachineLabel: providerOpsStore.localMachineLabel,
+      catalogRecipes: providerOpsStore.recipes,
+      policiesByProvider: providerOpsStore.policiesByProvider,
+      detectionsByKey: providerOpsStore.detectionsByKey,
+      opsByKey: providerOpsStore.opsByKey,
+      catalogLoaded: providerOpsStore.catalogLoaded
     })
   );
 
-  // Zero-CPU lazy auto-check for any unverified enabled provider host (local or remote).
+  // Zero-CPU lazy auto-check for any unverified enabled provisioned provider host.
   $effect(() => {
     for (const entry of providers) {
-      if (!entry.enabled) continue;
+      if (!entry.provisioned || !entry.enabled) continue;
       for (const host of entry.hosts) {
-        if (!host.engineMachine || !host.entityId) continue;
+        if (!host.engineMachine || !host.entityId || !host.isInstalled) continue;
         if (host.record && (host.record.checkedMs !== null || host.record.authState === 'checking')) {
           continue;
         }
@@ -111,16 +156,55 @@
   });
 
   const signedInProviderCount = $derived(
-    providers.filter((p) => p.enabled && p.hosts.some((h) => h.state === 'signed_in')).length
+    providers.filter((p) => p.provisioned && p.enabled && p.hosts.some((h) => h.state === 'signed_in')).length
   );
 
   const needsSignInCount = $derived(
-    providers.filter((p) => p.enabled && Boolean(p.needsSignInHost)).length
+    providers.filter((p) => p.provisioned && p.enabled && !p.brokenAction && Boolean(p.needsSignInHost)).length
   );
+
+  const detectedCount = $derived(
+    providers.filter((p) => !p.provisioned && p.hasDetectedHost).length
+  );
+
+  const brokenProviderCount = $derived(
+    providers.filter((p) => p.provisioned && p.enabled && p.brokenAction).length
+  );
+
+  const provisionedCount = $derived(providers.filter((p) => p.provisioned).length);
 
   const onboardingDismissed = $derived(
     preferencesStore.get(PREFERENCE_KEYS.onboardingDismissed) === true
   );
+
+  const firstRunShown = $derived(
+    preferencesStore.get(PREFERENCE_KEYS.onboardingFirstRunShown) === true
+  );
+
+  // Auto-open Orb 2 Getting Started popover once on true first run without blocking Chat.
+  $effect(() => {
+    if (
+      autoOpenedFirstRun ||
+      !preferencesStore.loaded ||
+      !providerOpsStore.catalogLoaded ||
+      !sessionsLoaded
+    ) {
+      return;
+    }
+    autoOpenedFirstRun = true;
+    if (
+      sessionDirectoryStore.list.length === 0 &&
+      provisionedCount === 0 &&
+      !onboardingDismissed &&
+      !firstRunShown &&
+      openMenu === null
+    ) {
+      untrack(() => {
+        openMenu = 'status';
+        void preferencesStore.set(PREFERENCE_KEYS.onboardingFirstRunShown, true);
+      });
+    }
+  });
 
   const capsule = $derived(
     deriveCapsuleState({
@@ -131,28 +215,21 @@
       secondaryTabCount: workbenchNavigationStore.secondaryTabs.length,
       githubConnected: isGitHubConnected(githubAuthStore.settings),
       remoteMachineCount: remoteMachines.length,
-      onboardingDismissed
+      onboardingDismissed,
+      localMachineLabel: providerOpsStore.localMachineLabel,
+      activeProviderOps: providerOpsStore.activeOps,
+      detectedCount,
+      brokenProviderCount
     })
   );
 
-  // Hover glides Orb 2 out cleanly; clicking either orb latches it open while its popover is open.
-  const expanded = $derived(hovered || openMenu !== null);
+  // Latch Orb 2 visible (66px) whenever signal !== 'calm'; collapse to Orb 1 only when calm.
+  const expanded = $derived(hovered || openMenu !== null || capsule.latched);
 
   // Determinate SVG ring geometry (0% idle GPU — updates only on discrete state ticks).
   const ringRadius = 12.5;
   const ringCircumference = 2 * Math.PI * ringRadius;
-  const ringFraction = $derived.by(() => {
-    if (capsule.signal === 'downloading') {
-      return (capsule.update.percent ?? 25) / 100;
-    }
-    if (capsule.signal === 'update_ready') {
-      return 1;
-    }
-    if (capsule.signal === 'onboarding') {
-      return capsule.completedSteps / Math.max(1, capsule.totalSteps);
-    }
-    return 0;
-  });
+  const ringFraction = $derived(capsule.orbRingFraction);
   const ringOffset = $derived(ringCircumference * (1 - ringFraction));
 
   function closeMenus(): void {
@@ -180,6 +257,9 @@
 </script>
 
 <svelte:window
+  onpointerdown={() => {
+    if (openMenu !== null) closeMenus();
+  }}
   onkeydown={(event) => {
     if (event.key === 'Escape' && openMenu !== null) {
       event.stopPropagation();
@@ -198,17 +278,23 @@
   }}
 />
 
-<div class="capsule-anchor">
+<div
+  class="capsule-anchor"
+  role="group"
+  aria-label="Assembly menu and workspace status"
+  onpointerdown={(event) => event.stopPropagation()}
+>
   <div
     class="capsule-shell"
     class:expanded
-    class:latched={openMenu !== null}
+    class:latched={openMenu !== null || capsule.latched}
+    class:latched-amber={capsule.signal === 'waiting_idle'}
     role="group"
-    aria-label="Assembly menu and workspace status"
+    aria-label="Workspace capsule controls"
     onmouseenter={() => (hovered = true)}
     onmouseleave={() => (hovered = false)}
   >
-    <!-- Orb 1: Main Assembly App Menu Orb (shows ambient ring when collapsed) -->
+    <!-- Orb 1: Main Assembly App Menu Orb -->
     <div class="orb-wrap">
       {#if !expanded && ringFraction > 0}
         <svg class="ambient-ring" viewBox="0 0 32 32" aria-hidden="true">
@@ -251,18 +337,21 @@
       {/if}
     </div>
 
-    <!-- Orb 2: Companion Hover Slide-Out Orb (Connections, Providers, Updates, Setup) -->
+    <!-- Orb 2: Companion Orb (Onboarding X/5, Providers, Machines, Track 1 & 2 Updates) -->
     <button
       type="button"
       class="orb-companion"
       class:visible={expanded}
       class:active={openMenu === 'status'}
       class:update-ready={capsule.signal === 'update_ready'}
+      class:waiting-idle={capsule.signal === 'waiting_idle'}
       aria-label={capsule.signal === 'update_ready'
         ? 'Updates, agents and machines'
-        : capsule.signal === 'onboarding'
-          ? `Getting started ${capsule.completedSteps} of ${capsule.totalSteps}`
-          : 'Agents and machines'}
+        : capsule.signal === 'waiting_idle'
+          ? 'Updates waiting for active sessions'
+          : capsule.signal === 'onboarding'
+            ? `Getting started ${capsule.completedSteps} of ${capsule.totalSteps}`
+            : 'Agents and machines'}
       aria-expanded={openMenu === 'status'}
       aria-haspopup="dialog"
       tabindex={expanded ? 0 : -1}
@@ -280,41 +369,43 @@
             cy="14"
             r={ringRadius}
             class="ring-arc"
+            class:amber={capsule.signal === 'waiting_idle'}
             stroke-dasharray={ringCircumference}
             stroke-dashoffset={ringOffset}
           />
         </svg>
       {/if}
 
-      {#if capsule.signal === 'update_ready'}
+      {#if capsule.signal === 'waiting_idle'}
+        <Clock size={13} strokeWidth={2.2} aria-hidden="true" />
+      {:else if capsule.signal === 'update_ready'}
         <ArrowDownToLine size={13} strokeWidth={2.2} aria-hidden="true" />
       {:else if capsule.signal === 'downloading'}
         <span class="orb-count">
-          {capsule.update.percent !== null ? `${capsule.update.percent}` : '↓'}
+          {#if capsule.providerInstall.active && !capsule.track2.downloading}
+            {capsule.providerInstall.percent !== null ? `${capsule.providerInstall.percent}` : '↓'}
+          {:else}
+            {capsule.track2.percent !== null ? `${capsule.track2.percent}` : '↓'}
+          {/if}
         </span>
       {:else if capsule.signal === 'onboarding'}
         <span class="orb-count">{capsule.completedSteps}/{capsule.totalSteps}</span>
       {:else}
         <Plug size={13} strokeWidth={2} aria-hidden="true" />
-        {#if capsule.signal === 'attention'}
-          <span class="orb-attention-dot" aria-hidden="true"></span>
-        {/if}
+      {/if}
+
+      {#if capsule.dotTone}
+        <span
+          class="orb-dot"
+          class:amber={capsule.dotTone === 'amber'}
+          class:emerald={capsule.dotTone === 'emerald'}
+          class:rose={capsule.dotTone === 'rose'}
+          aria-hidden="true"
+        ></span>
       {/if}
     </button>
   </div>
 </div>
-
-{#if openMenu !== null}
-  <div
-    class="dismiss-backdrop"
-    data-occludes-chat
-    aria-hidden="true"
-    onpointerdown={(event) => {
-      event.stopPropagation();
-      closeMenus();
-    }}
-  ></div>
-{/if}
 
 {#if openMenu === 'app'}
   <div
@@ -379,7 +470,7 @@
       <span class="menu-kbd">⌘,</span>
     </button>
 
-    {#if capsule.update.actionable}
+    {#if capsule.track2.actionable}
       <button
         type="button"
         class="app-menu-item"
@@ -417,7 +508,8 @@
     width: 66px; background: color-mix(in srgb, var(--color-elevated) 94%, transparent);
     border-color: var(--color-border); box-shadow: var(--shadow-sm); backdrop-filter: blur(10px);
   }
-  .capsule-shell.latched { border-color: color-mix(in srgb, var(--color-accent) 50%, var(--color-border)); }
+  .capsule-shell.latched { border-color: color-mix(in srgb, var(--color-accent) 45%, var(--color-border)); }
+  .capsule-shell.latched-amber { border-color: color-mix(in srgb, var(--color-attention) 55%, var(--color-border)); }
   .orb-wrap { position: relative; width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
   .ambient-ring { position: absolute; inset: -2px; width: 32px; height: 32px; transform: rotate(-90deg); pointer-events: none; }
   .orb-primary {
@@ -442,11 +534,19 @@
   .orb-companion.visible { opacity: 1; pointer-events: auto; transform: translateX(0) scale(1); }
   .orb-companion:hover, .orb-companion.active { background: var(--color-hover); color: var(--color-text); }
   .orb-companion.update-ready { color: var(--color-accent); }
+  .orb-companion.waiting-idle { color: var(--color-attention); }
   .orb-ring { position: absolute; inset: 0; width: 28px; height: 28px; transform: rotate(-90deg); pointer-events: none; }
   .ring-track { fill: none; stroke: var(--color-border); stroke-width: 2.2; }
   .ring-arc { fill: none; stroke: var(--color-accent); stroke-width: 2.2; stroke-linecap: round; transition: stroke-dashoffset 180ms ease; }
+  .ring-arc.amber { stroke: var(--color-attention); }
   .orb-count { font-size: 9.5px; font-weight: 700; letter-spacing: -0.02em; color: var(--color-text); font-variant-numeric: tabular-nums; }
-  .orb-attention-dot { position: absolute; top: 4px; right: 4px; width: 6px; height: 6px; border-radius: 999px; background: var(--color-attention); }
+  .orb-dot {
+    position: absolute; top: 2px; right: 2px; width: 5.5px; height: 5.5px;
+    border-radius: 999px; box-shadow: 0 0 0 1.5px rgba(24, 27, 34, 0.95); pointer-events: none;
+  }
+  .orb-dot.amber { background: var(--color-attention); }
+  .orb-dot.emerald { background: var(--color-accent); }
+  .orb-dot.rose { background: var(--color-bad); }
   .app-menu {
     position: fixed; top: calc(var(--top-bar-height) + 6px); left: 12px; min-width: 220px;
     padding: 5px; border-radius: var(--radius-md); z-index: 130; display: flex; flex-direction: column; gap: 2px;

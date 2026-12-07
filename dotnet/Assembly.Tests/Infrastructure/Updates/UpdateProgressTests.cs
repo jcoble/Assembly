@@ -28,11 +28,12 @@ public sealed class UpdateProgressTests
         _progress.Download(Here, "app", 0, 400);
         _progress.Download(Box, "backend", 0, 600);
         _progress.Download(Here, "app", 100, 400);
-        Assert.Equal(10, Figure());
+        Assert.Equal(25, Figure());
+        Assert.Equal(0, Figure("box"));
         _progress.Download(Box, "backend", 100, 600);
 
-        Assert.Equal(20, Figure());
-        Assert.Equal(20, Figure("box"));
+        Assert.Equal(25, Figure());
+        Assert.Equal(16, Figure("box"));
     }
 
     [Fact]
@@ -64,10 +65,10 @@ public sealed class UpdateProgressTests
         Assert.Equal(50, Figure());
 
         _progress.Begin("box", Box, 0, downloads: true);
-        Assert.Equal(50, Figure("box"));
-        _progress.Download(Box, "backend", 0, 900);
+        Assert.Equal(0, Figure("box"));
+        _progress.Download(Here, "extra", 0, 900);
         Assert.Equal(50, Figure());
-        _progress.Download(Box, "backend", 900, 900);
+        _progress.Download(Here, "extra", 900, 900);
         Assert.Equal(95, Figure());
     }
 
@@ -111,9 +112,26 @@ public sealed class UpdateProgressTests
         _progress.Installing(Here);
 
         Assert.False(Cancellable());
-        Assert.False(Cancellable("box"));
+        Assert.True(Cancellable("box"));
+        Assert.True(_progress.Cancel());
+        Assert.False(first.IsCancellationRequested);
+        Assert.True(second.IsCancellationRequested);
         Assert.False(_progress.Cancel());
-        Assert.False(second.IsCancellationRequested);
+    }
+
+    [Fact]
+    public void Clearing_installing_on_remote_busy_restores_cancellability_and_allows_cancel()
+    {
+        var token = _progress.Begin("box", Box, 0, downloads: true);
+        _progress.Installing(Box);
+        Assert.False(Cancellable("box"));
+        Assert.False(_progress.CancelMachine("box"));
+
+        _progress.ClearInstalling(Box);
+
+        Assert.True(Cancellable("box"));
+        Assert.True(_progress.CancelMachine("box"));
+        Assert.True(token.IsCancellationRequested);
     }
 
     [Fact]

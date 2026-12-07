@@ -1,6 +1,8 @@
 //! Unit tests for `PassthroughSurface` hit-test geometry and `HybridIpcMessage` parsing/validation.
 
-use super::{HoleGeometry, HybridIpcMessage, LogicalRect, is_allowed_external_url};
+use super::{
+    HoleGeometry, HybridHostEvent, HybridIpcMessage, LogicalRect, is_allowed_external_url,
+};
 
 #[test]
 fn passes_through_only_inside_unoccluded_chat_hole() {
@@ -115,7 +117,10 @@ fn parses_slot_and_select_session_ipc_messages() {
     let new_session: HybridIpcMessage = serde_json::from_str(r#"{"t":"new_session"}"#).unwrap();
     assert_eq!(
         new_session,
-        HybridIpcMessage::NewSession { project_id: None }
+        HybridIpcMessage::NewSession {
+            project_id: None,
+            folder: None,
+        }
     );
 
     let new_session_for_project: HybridIpcMessage =
@@ -124,6 +129,19 @@ fn parses_slot_and_select_session_ipc_messages() {
         new_session_for_project,
         HybridIpcMessage::NewSession {
             project_id: Some("proj-1".into()),
+            folder: None,
+        }
+    );
+
+    let new_session_for_worktree: HybridIpcMessage = serde_json::from_str(
+        r#"{"t":"new_session","project_id":"proj-1","folder":"/dev/worktrees/feat-verify-wt"}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        new_session_for_worktree,
+        HybridIpcMessage::NewSession {
+            project_id: Some("proj-1".into()),
+            folder: Some("/dev/worktrees/feat-verify-wt".into()),
         }
     );
 
@@ -150,6 +168,19 @@ fn parses_slot_and_select_session_ipc_messages() {
 
     let changed: HybridIpcMessage = serde_json::from_str(r#"{"t":"providers_changed"}"#).unwrap();
     assert_eq!(changed, HybridIpcMessage::ProvidersChanged);
+
+    let created: HybridIpcMessage = serde_json::from_str(
+        r#"{"t":"project_created","project_id":"proj-9","machine":"workbox-test","title":"Assembly Core"}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        created,
+        HybridIpcMessage::ProjectCreated {
+            project_id: "proj-9".into(),
+            machine: "workbox-test".into(),
+            title: "Assembly Core".into(),
+        }
+    );
 }
 
 #[test]
@@ -221,4 +252,25 @@ fn open_external_url_scheme_allowlist_accepts_only_http_and_https() {
     ] {
         assert!(!is_allowed_external_url(bad), "{bad}");
     }
+}
+
+#[test]
+fn serializes_open_settings_and_chat_focused_outbound_events() {
+    let open_settings =
+        serde_json::to_value(HybridHostEvent::OpenSettings { section: "plugins" }).unwrap();
+    assert_eq!(
+        open_settings,
+        serde_json::json!({
+            "type": "openSettings",
+            "section": "plugins",
+        })
+    );
+
+    let chat_focused = serde_json::to_value(HybridHostEvent::ChatFocused).unwrap();
+    assert_eq!(
+        chat_focused,
+        serde_json::json!({
+            "type": "chatFocused",
+        })
+    );
 }

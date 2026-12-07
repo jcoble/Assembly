@@ -1,7 +1,12 @@
 import type { WorkbenchTarget } from '@/shared/routing';
+import { agentCwdStore } from './agentCwdStore.svelte';
+import {
+  resolveWorkspaceTarget,
+  type FolderViewTarget,
+  type WorkspaceTargetResolution,
+  type WorkspaceTargetSource
+} from './agentCwdTarget';
 import { sessionSelectionStore } from './sessionSelectionStore.svelte';
-
-type FolderViewTarget = Extract<WorkbenchTarget, { kind: 'folder-view' }>;
 
 class SessionInspectedTargetStore {
   #folderOverride = $state<FolderViewTarget | null>(null);
@@ -10,17 +15,25 @@ class SessionInspectedTargetStore {
     return this.#folderOverride;
   }
 
-  get target(): WorkbenchTarget | null {
-    if (this.#folderOverride) return this.#folderOverride;
+  get resolution(): WorkspaceTargetResolution {
     const session = sessionSelectionStore.selected;
-    if (!session) return null;
-    return {
-      kind: 'session',
-      machine: session.machine || 'local',
-      sessionId: session.id,
-      projectId: session.projectId ?? null,
-      checkoutRoot: session.checkoutRoot ?? session.root ?? null
-    };
+    return resolveWorkspaceTarget({
+      folderOverride: this.#folderOverride,
+      session,
+      sessionBaseProjectRoot: session ? agentCwdStore.sessionBaseRootFor(session.id) : null,
+      agentCwd: session ? agentCwdStore.forSession(session.id) : null,
+      followMode: session ? agentCwdStore.followModeFor(session.id) : 'manual',
+      autoFollow: agentCwdStore.autoFollow,
+      observedProjectId: session ? agentCwdStore.resolvedProjectIdFor(session.id) : null
+    });
+  }
+
+  get target(): WorkbenchTarget | null {
+    return this.resolution.target;
+  }
+
+  get targetSource(): WorkspaceTargetSource {
+    return this.resolution.source;
   }
 
   setFolderOverride(target: FolderViewTarget | null): void {

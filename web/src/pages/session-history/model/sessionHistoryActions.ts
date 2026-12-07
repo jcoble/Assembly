@@ -112,7 +112,7 @@ export function sessionHistoryActions(
   const hasLog = Boolean(record.logPath?.trim());
   const hasFolder = Boolean(record.canonicalCwd?.trim());
   const canResumeAssembly = sessionTranscriptImport(record) !== null;
-  const resumeLabel = 'Resume here';
+  const resumeLabel = record.ownedId ? 'Resume here' : 'Resume in Assembly';
   const waiting = (machineScanning && Boolean(record.ownedId)) || runningElsewhere;
   const resumeReason = runningElsewhere
     ? 'Running outside Assembly'

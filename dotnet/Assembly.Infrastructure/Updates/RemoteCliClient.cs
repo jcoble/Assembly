@@ -57,18 +57,22 @@ internal sealed class RemoteCliClient(HttpClient http, TimeProvider time,
             result.ProviderId != request.ProviderId || result.AccountContext != request.AccountContext ||
             result.ConfigurationTargetId != request.ConfigurationTargetId ||
             result.InstalledVersion is not null && !CliVersion.IsStable(result.InstalledVersion) ||
-            result.Manager is not ("npm" or "unknown") || result.Source is not ("npm" or "unknown") ||
+            result.Manager is not ("npm" or "pnpm" or "native" or "standalone" or "homebrew" or "custom" or "external_managed" or "unknown") ||
+            result.Source is not ("npm" or "pnpm" or "native" or "standalone" or "homebrew" or "custom" or "unknown") ||
             result.Reason is not (null or "probe_failed" or "unsupported_provider" or "cli_missing" or "unrecognized_version" or
-                "installation_changed" or "selection_changed" or "timeout" or "start_failed" or "output_too_large" or "nonzero_exit"))
+                "installation_changed" or "selection_changed" or "timeout" or "start_failed" or "output_too_large" or "nonzero_exit" or
+                "external_managed" or "permission_denied" or "prereq_missing" or "active_sessions_running"))
             throw Failure("invalid_remote_result");
         RequireSame();
         var reason = result.Reason ?? releaseReason;
         var comparison = reason is not null || result.InstalledVersion is null ? "unverified"
+            : result.Manager == "homebrew" ? "external_managed"
             : !hasReleaseFeed && CliCommand.UpdatesItself(binding.VendorFamily) ? "self_managed"
             : candidate is null ? "unverified"
-            : result.Source != "npm" || result.Manager != "npm" ? "unsupported"
+            : result.Manager is not ("npm" or "pnpm" or "native" or "standalone") ? "unsupported"
             : CliVersion.Compare(result.InstalledVersion, candidate.Version);
         if (comparison == "unsupported") reason = "unsupported_installation";
+        else if (comparison == "external_managed") reason = "external_managed";
         return new(request.MachineId, request.ProviderId, request.AccountContext, request.ConfigurationTargetId,
             result.InstalledVersion, result.Manager, result.Source, candidate, comparison, reason);
 
@@ -78,7 +82,7 @@ internal sealed class RemoteCliClient(HttpClient http, TimeProvider time,
     internal async Task<CliUpdateResult> UpdateAsync(RemoteCliBinding binding, CliUpdateArgs request,
         Func<RemoteCliBinding?> currentBinding, CancellationToken caller, CancellationToken hostStop)
     {
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(28), time);
+        using var deadline = new CancellationTokenSource(CliCommand.InstallTimeout, time);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(caller, hostStop, deadline.Token);
         try { return await UpdateCapturedAsync(binding, request, currentBinding, stop.Token, hostStop); }
         catch (OperationCanceledException) when (deadline.IsCancellationRequested)
@@ -96,7 +100,7 @@ internal sealed class RemoteCliClient(HttpClient http, TimeProvider time,
         if (!CliCommand.UpdatesItself(binding.VendorFamily))
         {
             try { targetVersion = (await new CliReleaseSource(http, time).LatestAsync(binding.VendorFamily, caller)).Version; }
-            catch (CallFailed) { throw new CallFailed("Verified release version is unavailable.", "release_unverified"); }
+            catch (CallFailed) { targetVersion = null; }
         }
         RequireBindingSame(binding, request.MachineId, request.ProviderId, request.AccountContext, request.ConfigurationTargetId, currentBinding, caller, hostStop);
         var command = FixedUpdateInvocation(binding);
@@ -104,7 +108,7 @@ internal sealed class RemoteCliClient(HttpClient http, TimeProvider time,
         var bytes = JsonSerializer.SerializeToUtf8Bytes(payload, RemoteCliJson.Default.RemoteCliUpdateRequest);
         var output = readProcess is not null
             ? await readProcess(new(command, Request: bytes), caller, hostStop)
-            : await new SshUpdateProcess(time).ReadAsync(new(command, Request: bytes), caller, hostStop, TimeSpan.FromSeconds(28));
+            : await new SshUpdateProcess(time).ReadAsync(new(command, Request: bytes), caller, hostStop, CliCommand.InstallTimeout);
         RemoteCliUpdateResult result;
         try
         {
@@ -121,7 +125,8 @@ internal sealed class RemoteCliClient(HttpClient http, TimeProvider time,
             result.InstalledVersion is not null && !CliVersion.IsStable(result.InstalledVersion) ||
             result.Reason is not (null or "probe_failed" or "unsupported_provider" or "cli_missing" or "unrecognized_version" or
                 "installation_changed" or "selection_changed" or "timeout" or "start_failed" or "output_too_large" or "nonzero_exit" or
-                "unsupported_installation" or "release_unverified" or "npm_missing" or "version_readback_mismatch" or "update_failed"))
+                "unsupported_installation" or "release_unverified" or "npm_missing" or "version_readback_mismatch" or "update_failed" or
+                "external_managed" or "permission_denied" or "prereq_missing" or "active_sessions_running"))
             throw UpdateFailure("invalid_remote_result");
         RequireBindingSame(binding, request.MachineId, request.ProviderId, request.AccountContext, request.ConfigurationTargetId, currentBinding, caller, hostStop);
         if (result.Reason is not null)
@@ -180,6 +185,10 @@ internal sealed class RemoteCliClient(HttpClient http, TimeProvider time,
         "version_readback_mismatch" => "CLI version did not advance after update.",
         "timeout" => "CLI update timed out.",
         "cli_missing" => "CLI executable is missing.",
+        "external_managed" => "Managed outside Assembly (Homebrew/system); update via your package manager.",
+        "permission_denied" => "Permission denied updating CLI.",
+        "prereq_missing" => "Required install/update prerequisite is missing.",
+        "active_sessions_running" => "Active sessions are using this CLI; wait until finished or stop sessions first.",
         _ => "CLI update unavailable."
     };
 

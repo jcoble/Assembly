@@ -7,6 +7,11 @@ export type {
 } from './svelteElementProps';
 export { createAbortScope, type AbortScope } from './abortScope.ts';
 export {
+  detectDefaultLocalMachineLabel,
+  getLocalMachineLabel,
+  setLocalMachineLabel
+} from './localMachineLabel.ts';
+export {
   formatClockTime,
   formatFullDateTime,
   formatFullTime,
@@ -24,6 +29,7 @@ export {
   toEpochMs
 } from './relativeTime.ts';
 export { presentError, type PresentedError } from './errorPresentation';
+export { compareSemver, isVersionNewer, parseSemver, type ParsedSemver } from './semver.ts';
 export {
   encodeRemoteWorkspacePath,
   isRemoteWorkspacePath,

@@ -67,11 +67,13 @@ internal sealed class UpdateCalls(IAgentLauncher launcher, string machine, HttpC
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
         { throw Refuse("installation_changed"); }
         var comparison = reason is not null || installed is null ? "unverified"
+            : installed.Manager == "homebrew" ? "external_managed"
             : !hasReleaseFeed && CliCommand.UpdatesItself(family) ? "self_managed"
             : candidate is null ? "unverified"
-            : installed.Source != "npm" || installed.Manager != "npm" ? "unsupported"
+            : installed.Manager is not ("npm" or "pnpm" or "native" or "standalone") ? "unsupported"
             : CliVersion.Compare(installed.Version, candidate.Version);
         if (comparison == "unsupported") reason = "unsupported_installation";
+        else if (comparison == "external_managed") reason = "external_managed";
         return new(args.MachineId, args.ProviderId, args.AccountContext, args.ConfigurationTargetId,
             installed?.Version, installed?.Manager ?? "unknown", installed?.Source ?? "unknown", candidate, comparison, reason);
     }
@@ -103,7 +105,7 @@ internal sealed class UpdateCalls(IAgentLauncher launcher, string machine, HttpC
             if (AccountContext.Of(captured.Descriptor, key => captured.Environment.GetValueOrDefault(key)) != args.AccountContext)
                 throw RefuseUpdate("selection_changed");
             if (!CliCommand.Supports(captured.Descriptor.VendorFamily)) throw RefuseUpdate("unsupported_provider");
-            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(28), time);
+            using var deadline = new CancellationTokenSource(CliCommand.InstallTimeout, time);
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(call.Cancellation, call.Closed, hostStop, deadline.Token);
             try
             {
@@ -111,12 +113,16 @@ internal sealed class UpdateCalls(IAgentLauncher launcher, string machine, HttpC
                 if (!CliCommand.UpdatesItself(captured.Descriptor.VendorFamily!))
                 {
                     try { targetVersion = (await new CliReleaseSource(http, time).LatestAsync(captured.Descriptor.VendorFamily!, stop.Token)).Version; }
-                    catch (CallFailed) { throw new CallFailed("Verified release version is unavailable.", "release_unverified"); }
+                    catch (CallFailed) { targetVersion = null; }
                 }
                 CliCommand.RequireSelectedConfiguration(launcher, captured.Descriptor, captured.Environment);
                 if (AccountContext.Of(captured.Descriptor, key => captured.Environment.GetValueOrDefault(key)) != args.AccountContext)
                     throw RefuseUpdate("selection_changed");
-                var outcome = await new CliCommand(time).UpdateAsync(launcher, captured.Descriptor, captured.Environment, targetVersion, stop.Token);
+                var command = new CliCommand(time);
+                var preProbe = await command.ProbeAsync(launcher, captured.Descriptor, captured.Environment, stop.Token);
+                if (preProbe.Manager is "npm" or "pnpm" && targetVersion is null && !CliCommand.UpdatesItself(captured.Descriptor.VendorFamily!))
+                    throw new CallFailed("Verified release version is unavailable.", "release_unverified");
+                var outcome = await command.UpdateAsync(launcher, captured.Descriptor, captured.Environment, targetVersion, stop.Token);
                 stop.Token.ThrowIfCancellationRequested();
                 return new(args.MachineId, args.ProviderId, args.AccountContext, args.ConfigurationTargetId,
                     outcome.PreviousVersion, outcome.InstalledVersion, outcome.Updated, outcome.Message);

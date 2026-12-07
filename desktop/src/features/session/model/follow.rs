@@ -1,11 +1,10 @@
-//! `Follow` decides the one scroll the kit's list doesn't: a sent message's prompt goes to the top once its item
-//! arrives (the old app's send anchor; whether it goes to the top or the end is open for Jesse). Following the end
-//! while a turn writes, stopping when the reader scrolls, and "Jump to latest" are the kit's MessageScroller. Ported
-//! from the send part of mac-command-bar's conversationScrollAnchor.ts.
+//! `Follow` decides the one scroll the kit's list doesn't: a sent prompt scrolls to the end and re-engages
+//! `FollowMode::Tail` unless the reader scrolled away first. Following the end while a turn writes, stopping when
+//! the reader scrolls, and "Jump to latest" are the kit's MessageScroller.
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Follow {
-    /// A send waits for its prompt's item, to scroll it to the top.
+    /// True between `Send` and its confirmed `UserItem` (cleared if the reader scrolls away first).
     pending_send: bool,
 }
 
@@ -15,14 +14,7 @@ pub enum FollowEvent {
     Send,
     /// A user item arrived, with its key.
     UserItem(String),
-    /// The reader scrolled before the prompt arrived: it stays where they put it.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the timeline doesn't tell the reader's scrolling from the list's own yet, so a sent prompt still goes to the top after the reader scrolls"
-        )
-    )]
+    /// The reader scrolled away from the tail before the prompt arrived: leave the view where they put it.
     ReaderInput,
 }
 
@@ -30,17 +22,21 @@ pub enum FollowEvent {
 #[derive(Clone, Debug, PartialEq)]
 pub enum FollowStep {
     None,
-    /// Scroll the item with this key to the top.
-    ShowAtTop(String),
+    /// Scroll to the bottom of the transcript and engage tail-following.
+    ScrollToEnd,
 }
 
 impl Follow {
+    /// Returns the scroll action to take in response to a send, incoming user item, or reader scroll.
     pub fn on(&mut self, event: FollowEvent) -> FollowStep {
         match event {
-            FollowEvent::Send => self.pending_send = true,
-            FollowEvent::UserItem(key) if self.pending_send => {
+            FollowEvent::Send => {
+                self.pending_send = true;
+                return FollowStep::ScrollToEnd;
+            }
+            FollowEvent::UserItem(_) if self.pending_send => {
                 self.pending_send = false;
-                return FollowStep::ShowAtTop(key);
+                return FollowStep::ScrollToEnd;
             }
             FollowEvent::UserItem(_) => {}
             FollowEvent::ReaderInput => self.pending_send = false,
