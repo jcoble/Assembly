@@ -137,16 +137,26 @@ internal sealed partial class ProviderProvisioningService
         foreach (var machine in targets)
             allBlockers.AddRange(safety.FindProviderBlockers(machine, recipe.Id, ct));
 
+        var nonSessionBlockers = allBlockers.Where(b => b.Kind is not ("turn" or "helper")).ToList();
+        if (nonSessionBlockers.Count > 0)
+            throw new CallFailed(BuildNonSessionBlockerMessage(recipe.Name, nonSessionBlockers), "provider_busy");
+
         if (allBlockers.Count > 0 && !args.StopActiveSessions)
             throw new CallFailed($"Active sessions are using {recipe.Name}.", "active_sessions_running");
 
         if (args.StopActiveSessions && allBlockers.Count > 0)
         {
-            foreach (var group in allBlockers.Where(b => b.Kind is "turn" or "helper").GroupBy(b => b.Machine ?? "local", StringComparer.Ordinal))
+            foreach (var group in allBlockers.GroupBy(b => b.Machine ?? "local", StringComparer.Ordinal))
             {
                 var sessionIds = group.Select(b => b.SessionId).Distinct(StringComparer.Ordinal).ToArray();
                 await stopSessionsAsync(group.Key == "local" ? null : group.Key, sessionIds, ct);
             }
+            var remainingNonSession = targets
+                .SelectMany(machine => safety.FindProviderBlockers(machine, recipe.Id, ct))
+                .Where(b => b.Kind is not ("turn" or "helper"))
+                .ToList();
+            if (remainingNonSession.Count > 0)
+                throw new CallFailed(BuildNonSessionBlockerMessage(recipe.Name, remainingNonSession), "provider_busy");
         }
 
         var offlineMarkedDisabled = new List<string>();
@@ -351,6 +361,20 @@ internal sealed partial class ProviderProvisioningService
             remoteImpact.CliPath,
             remoteImpact.CliManager) == true;
         return remoteImpact with { Machine = machine, Label = machine, CliInstalledByAssembly = owned };
+    }
+
+    private static string BuildNonSessionBlockerMessage(string providerName, IReadOnlyList<ActiveSessionBlockRef> blockers)
+    {
+        var labels = blockers
+            .Select(b => b.Kind switch
+            {
+                "sign_in" => "sign-in",
+                "workflow" => "workflow",
+                _ => "provider operation"
+            })
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+        return $"Cannot uninstall {providerName} while an active {string.Join(", ", labels)} is in progress. Wait for it to finish or cancel it first.";
     }
 
     private string[] ResolveUninstallMachines(string scope, string? machine, CancellationToken ct) => scope switch

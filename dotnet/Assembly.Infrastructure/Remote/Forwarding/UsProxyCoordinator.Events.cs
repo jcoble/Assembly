@@ -82,7 +82,7 @@ internal sealed partial class UsProxyCoordinator
                 if (_active.TryGetValue(key, out var current) && current.LeaseActive) continue;
                 try
                 {
-                    var restored = await BuildLeaseAsync(resolved.EngineMachine, resolved.RouteName, resolved.Profile, provider, mode, probe, ct);
+                    var restored = await BuildLeaseAsync(resolved.EngineMachine, resolved.RouteName, resolved.Profile, provider, mode, probe, prior: null, ct);
                     _active[key] = restored;
                     _errors.Remove(key);
                     if (current is not null)
@@ -108,6 +108,7 @@ internal sealed partial class UsProxyCoordinator
             if (lease.ReverseTunnel is { ReversePort: > 0 }) return;
             lease.LeaseActive = false;
             lease.LastPushedPort = 0;
+            lease.LastPushedProxyUrl = null;
             await TryClearRemoteLeaseAsync(lease.EngineMachine, lease.Provider, ct);
         }
         finally { _gate.Release(); }
@@ -132,11 +133,13 @@ internal sealed partial class UsProxyCoordinator
                 if (lease.LeaseActive)
                 {
                     lease.LastPushedPort = allocatedPort;
+                    lease.LastPushedProxyUrl = proxyUrl;
                     _errors.Remove(key);
                 }
                 else
                 {
                     lease.LastPushedPort = 0;
+                    lease.LastPushedProxyUrl = null;
                     _errors[key] = (reply.Error ?? "Remote proxy rotation probe failed.", "us_proxy_unavailable");
                 }
             }
@@ -144,6 +147,7 @@ internal sealed partial class UsProxyCoordinator
             {
                 lease.LeaseActive = false;
                 lease.LastPushedPort = 0;
+                lease.LastPushedProxyUrl = null;
                 _errors[key] = (error.Message, "us_proxy_unavailable");
             }
         }
@@ -276,6 +280,7 @@ internal sealed partial class UsProxyCoordinator
         public RemoteTunnel? ReverseTunnel { get; } = reverseTunnel;
         public bool LeaseActive { get; set; } = leaseActive;
         public int LastPushedPort { get; set; }
+        public string? LastPushedProxyUrl { get; set; }
     }
 
     private abstract record CoordinatorEvent;

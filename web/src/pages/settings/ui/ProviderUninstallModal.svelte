@@ -78,6 +78,9 @@
     preexistingHosts.length > 0 && (!has2Components || componentChoice === 'both')
   );
   const blockingSessions = $derived(inspection?.blockingSessions ?? []);
+  const hasNonStoppableBlockers = $derived(
+    blockingSessions.some((s) => s.kind !== 'turn' && s.kind !== 'helper')
+  );
 
   $effect(() => {
     const req = request;
@@ -283,6 +286,11 @@
                   • <strong>{session.title}</strong> · {session.kind}
                 </div>
               {/each}
+              {#if hasNonStoppableBlockers}
+                <p class="text-[11.5px] text-[var(--color-text-2)]">
+                  Wait for active sign-in, workflow, or provider operations to finish (or cancel them) before uninstalling.
+                </p>
+              {/if}
             </div>
           {/if}
 
@@ -297,12 +305,14 @@
         <Button
           variant="destructive"
           size="sm"
-          disabled={loading || submitting}
+          disabled={loading || submitting || hasNonStoppableBlockers}
           onclick={() => void handleConfirmUninstall()}
           data-testid="confirm-provider-uninstall-btn"
         >
           {#if submitting}
             <WorkingSpinner size={12} />Uninstalling…
+          {:else if hasNonStoppableBlockers}
+            Wait for active operations
           {:else if blockingSessions.length > 0}
             Stop {blockingSessions.length === 1 ? 'session' : 'sessions'} &amp; uninstall
           {:else}

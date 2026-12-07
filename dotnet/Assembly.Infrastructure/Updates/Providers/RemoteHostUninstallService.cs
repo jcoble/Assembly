@@ -167,6 +167,9 @@ internal sealed class RemoteHostUninstallService(
     {
         var profile = profiles.Get(args.Name, ct) ?? throw new CallFailed("Unknown remote machine.", "unknown_machine");
         var blockers = await safety.FindMachineBlockersAsync(args.Name, includeTerminals: true, ct);
+        var nonStoppableBlockers = blockers.Where(b => b.Kind is not ("turn" or "helper" or "terminal")).ToList();
+        if (nonStoppableBlockers.Count > 0)
+            throw new CallFailed($"Cannot uninstall Assembly from {args.Name} while a sign-in, workflow, or provider operation is in progress. Wait for it to finish or cancel it first.", "provider_busy");
         if (blockers.Count > 0 && !args.StopActiveSessions)
             throw new CallFailed($"Active sessions or terminals are running on {args.Name}.", "active_sessions_running");
 
@@ -181,6 +184,11 @@ internal sealed class RemoteHostUninstallService(
                 await stopRemoteSessionsAsync(args.Name, sessionIds, ct);
             if (blockers.Any(b => b.Kind == "terminal"))
                 await safety.CloseOpenTerminalsAsync(args.Name, ct);
+            var remainingNonStoppable = (await safety.FindMachineBlockersAsync(args.Name, includeTerminals: false, ct))
+                .Where(b => b.Kind is not ("turn" or "helper" or "terminal"))
+                .ToList();
+            if (remainingNonStoppable.Count > 0)
+                throw new CallFailed($"Cannot uninstall Assembly from {args.Name} while a sign-in, workflow, or provider operation is in progress. Wait for it to finish or cancel it first.", "provider_busy");
         }
 
         var retiredMachineId = db.QueryFirst(

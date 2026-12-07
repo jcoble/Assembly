@@ -185,6 +185,87 @@ public sealed class UsProxyCoordinatorTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task SaveModeAsync_failed_replacement_restores_previous_remote_lease_instead_of_clearing()
+    {
+        using var db = AppDatabase.Open(Path.Combine(_work, "assembly-rollback.db"), TimeProvider.System, new Topics());
+        var preferences = new PreferenceStore(db);
+        var stableScript = WriteFakeReverseSshScript(45111);
+        var dropGate = Path.Combine(_work, "drop.gate");
+        var droppingScript = Path.Combine(_work, "fake-ssh-drop.sh");
+        File.WriteAllText(droppingScript, $$"""
+            #!/usr/bin/env bash
+            set -eu
+            echo "debug1: Entering interactive session." >&2
+            echo "Allocated port 45222 for remote forward to 127.0.0.1:19999" >&2
+            while [ ! -f "{{dropGate}}" ]; do sleep 0.02; done
+            exit 1
+            """);
+        if (!OperatingSystem.IsWindows())
+            File.SetUnixFileMode(droppingScript, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+
+        var tunnelIndex = 0;
+        var pushedUrls = new List<string>();
+        var clearCalls = 0;
+        var dropExited = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await using var coordinator = new UsProxyCoordinator(
+            localMachine: "local-desktop",
+            preferences: preferences,
+            connections: null,
+            db: null,
+            forward: null,
+            log: TextWriter.Null,
+            probeTailscale: (_, _) => Task.FromResult(new TailscaleProbe(false, false, null, null, null, false, null)),
+            createReverseTunnel: (_, _, log) =>
+            {
+                if (Interlocked.Increment(ref tunnelIndex) == 1)
+                    return RemoteTunnel.Wrapped(["bash", stableScript], log, restart: false, expectReversePort: true);
+                var dropping = RemoteTunnel.Wrapped(["bash", droppingScript], log, restart: false, expectReversePort: true);
+                dropping.Exited += () => dropExited.TrySetResult();
+                return dropping;
+            },
+            resolveRemote: (machine, _) => new UsProxyCoordinator.ResolvedRemote(
+                machine,
+                machine,
+                new SavedMachine(machine, machine),
+                Connected: true),
+            pushRemoteLease: async (_, provider, proxyUrl, mode, _, ct) =>
+            {
+                lock (pushedUrls) pushedUrls.Add(proxyUrl);
+                if (proxyUrl.EndsWith("@127.0.0.1:45222", StringComparison.Ordinal))
+                {
+                    File.WriteAllText(dropGate, "drop");
+                    await dropExited.Task.WaitAsync(Bounded, ct);
+                }
+                return new ProxyLeaseReply(provider, Active: true, mode, Reachable: true);
+            },
+            clearRemoteLease: (_, _, _) =>
+            {
+                Interlocked.Increment(ref clearCalls);
+                return Task.CompletedTask;
+            });
+
+        var initial = await coordinator.SaveModeAsync("workbox-test", "muse", "ssh", CancellationToken.None);
+        Assert.True(initial.Active);
+
+        // Switching to "auto" (which falls back to SSH and fails after initial lease push) must restore 45111, not clear.
+        var err = await Assert.ThrowsAsync<CallFailed>(
+            () => coordinator.SaveModeAsync("workbox-test", "muse", "auto", CancellationToken.None));
+        Assert.Equal("us_proxy_unavailable", err.Reason);
+        Assert.Equal(0, Volatile.Read(ref clearCalls));
+        lock (pushedUrls)
+        {
+            Assert.Contains(pushedUrls, url => url.EndsWith("@127.0.0.1:45222", StringComparison.Ordinal));
+            Assert.EndsWith("@127.0.0.1:45111", pushedUrls[^1], StringComparison.Ordinal);
+        }
+
+        var statusAfter = await coordinator.GetStatusAsync("workbox-test", "muse", CancellationToken.None);
+        Assert.True(statusAfter.Active);
+        Assert.Equal("ssh", statusAfter.Mode);
+        Assert.Equal("ssh", statusAfter.ActiveTransport);
+    }
+
     private string WriteFakeReverseSshScript(int port)
     {
         var path = Path.Combine(_work, $"fake-ssh-{port}.sh");

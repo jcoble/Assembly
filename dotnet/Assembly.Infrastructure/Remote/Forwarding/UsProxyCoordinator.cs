@@ -157,10 +157,10 @@ internal sealed partial class UsProxyCoordinator : IAsyncDisposable
             }
 
             var probe = await _probeTailscale(resolved.Profile.Ssh, ct);
+            _active.TryGetValue(key, out var prior);
             // Build and verify the replacement lease BEFORE persisting the preference or tearing down an existing
             // working lease, so a failed switch never persists a broken mode or drops a healthy tunnel.
-            var replacement = await BuildLeaseAsync(resolved.EngineMachine, resolved.RouteName, resolved.Profile, provider, normalized, probe, ct);
-            _active.TryGetValue(key, out var prior);
+            var replacement = await BuildLeaseAsync(resolved.EngineMachine, resolved.RouteName, resolved.Profile, provider, normalized, probe, prior, ct);
             _active[key] = replacement;
             SavePreferenceLocked(resolved.EngineMachine, provider, normalized);
             _errors.Remove(key);
@@ -181,6 +181,7 @@ internal sealed partial class UsProxyCoordinator : IAsyncDisposable
         string provider,
         string mode,
         TailscaleProbe probe,
+        ActiveLease? prior,
         CancellationToken ct)
     {
         var key = (engineMachine, provider);
@@ -201,7 +202,7 @@ internal sealed partial class UsProxyCoordinator : IAsyncDisposable
 
         try
         {
-            return await EstablishReverseSshAsync(engineMachine, routeName, profile, provider, mode, ct);
+            return await EstablishReverseSshAsync(engineMachine, routeName, profile, provider, mode, prior, ct);
         }
         catch (CallFailed error)
         {
@@ -248,7 +249,11 @@ internal sealed partial class UsProxyCoordinator : IAsyncDisposable
                 await proxy.DisposeAsync();
                 return (null, reply.Error ?? "Remote host could not connect to the local Tailscale proxy.");
             }
-            return (new ActiveLease(engineMachine, routeName, provider, mode, "tailscale", token, proxy, reverseTunnel: null, leaseActive: true), null);
+            var lease = new ActiveLease(engineMachine, routeName, provider, mode, "tailscale", token, proxy, reverseTunnel: null, leaseActive: true)
+            {
+                LastPushedProxyUrl = proxyUrl
+            };
+            return (lease, null);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -268,6 +273,7 @@ internal sealed partial class UsProxyCoordinator : IAsyncDisposable
         SavedMachine profile,
         string provider,
         string mode,
+        ActiveLease? prior,
         CancellationToken ct)
     {
         var token = HttpConnectProxyServer.GenerateToken();
@@ -304,6 +310,7 @@ internal sealed partial class UsProxyCoordinator : IAsyncDisposable
             leasePushed = true;
 
             var finalPort = portToPush;
+            var finalProxyUrl = proxyUrl;
             // Reconcile if the tunnel dropped or rotated to a different remote port while PushRemoteLeaseAsync was in flight.
             var postPushPort = tunnel.ReversePort;
             if (postPushPort <= 0)
@@ -315,20 +322,53 @@ internal sealed partial class UsProxyCoordinator : IAsyncDisposable
                 if (!rotatedReply.Active || !rotatedReply.Reachable || tunnel.ReversePort <= 0)
                     throw new CallFailed($"Remote machine {routeName} could not reach the rotated SSH proxy tunnel.", "us_proxy_unavailable");
                 finalPort = postPushPort;
+                finalProxyUrl = rotatedUrl;
             }
 
             lease.LastPushedPort = finalPort;
+            lease.LastPushedProxyUrl = finalProxyUrl;
             lease.LeaseActive = true;
             return lease;
         }
         catch
         {
-            if (leasePushed)
-                await TryClearRemoteLeaseAsync(engineMachine, provider, CancellationToken.None);
             if (tunnel is not null) await tunnel.DisposeAsync();
             await proxy.DisposeAsync();
+            if (leasePushed)
+                await RestoreOrClearRemoteLeaseAsync(engineMachine, provider, prior, CancellationToken.None);
             throw;
         }
+    }
+
+    private async Task RestoreOrClearRemoteLeaseAsync(string engineMachine, string provider, ActiveLease? prior, CancellationToken ct)
+    {
+        if (prior is { LeaseActive: true })
+        {
+            var priorPort = prior.ActiveTransport == "ssh" ? prior.ReverseTunnel?.ReversePort ?? 0 : 0;
+            var priorUrl = prior.ActiveTransport == "ssh"
+                ? (priorPort > 0 ? $"http://{ProxyUsername}:{prior.Token}@127.0.0.1:{priorPort}" : null)
+                : prior.LastPushedProxyUrl;
+            if (!string.IsNullOrEmpty(priorUrl))
+            {
+                try
+                {
+                    using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    deadline.CancelAfter(ShutdownClearTimeout);
+                    var restored = await PushRemoteLeaseAsync(engineMachine, provider, priorUrl, prior.ActiveTransport, probeReachability: true, deadline.Token);
+                    if (restored.Active && restored.Reachable)
+                    {
+                        if (priorPort > 0) prior.LastPushedPort = priorPort;
+                        prior.LastPushedProxyUrl = priorUrl;
+                        return;
+                    }
+                }
+                catch (Exception) { }
+            }
+            prior.LeaseActive = false;
+            prior.LastPushedPort = 0;
+            prior.LastPushedProxyUrl = null;
+        }
+        await TryClearRemoteLeaseAsync(engineMachine, provider, ct);
     }
 
     private ResolvedRemote? ResolveRemoteDefault(string machineOrName, CancellationToken ct)
