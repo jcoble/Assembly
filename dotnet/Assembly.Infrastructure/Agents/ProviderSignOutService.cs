@@ -121,21 +121,39 @@ public sealed class ProviderSignOutService(
         if (string.IsNullOrEmpty(home) || !Path.IsPathFullyQualified(home)) return;
 
         var canonicalHome = AgentsFile.CanonicalPath(home);
-        var configHome = AccountContext.ConfigHome(vendorFamily, environment);
-        var canonicalConfigHome = !string.IsNullOrEmpty(configHome) && Directory.Exists(configHome)
-            ? AgentsFile.CanonicalPath(configHome)
+        var configVar = AccountContext.ConfigHomeVariable(vendorFamily);
+        var rawConfigHome = configVar is not null ? environment.GetValueOrDefault(configVar) : null;
+        var hasExplicitConfigHome = !string.IsNullOrWhiteSpace(rawConfigHome);
+        var resolvedConfigHome = hasExplicitConfigHome
+            ? BuiltinProviderCatalog.ExpandUserPath(rawConfigHome!, home)
+            : null;
+        var canonicalConfigHome = resolvedConfigHome is not null && Path.IsPathFullyQualified(resolvedConfigHome) && Directory.Exists(resolvedConfigHome)
+            ? AgentsFile.CanonicalPath(resolvedConfigHome)
+            : null;
+
+        var rawXdgConfig = environment.GetValueOrDefault("XDG_CONFIG_HOME");
+        var hasExplicitXdg = !string.IsNullOrWhiteSpace(rawXdgConfig);
+        var resolvedXdg = hasExplicitXdg ? BuiltinProviderCatalog.ExpandUserPath(rawXdgConfig!, home) : null;
+        var canonicalXdg = resolvedXdg is not null && Path.IsPathFullyQualified(resolvedXdg) && Directory.Exists(resolvedXdg)
+            ? AgentsFile.CanonicalPath(resolvedXdg)
             : null;
 
         foreach (var template in recipe.SafeOptionalWipeFiles)
         {
+            if (hasExplicitConfigHome)
+            {
+                if (canonicalConfigHome is not null && Path.GetFileName(template) is { Length: > 0 } fileName)
+                    DeleteSafeFileOrSymlink(Path.Combine(resolvedConfigHome!, fileName), canonicalConfigHome);
+                continue;
+            }
+            if (hasExplicitXdg && template.StartsWith("~/.config/", StringComparison.Ordinal))
+            {
+                if (canonicalXdg is not null)
+                    DeleteSafeFileOrSymlink(Path.Combine(resolvedXdg!, template["~/.config/".Length..]), canonicalXdg);
+                continue;
+            }
             var expanded = BuiltinProviderCatalog.ExpandUserPath(template, home);
             DeleteSafeFileOrSymlink(expanded, canonicalHome);
-            if (canonicalConfigHome is not null)
-            {
-                var fileName = Path.GetFileName(template);
-                if (!string.IsNullOrEmpty(fileName))
-                    DeleteSafeFileOrSymlink(Path.Combine(configHome!, fileName), canonicalConfigHome);
-            }
         }
     }
 

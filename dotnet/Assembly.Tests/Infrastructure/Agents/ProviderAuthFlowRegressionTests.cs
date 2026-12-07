@@ -375,6 +375,58 @@ public sealed class ProviderAuthFlowRegressionTests : IAsyncDisposable
         Assert.Equal("needs_sign_in", core.Text("SELECT auth_state FROM engine_provider WHERE id='claude/'"));
     }
 
+    [Fact]
+    public async Task ProviderSignOutService_with_explicit_CODEX_HOME_only_deletes_selected_account_credentials()
+    {
+        if (OperatingSystem.IsWindows()) return;
+
+        var fakeHome = Directory.CreateDirectory(Path.Combine(_root, "home-codex-multi")).FullName;
+        var defaultCodexDir = Directory.CreateDirectory(Path.Combine(fakeHome, ".codex")).FullName;
+        var workCodexDir = Directory.CreateDirectory(Path.Combine(fakeHome, "work-codex")).FullName;
+
+        var defaultAuth = Path.Combine(defaultCodexDir, "auth.json");
+        var workAuth = Path.Combine(workCodexDir, "auth.json");
+        await File.WriteAllTextAsync(defaultAuth, "{\"account\":\"default\"}");
+        await File.WriteAllTextAsync(workAuth, "{\"account\":\"work\"}");
+
+        var fakeCodex = WriteExecutable("fake-codex-multi.sh", "#!/bin/sh\nexit 0\n");
+
+        var env = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["PATH"] = Environment.GetEnvironmentVariable("PATH") ?? "/usr/bin:/bin",
+            ["HOME"] = fakeHome,
+            ["CODEX_HOME"] = workCodexDir
+        };
+        var descriptor = new AgentDescriptor("codex", "Codex", "codex-acp", [], env, Cli: fakeCodex, VendorFamily: "codex");
+        var account = AccountContext.Of(descriptor, k => env.GetValueOrDefault(k));
+        var targetId = $"codex/{account}";
+
+        var probeFolder = Directory.CreateDirectory(Path.Combine(_root, "probe-codex-multi")).FullName;
+        using var core = new EngineFixture();
+        var sessions = SessionStore.Open(core.Db, core.Time, Path.Combine(_root, "checkouts-codex-multi"));
+        var rows = RowStore.Open(core.Db);
+        using var hub = new LiveHub(rows);
+        await using var work = new BackgroundWork(core.Time, TextWriter.Null);
+        var launcher = new ScriptedAuthLauncher(descriptor);
+        await using var hosts = new SessionRegistry(hub, sessions, launcher, core.Time, TextWriter.Null, work);
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var runtime = EngineRuntime.Start(core.Db, new Topics(), core.Time, core.Limits, effectsReady: ready.Task,
+            isConfiguredProvider: (provider, acct) => provider == "codex" && acct == account,
+            effectsFactory: rt => new EffectRouter(new AdapterEffects(core.Db, hosts, sessions, rows))
+                .Add("probe_provider", new ProviderEffects(core.Db, new(hosts, probeFolder, core.Time), launcher, rt, core.Time)));
+
+        var signOutService = new ProviderSignOutService(launcher, hosts, runtime, core.Time, userHome: fakeHome);
+        var signOutTask = signOutService.SignOutAsync(targetId, CancellationToken.None);
+
+        var signOutLink = await launcher.NextAsync().WaitAsync(Limit);
+        await signOutLink.ReplyInitializeAsync(canLogout: false);
+        await signOutTask.WaitAsync(Limit);
+
+        Assert.False(File.Exists(workAuth), "Selected CODEX_HOME auth.json must be deleted on sign-out.");
+        Assert.True(File.Exists(defaultAuth), "Default ~/.codex/auth.json must stay untouched when CODEX_HOME points to another account.");
+        Assert.Equal("{\"account\":\"default\"}", await File.ReadAllTextAsync(defaultAuth));
+    }
+
     private string WriteExecutable(string name, string content)
     {
         var path = Path.Combine(_root, name);

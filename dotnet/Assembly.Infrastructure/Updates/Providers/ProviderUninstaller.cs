@@ -435,27 +435,39 @@ internal sealed class ProviderUninstaller(
     {
         var canonicalHome = AgentsFile.CanonicalPath(owningHome);
         var configVar = AccountContext.ConfigHomeVariable(recipe.Id);
-        var configHome = configVar is not null && descriptorEnv?.TryGetValue(configVar, out var explicitConfig) == true &&
-                         !string.IsNullOrWhiteSpace(explicitConfig) && Path.IsPathFullyQualified(explicitConfig) &&
-                         Directory.Exists(explicitConfig)
-            ? AgentsFile.CanonicalPath(explicitConfig)
+        var rawConfig = configVar is not null && descriptorEnv?.TryGetValue(configVar, out var explicitConfig) == true &&
+                        !string.IsNullOrWhiteSpace(explicitConfig)
+            ? BuiltinProviderCatalog.ExpandUserPath(explicitConfig, owningHome)
             : null;
-        var xdgConfig = descriptorEnv?.TryGetValue("XDG_CONFIG_HOME", out var explicitXdg) == true &&
-                        !string.IsNullOrWhiteSpace(explicitXdg) && Path.IsPathFullyQualified(explicitXdg) &&
-                        Directory.Exists(explicitXdg)
-            ? AgentsFile.CanonicalPath(explicitXdg)
+        var canonicalConfig = rawConfig is not null && Path.IsPathFullyQualified(rawConfig) && Directory.Exists(rawConfig)
+            ? AgentsFile.CanonicalPath(rawConfig)
+            : null;
+        var rawXdg = descriptorEnv?.TryGetValue("XDG_CONFIG_HOME", out var explicitXdg) == true &&
+                     !string.IsNullOrWhiteSpace(explicitXdg)
+            ? BuiltinProviderCatalog.ExpandUserPath(explicitXdg, owningHome)
+            : null;
+        var canonicalXdg = rawXdg is not null && Path.IsPathFullyQualified(rawXdg) && Directory.Exists(rawXdg)
+            ? AgentsFile.CanonicalPath(rawXdg)
             : null;
 
         foreach (var template in recipe.SafeOptionalWipeFiles)
         {
-            var expanded = BuiltinProviderCatalog.ExpandUserPath(template, owningHome);
             // Never delete config root directories, instruction files, or symlink targets;
-            // only delete explicit auth files or unlink the symlink itself.
+            // only delete the selected account's auth file (or unlink the symlink itself).
+            if (rawConfig is not null)
+            {
+                if (canonicalConfig is not null && Path.GetFileName(template) is { Length: > 0 } fileName)
+                    DeleteSafeFileOrSymlink(Path.Combine(rawConfig, fileName), canonicalConfig);
+                continue;
+            }
+            if (rawXdg is not null && template.StartsWith("~/.config/", StringComparison.Ordinal))
+            {
+                if (canonicalXdg is not null)
+                    DeleteSafeFileOrSymlink(Path.Combine(rawXdg, template["~/.config/".Length..]), canonicalXdg);
+                continue;
+            }
+            var expanded = BuiltinProviderCatalog.ExpandUserPath(template, owningHome);
             DeleteSafeFileOrSymlink(expanded, canonicalHome);
-            if (configHome is not null && Path.GetFileName(template) is { Length: > 0 } fileName)
-                DeleteSafeFileOrSymlink(Path.Combine(configHome, fileName), configHome);
-            if (xdgConfig is not null && template.StartsWith("~/.config/", StringComparison.Ordinal))
-                DeleteSafeFileOrSymlink(Path.Combine(xdgConfig, template["~/.config/".Length..]), xdgConfig);
         }
     }
 
