@@ -110,7 +110,7 @@ export interface CodeMirrorViewHost {
 }
 
 export function createCodeMirrorViewHost(bindings: CodeMirrorHostBindings): CodeMirrorViewHost {
-  const lifecycle = createCodeMirrorLifecycleHost<EditorView, EditorState>(24);
+  const lifecycle = createCodeMirrorLifecycleHost<EditorView, EditorState>();
   const languageCompartment = new Compartment();
   const themeCompartment = new Compartment();
   const editingCompartment = new Compartment();

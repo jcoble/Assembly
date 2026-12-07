@@ -33,9 +33,9 @@ import type { LanguageServerStatusMessage } from './codeEditorLanguageServerStat
 import { normalizeLspPath, normalizeLspRoot, resolveLspMachine } from './codeEditorLspPath';
 import {
   createReferenceCountBatcher,
-  createReferenceCountStore,
   type CodeLensCount
 } from './codeEditorReferenceCountBatcher';
+import { createSourceIntelligenceCache } from './codeEditorSourceCache';
 import {
   extractSourceSymbols,
   normalizeEditorPath,
@@ -117,7 +117,6 @@ export interface SourceIntelligence {
 }
 
 export const maxCodeLensSymbols = 120;
-const codeLensReferenceCountCacheMs = 24 * 60 * 60 * 1_000;
 const wholeProjectDrawer = '__project__';
 
 export function createCodeEditorSourceIntelligence(): SourceIntelligence {
@@ -127,11 +126,10 @@ export function createCodeEditorSourceIntelligence(): SourceIntelligence {
   let generation = 0;
   let activePreview: SourcePreview | null = null;
   let draftContent = '';
-  const externalPreviewCache = new Map<string, SourcePreview>();
   const statusSubscribers = new Set<(status: LanguageServerStatusMessage) => void>();
   let unsubscribeStatusStream: (() => void) | null = null;
   const referenceCountSubscribers = new Set<(filePath: string) => void>();
-  const countStore = createReferenceCountStore({ cacheMs: codeLensReferenceCountCacheMs });
+  const cache = createSourceIntelligenceCache();
 
   async function closeDocumentQuietly(
     root: string,
@@ -152,7 +150,7 @@ export function createCodeEditorSourceIntelligence(): SourceIntelligence {
   }
 
   const referenceBatcher = createReferenceCountBatcher({
-    memory: countStore.drawer(() => projectRoot, wholeProjectDrawer),
+    memory: cache.countStore.drawer(() => projectRoot, wholeProjectDrawer),
     maxCount: 1_000,
     async countReferences(symbolNames) {
       if (!projectRoot) return null;
@@ -164,18 +162,13 @@ export function createCodeEditorSourceIntelligence(): SourceIntelligence {
     }
   });
 
-  function previewWithDraft(): SourcePreview | null {
-    return activePreview ? { ...activePreview, content: draftContent } : null;
+  function clearCaches(): void {
+    cache.invalidateAll();
+    referenceBatcher.forget();
   }
 
-  function rememberExternalPreview(path: string, preview: SourcePreview): void {
-    externalPreviewCache.delete(path);
-    externalPreviewCache.set(path, preview);
-    while (externalPreviewCache.size > 32) {
-      const oldest = externalPreviewCache.keys().next().value;
-      if (oldest === undefined) break;
-      externalPreviewCache.delete(oldest);
-    }
+  function previewWithDraft(): SourcePreview | null {
+    return activePreview ? { ...activePreview, content: draftContent } : null;
   }
 
   function languageAvailable(): boolean {
@@ -204,11 +197,8 @@ export function createCodeEditorSourceIntelligence(): SourceIntelligence {
       );
     }
 
-    const cached = externalPreviewCache.get(sourceRecord.path);
-    if (cached) {
-      rememberExternalPreview(sourceRecord.path, cached);
-      return cached;
-    }
+    const cached = cache.getPreview(sourceRecord.path);
+    if (cached) return cached;
     if (!target) return null;
 
     try {
@@ -224,7 +214,7 @@ export function createCodeEditorSourceIntelligence(): SourceIntelligence {
         lineCount: result.lineCount,
         revision: result.revision
       };
-      rememberExternalPreview(sourceRecord.path, preview);
+      cache.rememberPreview(sourceRecord.path, preview);
       return preview;
     } catch {
       return null;
@@ -259,7 +249,7 @@ export function createCodeEditorSourceIntelligence(): SourceIntelligence {
     async onReferenceCountLookup(request) {
       if (!request.symbolName.trim() || !activePreview || !projectRoot) return null;
       const filePath = normalizeEditorPath(activePreview.path);
-      const cached = countStore.get(projectRoot, filePath, `${request.line}:${request.symbolName}`);
+      const cached = cache.countStore.get(projectRoot, filePath, `${request.line}:${request.symbolName}`);
       if (cached) return cached;
       return await tryLsp(() => referenceBatcher.count(request.symbolName.trim()), null);
     },
@@ -284,7 +274,7 @@ export function createCodeEditorSourceIntelligence(): SourceIntelligence {
     },
     onReferenceCountsOutOfDate(filePath) {
       if (!filePath) return;
-      countStore.forgetFile(projectRoot, normalizeEditorPath(filePath));
+      cache.countStore.forgetFile(projectRoot, normalizeEditorPath(filePath));
     },
     onExternalPreviewLookup: loadExternalPreview,
     async onHoverLookup(request) {
@@ -372,9 +362,7 @@ export function createCodeEditorSourceIntelligence(): SourceIntelligence {
       unsubscribeStatusStream = null;
       statusSubscribers.clear();
       referenceCountSubscribers.clear();
-      externalPreviewCache.clear();
-      referenceBatcher.forget();
-      countStore.forgetEverything();
+      clearCaches();
     },
     subscribeToLanguageServerStatus(listener) {
       statusSubscribers.add(listener);
@@ -404,12 +392,10 @@ export function createCodeEditorSourceIntelligence(): SourceIntelligence {
       activeTarget = nextTarget;
       rawProjectRoot = nextRoot && nextRoot.trim().length > 0 ? nextRoot : null;
       projectRoot = normalized;
-      externalPreviewCache.clear();
-      referenceBatcher.forget();
-      countStore.forgetEverything();
+      clearCaches();
     },
     setActivePreview(preview) {
-      if (preview?.path !== activePreview?.path) countStore.forgetEverything();
+      if (preview?.path !== activePreview?.path) cache.countStore.forgetEverything();
       activePreview = preview;
       draftContent = preview?.content ?? '';
     },
@@ -417,11 +403,10 @@ export function createCodeEditorSourceIntelligence(): SourceIntelligence {
       draftContent = content;
     },
     invalidatePreview(path) {
-      externalPreviewCache.delete(path);
-      countStore.forgetFile(projectRoot, normalizeEditorPath(path));
+      cache.invalidatePreview(projectRoot, path);
     },
     releasePreview(path, options) {
-      externalPreviewCache.delete(path);
+      cache.releasePreview(projectRoot, path);
       if (!options?.closeLspDocument) return;
       const rawCloseRoot = options.root ?? rawProjectRoot ?? projectRoot ?? '';
       const closeRoot = normalizeLspRoot(normalizeEditorPath(rawCloseRoot));
@@ -437,9 +422,7 @@ export function createCodeEditorSourceIntelligence(): SourceIntelligence {
       });
     },
     invalidateAllPreviews() {
-      externalPreviewCache.clear();
-      referenceBatcher.forget();
-      countStore.forgetEverything();
+      clearCaches();
     },
     async loadActiveFileDiagnostics() {
       const preview = previewWithDraft();

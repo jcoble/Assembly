@@ -4,7 +4,7 @@ import { workbenchTargetKey, workbenchTargetSessionField, type WorkbenchTarget }
 import type { GitWorkingCopyStatus } from './gitStatusEntry';
 
 class GitWorkingCopyStore {
-  #byTarget = $state<Map<string, GitWorkingCopyStatus>>(new Map());
+  #byTarget = $state.raw<Map<string, GitWorkingCopyStatus>>(new Map());
   loadingKey = $state<string | null>(null);
   error = $state<string | null>(null);
   #reads = createAbortScope();
