@@ -98,6 +98,7 @@ internal sealed partial class ProviderInstallerExecutor(
         var stepCount = 1 + (needNode ? 1 : 0) + (needCli ? 1 : 0) + (needAdapter ? 1 : 0);
         var stepIndex = 1;
         var cliInstalledByAssembly = preCheck.CliInstalledByAssembly ?? false;
+        CliInstallVerifier.Snapshot? installSnapshot = null;
 
         try
         {
@@ -132,10 +133,10 @@ internal sealed partial class ProviderInstallerExecutor(
                 else
                 {
                     report(new("running", "cli", stepIndex, stepCount, $"Installing {recipe.Name} CLI…", 45, Cancellable: true));
+                    installSnapshot = CliInstallVerifier.Capture(recipe, owningHome, preCheck.CliPath);
                     await InstallCliFromScriptAsync(recipe, line =>
                         report(new("running", "cli", stepIndex, stepCount, TrimStep(line, $"Installing {recipe.Name} CLI…"), 55, Cancellable: true)), ct);
-                    cliInstalledByAssembly = true;
-                    preservedCli = null;
+                    preservedCli = CliInstallVerifier.FindNewlyWrittenDestination(installSnapshot);
                 }
                 await loginEnv.RefreshAsync(ct);
                 stepIndex++;
@@ -187,6 +188,8 @@ internal sealed partial class ProviderInstallerExecutor(
                 return new(false, cliInstalledByAssembly, post.CliPath, post.Manager, "verify_failed",
                     $"{recipe.Name} ACP configuration was not registered after installation.", "retry");
 
+            if (installSnapshot is not null)
+                cliInstalledByAssembly = CliInstallVerifier.VerifyInstalledOwnership(installSnapshot, preCheck.CliInstalledByAssembly == true, post.CliPath, post.Manager);
             return new(true, cliInstalledByAssembly, post.CliPath, post.Manager);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)

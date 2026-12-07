@@ -280,7 +280,7 @@ internal sealed class ProviderSafetyService(
     private bool TableExists(string tableName, CancellationToken ct) =>
         db.QueryFirst("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=$tbl", row => row.Long(0), ct, new SqlArg("$tbl", tableName)) > 0;
 
-    private string? ResolveEngineMachineId(string machineKey, CancellationToken ct)
+    internal string? ResolveEngineMachineId(string machineKey, CancellationToken ct)
     {
         if (machineKey == "local")
         {

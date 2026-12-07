@@ -495,6 +495,30 @@ public sealed class ProviderLifecycleFixesTests : IDisposable
         Assert.Equal(customClaude, agents.Single(a => a.Id == "claude").Cli);
     }
 
+    [Fact]
+    public void CliInstallVerifier_prefers_newly_written_destination_and_never_claims_unchanged_preexisting_cli()
+    {
+        var owningHome = Directory.CreateDirectory(Path.Combine(_root, "user-verify-own")).FullName;
+        var pathBin = Directory.CreateDirectory(Path.Combine(_root, "verify-path-bin")).FullName;
+        var preexistingB = Path.Combine(pathBin, "claude");
+        WriteExe(preexistingB, "#!/bin/sh\necho '2.0.0 (Claude Code)'\n");
+
+        var recipe = BuiltinProviderCatalog.All["claude"];
+        var snapshot = CliInstallVerifier.Capture(recipe, owningHome, preexistingB);
+
+        // 1. Unchanged pre-existing binary B must NOT be claimed as Assembly-owned.
+        Assert.Null(CliInstallVerifier.FindNewlyWrittenDestination(snapshot));
+        Assert.False(CliInstallVerifier.VerifyInstalledOwnership(snapshot, previouslyOwned: false, preexistingB, "standalone"));
+
+        // 2. When the installer writes destination A (~/.local/bin/claude), FindNewlyWrittenDestination picks A
+        //    over pre-existing B and grants ownership strictly to A.
+        var destA = Path.Combine(Directory.CreateDirectory(Path.Combine(owningHome, ".local", "bin")).FullName, "claude");
+        WriteExe(destA, "#!/bin/sh\necho '2.1.0 (Claude Code)'\n");
+        Assert.Equal(destA, CliInstallVerifier.FindNewlyWrittenDestination(snapshot));
+        Assert.True(CliInstallVerifier.VerifyInstalledOwnership(snapshot, previouslyOwned: false, destA, "native"));
+        Assert.False(CliInstallVerifier.VerifyInstalledOwnership(snapshot, previouslyOwned: false, preexistingB, "standalone"));
+    }
+
     private static string CreateTarget(string path)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);

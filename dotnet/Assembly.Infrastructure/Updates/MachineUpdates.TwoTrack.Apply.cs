@@ -158,7 +158,14 @@ internal sealed partial class TwoTrackUpdateCoordinator
                 return;
             }
             foreach (var (machine, _) in targets)
+            {
                 guards.Add(_barrier.Acquire(machine == "local" ? null : machine));
+                if (machine != "local" && _safety.ResolveEngineMachineId(machine, precommitLinked.Token) is { Length: > 0 } engineId &&
+                    !string.Equals(engineId, machine, StringComparison.Ordinal))
+                {
+                    guards.Add(_barrier.Acquire(engineId));
+                }
+            }
 
             if (allowCloseTerminals)
             {
