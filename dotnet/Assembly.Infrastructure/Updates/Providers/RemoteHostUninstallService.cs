@@ -181,9 +181,15 @@ internal sealed class RemoteHostUninstallService(
                 .Distinct(StringComparer.Ordinal)
                 .ToArray();
             if (sessionIds.Length > 0 && stopRemoteSessionsAsync is not null)
-                await stopRemoteSessionsAsync(args.Name, sessionIds, ct);
+            {
+                try { await stopRemoteSessionsAsync(args.Name, sessionIds, ct); }
+                catch (Exception ex) when (ex is CallFailed or MachineUnreachable or IOException or TimeoutException) { }
+            }
             if (blockers.Any(b => b.Kind == "terminal"))
-                await safety.CloseOpenTerminalsAsync(args.Name, ct);
+            {
+                try { await safety.CloseOpenTerminalsAsync(args.Name, ct); }
+                catch (Exception ex) when (ex is CallFailed or MachineUnreachable or IOException or TimeoutException) { }
+            }
             var remainingNonStoppable = (await safety.FindMachineBlockersAsync(args.Name, includeTerminals: false, ct))
                 .Where(b => b.Kind is not ("turn" or "helper" or "terminal"))
                 .ToList();

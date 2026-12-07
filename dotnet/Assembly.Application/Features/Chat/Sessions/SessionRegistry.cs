@@ -148,9 +148,15 @@ public sealed partial class SessionRegistry : IAsyncDisposable, Assembly.Applica
         }
         if (closing.Count == 0) return;
 
-        await Task.WhenAll(closing.Select(item => item.Host.CloseForDeleteAsync(ct)));
-        foreach (var (id, host) in closing)
-            _hosts.TryRemove(new KeyValuePair<string, SessionHost>(id, host));
+        try
+        {
+            await Task.WhenAll(closing.Select(item => item.Host.CloseForDeleteAsync(ct)));
+        }
+        finally
+        {
+            foreach (var (id, host) in closing)
+                _hosts.TryRemove(new KeyValuePair<string, SessionHost>(id, host));
+        }
     }
 
     /// <summary>Stops every running turn and the adapter. A turn cut short here ends as rows like any other.</summary>

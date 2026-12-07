@@ -26,7 +26,8 @@ public static class SessionPaths
     internal static CallFailed MissingFolderError(SessionInfo session, SessionLocation? location, string root)
     {
         var materialized = (location?.Ready ?? true)
-            && (session.WorkingFolder is not null
+            && ((location is not null && !location.ManagedCheckout)
+                || session.CheckoutRoot is not null
                 || session.AcpSessionId is not null);
         return materialized
             ? new CallFailed($"Checkout folder is missing on disk: {root}", "checkout_unavailable")

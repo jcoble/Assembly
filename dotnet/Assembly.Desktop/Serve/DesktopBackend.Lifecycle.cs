@@ -275,14 +275,19 @@ public sealed partial class DesktopBackend
             if (machines.Named(machineName) is { } remoteMachine)
             {
                 var summarySnapshot = summaries.Snapshot();
+                var hasUncloseableHelpers = false;
                 foreach (var sid in sessionIds)
                 {
                     if (sessionStore.Get(sid) is not { } info) continue;
-                    if (remoteMachine.ActiveRun(info) is { } runId)
+                    summarySnapshot.TryGetValue(sid, out var summary);
+                    var runId = remoteMachine.ActiveRun(info) ?? summary?.RunId;
+                    if (runId is not null)
                         await remoteMachine.StopAsync(info, runId, ct);
-                    if (summarySnapshot.TryGetValue(sid, out var summary) && summary.Background > 0)
-                        throw new CallFailed($"Cannot drain background helper work on older remote host {machineName}. Wait for it to finish or update {machineName} first.", "active_sessions_running");
+                    if (summary is { Background: > 0 })
+                        hasUncloseableHelpers = true;
                 }
+                if (hasUncloseableHelpers)
+                    throw new CallFailed($"Cannot drain background helper work on older remote host {machineName}. Wait for it to finish or update {machineName} first.", "active_sessions_running");
             }
         }
 

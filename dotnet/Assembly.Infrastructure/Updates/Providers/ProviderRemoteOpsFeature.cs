@@ -28,7 +28,8 @@ internal sealed class ProviderRemoteOpsFeature(
     Func<Task>? reloadCaptureAsync = null,
     string? agentsScriptPath = null,
     string? nodeDistBaseUrl = null,
-    Func<IReadOnlyList<string>, CancellationToken, Task>? closeSessionsAsync = null) : IFeature
+    Func<IReadOnlyList<string>, CancellationToken, Task>? closeSessionsAsync = null,
+    Func<string, CancellationToken, Task<bool>>? retireProviderAsync = null) : IFeature
 {
     private const int MaxWaitMs = 20_000;
     private const long CompletedRetentionMs = 15 * 60 * 1000;
@@ -167,6 +168,32 @@ internal sealed class ProviderRemoteOpsFeature(
                     {
                         await sem.WaitAsync(ct);
                         lockAcquired = true;
+
+                        var remoteBlockers = safety.FindProviderBlockers("local", recipe.Id, ct)
+                            .Where(b => !string.Equals(b.SessionId, op.OpId, StringComparison.Ordinal))
+                            .ToList();
+                        var nonSessionBlockers = remoteBlockers.Where(b => b.Kind is not ("turn" or "helper")).ToList();
+                        if (nonSessionBlockers.Count > 0)
+                            throw new CallFailed($"Cannot uninstall {recipe.Name} while a sign-in, workflow, or provider operation is in progress on this host.", "provider_busy");
+
+                        if (remoteBlockers.Count > 0)
+                        {
+                            if (!args.StopActiveSessions || closeSessionsAsync is null)
+                                throw new CallFailed($"Active sessions are using {recipe.Name}.", "active_sessions_running");
+                            var sids = remoteBlockers.Select(b => b.SessionId).Distinct(StringComparer.Ordinal).ToArray();
+                            await closeSessionsAsync(sids, ct);
+                            var remaining = safety.FindProviderBlockers("local", recipe.Id, ct)
+                                .Where(b => !string.Equals(b.SessionId, op.OpId, StringComparison.Ordinal))
+                                .ToList();
+                            if (remaining.Any(b => b.Kind is not ("turn" or "helper")))
+                                throw new CallFailed($"Cannot uninstall {recipe.Name} while a sign-in, workflow, or provider operation is in progress on this host.", "provider_busy");
+                            if (remaining.Count > 0)
+                                throw new CallFailed($"Active sessions are still using {recipe.Name}.", "active_sessions_running");
+                        }
+
+                        if (retireProviderAsync is not null)
+                            await retireProviderAsync(recipe.Id, ct);
+
                         var uninstaller = new ProviderUninstaller(loginEnv, agentsFile, launcher, home, owningHome, time, pinnedBundles);
                         var storedOwnership = args.CliInstalledByAssembly
                             ? new CliOwnershipRecord(true, args.ExpectedCliPath, args.ExpectedCliManager)

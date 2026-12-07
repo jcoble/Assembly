@@ -226,7 +226,8 @@ internal sealed record RemoteLocalUninstallArgs(
     bool WipeConfigAndAuth = false,
     bool CliInstalledByAssembly = false,
     string? ExpectedCliPath = null,
-    string? ExpectedCliManager = null);
+    string? ExpectedCliManager = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool StopActiveSessions = false);
 
 internal sealed record RemoteLocalOpReply(
     bool Succeeded,

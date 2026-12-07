@@ -144,21 +144,6 @@ internal sealed partial class ProviderProvisioningService
         if (allBlockers.Count > 0 && !args.StopActiveSessions)
             throw new CallFailed($"Active sessions are using {recipe.Name}.", "active_sessions_running");
 
-        if (args.StopActiveSessions && allBlockers.Count > 0)
-        {
-            foreach (var group in allBlockers.GroupBy(b => b.Machine ?? "local", StringComparer.Ordinal))
-            {
-                var sessionIds = group.Select(b => b.SessionId).Distinct(StringComparer.Ordinal).ToArray();
-                await stopSessionsAsync(group.Key == "local" ? null : group.Key, sessionIds, ct);
-            }
-            var remainingNonSession = targets
-                .SelectMany(machine => safety.FindProviderBlockers(machine, recipe.Id, ct))
-                .Where(b => b.Kind is not ("turn" or "helper"))
-                .ToList();
-            if (remainingNonSession.Count > 0)
-                throw new CallFailed(BuildNonSessionBlockerMessage(recipe.Name, remainingNonSession), "provider_busy");
-        }
-
         var offlineMarkedDisabled = new List<string>();
         var component = args.Component ?? "all";
         var wasProvisioned = policyStore.ReadProvisioned().Contains(recipe.Id, StringComparer.Ordinal);
@@ -230,6 +215,29 @@ internal sealed partial class ProviderProvisioningService
                         var ownedByAssembly = storedOwnership?.InstalledByAssembly ?? false;
                         if (machine == "local")
                         {
+                            var localBlockers = safety.FindProviderBlockers("local", recipe.Id, opCt)
+                                .Where(b => !string.Equals(b.SessionId, op.OpId, StringComparison.Ordinal))
+                                .ToList();
+                            var localNonSession = localBlockers.Where(b => b.Kind is not ("turn" or "helper")).ToList();
+                            if (localNonSession.Count > 0)
+                                throw new CallFailed(BuildNonSessionBlockerMessage(recipe.Name, localNonSession), "provider_busy");
+                            if (localBlockers.Count > 0)
+                            {
+                                if (!args.StopActiveSessions)
+                                    throw new CallFailed($"Active sessions are using {recipe.Name}.", "active_sessions_running");
+                                var localSids = localBlockers.Select(b => b.SessionId).Distinct(StringComparer.Ordinal).ToArray();
+                                await stopSessionsAsync(null, localSids, opCt);
+                                var remainingLocal = safety.FindProviderBlockers("local", recipe.Id, opCt)
+                                    .Where(b => !string.Equals(b.SessionId, op.OpId, StringComparison.Ordinal))
+                                    .ToList();
+                                var remainingNonSession = remainingLocal.Where(b => b.Kind is not ("turn" or "helper")).ToList();
+                                if (remainingNonSession.Count > 0)
+                                    throw new CallFailed(BuildNonSessionBlockerMessage(recipe.Name, remainingNonSession), "provider_busy");
+                                if (remainingLocal.Count > 0)
+                                    throw new CallFailed($"Active sessions are still using {recipe.Name}.", "active_sessions_running");
+                            }
+                            await safety.RetireLocalAdapterIfIdleAsync(recipe.Id, opCt);
+
                             if (agentsFile is not null)
                             {
                                 var uninstaller = new ProviderUninstaller(loginEnv, agentsFile, launcher, home, owningHome, time, pinnedBundles);
@@ -247,7 +255,7 @@ internal sealed partial class ProviderProvisioningService
                         {
                             var remoteArgs = new RemoteLocalUninstallArgs(
                                 recipe.Id, component, args.RemovePreexistingCli, args.WipeConfigAndAuth,
-                                ownedByAssembly, storedOwnership?.Path, storedOwnership?.Manager);
+                                ownedByAssembly, storedOwnership?.Path, storedOwnership?.Manager, args.StopActiveSessions);
                             var reply = await RemoteProviderOpClient.RunUninstallAsync(remote, remoteArgs, opCt);
                             if (!reply.Succeeded)
                                 throw new CallFailed(reply.ErrorDetail ?? "Remote uninstall failed.", reply.ErrorCode ?? "uninstall_failed");

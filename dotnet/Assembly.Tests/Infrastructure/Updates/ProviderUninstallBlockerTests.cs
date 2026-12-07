@@ -151,6 +151,97 @@ public sealed class ProviderUninstallBlockerTests : IDisposable
         Assert.Equal(["helper-session-1", "turn-session-2"], drained);
     }
 
+    [Fact]
+    public async Task ProviderRemoteOpsFeature_startUninstallOp_enforces_remote_blockers_drains_helpers_and_retires_adapter()
+    {
+        var home = Directory.CreateDirectory(Path.Combine(_root, "remote-uninst-home")).FullName;
+        var owningHome = Directory.CreateDirectory(Path.Combine(_root, "remote-uninst-user")).FullName;
+        var agentsPath = Path.Combine(home, "agents.json");
+        AgentsFile.EnsureEmptyFile(agentsPath);
+
+        var topics = new Topics();
+        var agents = new AgentsFile(agentsPath);
+        agents.BindOwner("local", topics);
+        using var db = AppDatabase.Open(Path.Combine(home, "assembly.db"), TimeProvider.System, topics);
+        var store = RowStore.Open(db);
+        var summaries = SessionSummaries.Load(store);
+        var sessions = SessionStore.Open(db, TimeProvider.System, Path.Combine(_root, "checkouts-remote-uninst"), summaries);
+        using var hub = new LiveHub(store, topics: topics, summaries: summaries);
+        await using var work = new BackgroundWork(TimeProvider.System, TextWriter.Null);
+        var launcher = new AgentsOnlyLauncher(() => agents);
+        await using var registry = new SessionRegistry(hub, sessions, launcher, TimeProvider.System, TextWriter.Null, work);
+        using var opsStore = new ProviderOpsStore(topics, TimeProvider.System);
+        var safety = new ProviderSafetyService(db, sessions, summaries, registry, null, null, null, opsStore.ActiveOpsFor);
+        var loginEnv = new LoginEnvironmentSnapshot("/bin/sh", owningHome, home);
+
+        var closedIds = new List<string>();
+        var retiredProviders = new List<string>();
+        var remoteOnlySession = sessions.Create("antigravity", _root);
+        // Simulate remote-only active background helper (Background > 0, RunId == null).
+        summaries.ApplyRemote(sessions.Item(remoteOnlySession) with { Background = 1 });
+
+        var feature = new ProviderRemoteOpsFeature(
+            loginEnv, agents, launcher, opsStore, safety, work, home, owningHome,
+            new HttpClient(new NotFoundHandler()), TimeProvider.System, () => [],
+            closeSessionsAsync: (ids, _) =>
+            {
+                closedIds.AddRange(ids);
+                foreach (var id in ids)
+                    if (sessions.Get(id) is { } s)
+                        summaries.ApplyRemote(sessions.Item(s) with { Background = 0 });
+                return Task.CompletedTask;
+            },
+            retireProviderAsync: (provider, _) =>
+            {
+                retiredProviders.Add(provider);
+                return Task.FromResult(true);
+            });
+
+        var calls = new SimpleCallRegistry();
+        feature.Register(calls);
+
+        // 1. Without StopActiveSessions, remote-only background helper refuses uninstall cleanly.
+        var refused = await RemoteProviderOpClient.RunAsync(
+            calls.InvokeOwnerAsync,
+            "startUninstallOp",
+            JsonSerializer.SerializeToElement(new RemoteLocalUninstallArgs("antigravity", "all", StopActiveSessions: false), ProviderOpsJson.Default.RemoteLocalUninstallArgs),
+            onProgress: null,
+            CancellationToken.None);
+        Assert.False(refused.Succeeded);
+        Assert.Equal("active_sessions_running", refused.ErrorCode);
+        Assert.Empty(closedIds);
+        Assert.Empty(retiredProviders);
+
+        // 2. With StopActiveSessions=true, remote drains helper sessions and retires warm SharedAdapter before uninstall.
+        var allowed = await RemoteProviderOpClient.RunAsync(
+            calls.InvokeOwnerAsync,
+            "startUninstallOp",
+            JsonSerializer.SerializeToElement(new RemoteLocalUninstallArgs("antigravity", "all", StopActiveSessions: true), ProviderOpsJson.Default.RemoteLocalUninstallArgs),
+            onProgress: null,
+            CancellationToken.None);
+        Assert.True(allowed.Succeeded, allowed.ErrorDetail);
+        Assert.Equal([remoteOnlySession.SessionId], closedIds);
+        Assert.Equal(["antigravity"], retiredProviders);
+
+        // 3. Remote-only engine_sign_in refuses uninstall with provider_busy even when StopActiveSessions=true.
+        db.Writer.Write("seed.remote.signin", scope =>
+        {
+            scope.Execute("CREATE TABLE IF NOT EXISTS engine_meta (singleton INTEGER PRIMARY KEY, machine_id TEXT NOT NULL)");
+            scope.Execute("INSERT OR REPLACE INTO engine_meta (singleton, machine_id) VALUES (1, 'remote-engine')");
+            scope.Execute("CREATE TABLE IF NOT EXISTS engine_sign_in (id TEXT PRIMARY KEY, machine TEXT NOT NULL, provider TEXT NOT NULL, state TEXT NOT NULL)");
+            scope.Execute("INSERT INTO engine_sign_in (id, machine, provider, state) VALUES ('rem-si', 'remote-engine', 'antigravity', 'finishing')");
+            return 0;
+        });
+        var busy = await RemoteProviderOpClient.RunAsync(
+            calls.InvokeOwnerAsync,
+            "startUninstallOp",
+            JsonSerializer.SerializeToElement(new RemoteLocalUninstallArgs("antigravity", "all", StopActiveSessions: true), ProviderOpsJson.Default.RemoteLocalUninstallArgs),
+            onProgress: null,
+            CancellationToken.None);
+        Assert.False(busy.Succeeded);
+        Assert.Equal("provider_busy", busy.ErrorCode);
+    }
+
     private sealed class SimpleCallRegistry : ICallRegistry
     {
         private readonly Dictionary<string, Func<JsonElement, CallContext, Task<JsonElement>>> _reads = new(StringComparer.Ordinal);
