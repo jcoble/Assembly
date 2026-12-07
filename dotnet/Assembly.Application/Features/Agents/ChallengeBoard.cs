@@ -3,7 +3,7 @@ using Assembly.Application.Common.Calls;
 namespace Assembly.Application.Features.Agents;
 
 public sealed record Challenge(string OperationId, long Generation, Uri? Link, string? CallbackHost,
-    int? CallbackPort, bool WantsCode, string? TerminalId);
+    int? CallbackPort, bool WantsCode, string? TerminalId, string? Message = null);
 public interface IChallengeInput { ValueTask SubmitAsync(string code, CancellationToken ct); }
 
 /// <summary>One ephemeral owner for exact-generation input and explicit URL consent. Nothing here is persisted.</summary>
@@ -61,7 +61,7 @@ public sealed class ChallengeBoard
         }
     }
 
-    public async ValueTask<bool> RequestUrlConsentAsync(string operationId, Uri originalUrl, CancellationToken ct)
+    public async ValueTask<bool> RequestUrlConsentAsync(string operationId, Uri originalUrl, CancellationToken ct, string? message = null)
     {
         Pending pending;
         Pending? old;
@@ -71,7 +71,7 @@ public sealed class ChallengeBoard
             _operations.TryGetValue(operationId, out old);
             var callback = SignInMethods.Callback(originalUrl);
             var challenge = new Challenge(operationId, checked(++_generation), originalUrl,
-                callback?.Host, callback?.Port, false, null);
+                callback?.Host, callback?.Port, false, null, message);
             pending = new(challenge, null, new(TaskCreationOptions.RunContinuationsAsynchronously));
             _operations[operationId] = pending;
         }

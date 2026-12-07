@@ -16,12 +16,12 @@ public sealed partial class AcpClient
     private bool _authClosed;
     public event Action<AuthStatus>? AuthStatusChanged;
 
-    private sealed class LoginAttempt(Action<Uri> present, Func<Uri, CancellationToken, ValueTask<bool>>? consent, CancellationToken ct)
+    private sealed class LoginAttempt(Action<Uri> present, Func<Uri, string?, CancellationToken, ValueTask<bool>>? consent, CancellationToken ct)
     {
         public long Id;
         public bool Active = true;
         public Action<Uri> Present { get; } = present;
-        public Func<Uri, CancellationToken, ValueTask<bool>>? Consent { get; } = consent;
+        public Func<Uri, string?, CancellationToken, ValueTask<bool>>? Consent { get; } = consent;
         public CancellationToken Cancellation { get; } = ct;
     }
 
@@ -37,9 +37,12 @@ public sealed partial class AcpClient
     public Task LoginAsync(string methodId, Action<Uri> onUrl, CancellationToken ct) => LoginCoreAsync(methodId, onUrl, null, ct);
 
     public Task LoginAsync(string methodId, Action<Uri> onUrl, Func<Uri, CancellationToken, ValueTask<bool>> awaitUrlConsent, CancellationToken ct) =>
+        LoginCoreAsync(methodId, onUrl, (url, _, token) => awaitUrlConsent(url, token), ct);
+
+    public Task LoginAsync(string methodId, Action<Uri> onUrl, Func<Uri, string?, CancellationToken, ValueTask<bool>> awaitUrlConsent, CancellationToken ct) =>
         LoginCoreAsync(methodId, onUrl, awaitUrlConsent, ct);
 
-    private async Task LoginCoreAsync(string methodId, Action<Uri> onUrl, Func<Uri, CancellationToken, ValueTask<bool>>? consent, CancellationToken ct)
+    private async Task LoginCoreAsync(string methodId, Action<Uri> onUrl, Func<Uri, string?, CancellationToken, ValueTask<bool>>? consent, CancellationToken ct)
     {
         if (string.IsNullOrEmpty(methodId) || !_authMethods.Any(method => method.MethodId == methodId && method.Type == "agent"))
             throw new JsonRpcException(JsonRpcException.InvalidParams, "This authentication method does not support auth/login.");
@@ -166,8 +169,9 @@ public sealed partial class AcpClient
             {
                 if (!UrlIsCurrent(interaction)) return ElicitationResponse.Cancel;
                 login.Present(url);
+                var message = string.IsNullOrWhiteSpace(question.Message) ? null : question.Message.Trim();
                 var accepted = login.Consent is not null && UrlIsCurrent(interaction)
-                    && await login.Consent(url, interaction.Token).AsTask().WaitAsync(interaction.Token);
+                    && await login.Consent(url, message, interaction.Token).AsTask().WaitAsync(interaction.Token);
                 answer = new(accepted ? "accept" : "cancel");
             }
             else

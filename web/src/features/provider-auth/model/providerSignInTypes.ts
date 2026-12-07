@@ -23,15 +23,40 @@ export function runnableSignInMethods(
 
 export function defaultSignInMethodId(
   methods: readonly ProviderSignInMethod[],
-  current: string | null
+  current: string | null,
+  preferDevice = false
 ): string | null {
   const runnable = runnableSignInMethods(methods);
   if (runnable.length === 0) return null;
   if (current && runnable.some((method) => method.methodId === current)) {
     return current;
   }
-  const preferred = runnable.find((method) => !method.methodId.toLowerCase().includes('device'));
+  const preferred = preferDevice
+    ? runnable.find((method) => method.methodId.toLowerCase().includes('device'))
+    : runnable.find((method) => !method.methodId.toLowerCase().includes('device'));
   return (preferred ?? runnable[0]).methodId;
+}
+
+export interface ParsedChallengeMessage {
+  text: string;
+  code: string | null;
+}
+
+/**
+ * Parses an ACP URL-elicitation message (e.g. `"Sign in to ChatGPT and enter this code: ABCD-12345"`).
+ * Suppresses messages that only repeat the challenge link, and extracts a copyable one-time code when present.
+ */
+export function parseChallengeMessage(
+  message: string | null | undefined,
+  link: string | null | undefined
+): ParsedChallengeMessage | null {
+  const trimmed = message?.trim() ?? '';
+  if (!trimmed) return null;
+  if (link && trimmed === link.trim()) return null;
+  const match = /\bcode\s*:?\s*([A-Z0-9]{2,}(?:-[A-Z0-9]{2,})+|[A-Z0-9]{6,12})\b/.exec(trimmed);
+  const candidate = match?.[1] ?? null;
+  const code = candidate && /[\d-]/.test(candidate) ? candidate : null;
+  return { text: trimmed, code };
 }
 
 export function formatSignInOperationState(state: string | null | undefined): string {
