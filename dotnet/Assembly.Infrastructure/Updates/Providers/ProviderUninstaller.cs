@@ -116,18 +116,19 @@ internal sealed class ProviderUninstaller(
             if (InstalledCalls.ManifestOf(descriptor.Args) is { } manifestPath &&
                 Path.GetDirectoryName(manifestPath) is { } bundleDir)
             {
-                keepBundles.Add(AgentsFile.CanonicalPath(bundleDir));
+                keepBundles.Add(TryCanonicalPath(bundleDir));
             }
         }
+        var canonicalBundlesRoot = TryCanonicalPath(bundlesRoot);
         foreach (var pin in pinnedBundles())
         {
-            var expanded = AgentsFile.CanonicalPath(pin);
+            var expanded = TryCanonicalPath(pin);
             var dir = File.Exists(expanded) ? Path.GetDirectoryName(expanded) : expanded;
             if (dir is not null)
             {
                 // Walk up from pinned entrypoint or bundle dir until bundlesRoot child is found.
                 var probe = dir;
-                while (probe is not null && !string.Equals(Path.GetDirectoryName(probe), AgentsFile.CanonicalPath(bundlesRoot), StringComparison.Ordinal))
+                while (probe is not null && !string.Equals(Path.GetDirectoryName(probe), canonicalBundlesRoot, StringComparison.Ordinal))
                     probe = Path.GetDirectoryName(probe);
                 if (probe is not null) keepBundles.Add(probe);
                 keepBundles.Add(dir);
@@ -237,11 +238,44 @@ internal sealed class ProviderUninstaller(
         foreach (var dirTemplate in recipe.SafeUninstallDirs)
         {
             var expandedDir = BuiltinProviderCatalog.ExpandUserPath(dirTemplate, owningHome);
-            if (!Directory.Exists(expandedDir)) continue;
-            var canonicalTarget = AgentsFile.CanonicalPath(expandedDir);
-            if (IsSafeUninstallDirectory(canonicalTarget, canonicalHome))
-                Directory.Delete(canonicalTarget, recursive: true);
+            DeleteSafeDirectoryOrSymlink(expandedDir, canonicalHome);
         }
+    }
+
+    private void DeleteSafeDirectoryOrSymlink(string expandedDir, string canonicalHome)
+    {
+        var parent = Path.GetDirectoryName(expandedDir);
+        if (string.IsNullOrEmpty(parent) || !Directory.Exists(parent)) return;
+        var canonicalParent = AgentsFile.CanonicalPath(parent);
+        if (!IsInsideOrEqualHome(canonicalParent, canonicalHome)) return;
+
+        var cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        var expectedParent = Path.GetFullPath(Path.Combine(
+            canonicalHome,
+            Path.GetRelativePath(Path.GetFullPath(owningHome), Path.GetFullPath(parent))));
+        if (!string.Equals(canonicalParent, expectedParent, cmp)) return;
+
+        // If the uninstall directory itself is a symlink (including dangling symlinks),
+        // unlink only the symlink and never delete its target directory.
+        var dirInfo = new DirectoryInfo(expandedDir);
+        var fileInfo = new FileInfo(expandedDir);
+        if (dirInfo.LinkTarget is not null || fileInfo.LinkTarget is not null)
+        {
+            if (dirInfo.LinkTarget is not null && Directory.Exists(expandedDir))
+                dirInfo.Delete();
+            else
+                fileInfo.Delete();
+            return;
+        }
+
+        if (!Directory.Exists(expandedDir)) return;
+        var canonicalTarget = AgentsFile.CanonicalPath(expandedDir);
+        var expectedCanonical = Path.GetFullPath(Path.Combine(
+            canonicalHome,
+            Path.GetRelativePath(Path.GetFullPath(owningHome), Path.GetFullPath(expandedDir))));
+        if (!string.Equals(canonicalTarget, expectedCanonical, cmp)) return;
+        if (IsSafeUninstallDirectory(canonicalTarget, canonicalHome))
+            Directory.Delete(canonicalTarget, recursive: true);
     }
 
     private async Task RunCliLogoutAsync(
@@ -463,6 +497,12 @@ internal sealed class ProviderUninstaller(
         if (rel is "." or ".." or ".config" or ".local" or ".local/share" or ".local/bin" or ".local/state" or ".claude" or ".codex" or ".gemini")
             return false;
         return !rel.StartsWith("../", StringComparison.Ordinal);
+    }
+
+    private static string TryCanonicalPath(string path)
+    {
+        try { return AgentsFile.CanonicalPath(path); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CallFailed) { return Path.GetFullPath(path); }
     }
 
     private static bool IsInsideOrEqualHome(string canonicalPath, string canonicalHome) =>

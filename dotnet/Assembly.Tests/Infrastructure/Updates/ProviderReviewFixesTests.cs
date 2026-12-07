@@ -102,6 +102,54 @@ public sealed class ProviderReviewFixesTests : IDisposable
     }
 
     [Fact]
+    public async Task Uninstaller_unlinks_uninstall_dir_symlink_and_refuses_ancestor_symlink_without_deleting_target()
+    {
+        var home = Directory.CreateDirectory(Path.Combine(_root, "home-dir-symlink")).FullName;
+        var owningHome = Directory.CreateDirectory(Path.Combine(_root, "user-dir-symlink")).FullName;
+        var localBin = Directory.CreateDirectory(Path.Combine(owningHome, ".local", "bin")).FullName;
+        var claudeBin = Path.Combine(localBin, "claude");
+        File.WriteAllText(claudeBin, "#!/bin/sh\necho '2.1.0'\n");
+        if (!OperatingSystem.IsWindows())
+            File.SetUnixFileMode(claudeBin, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+
+        // 1. Direct symlink inside home: ~/.local/state/claude -> ~/Documents
+        var docsDir = Directory.CreateDirectory(Path.Combine(owningHome, "Documents")).FullName;
+        var docFile = Path.Combine(docsDir, "important.txt");
+        File.WriteAllText(docFile, "keep-me");
+        var localState = Directory.CreateDirectory(Path.Combine(owningHome, ".local", "state")).FullName;
+        var stateClaudeLink = Path.Combine(localState, "claude");
+        Directory.CreateSymbolicLink(stateClaudeLink, docsDir);
+
+        // 2. Ancestor symlink inside home: ~/.local/share -> ~/RedirectedShare (containing claude/keep2.txt)
+        var redirectedShareClaude = Directory.CreateDirectory(Path.Combine(owningHome, "RedirectedShare", "claude")).FullName;
+        var redirectedFile = Path.Combine(redirectedShareClaude, "keep2.txt");
+        File.WriteAllText(redirectedFile, "keep-2");
+        Directory.CreateSymbolicLink(Path.Combine(owningHome, ".local", "share"), Path.Combine(owningHome, "RedirectedShare"));
+
+        var agentsPath = Path.Combine(home, "agents.json");
+        AgentsFile.EnsureEmptyFile(agentsPath);
+        var topics = new Topics();
+        var agents = new AgentsFile(agentsPath);
+        agents.BindOwner("local", topics);
+        var loginEnv = new LoginEnvironmentSnapshot("/bin/sh", owningHome, home);
+
+        var uninstaller = new ProviderUninstaller(
+            loginEnv, agents, new AgentsOnlyLauncher(() => agents), home, owningHome, TimeProvider.System, () => []);
+
+        var result = await uninstaller.UninstallAsync(
+            BuiltinProviderCatalog.All["claude"], "local", "all",
+            cliInstalledByAssembly: true, removePreexistingCli: false, wipeConfigAndAuth: false, CancellationToken.None);
+
+        Assert.True(result.Succeeded, result.ErrorDetail);
+        Assert.False(Directory.Exists(stateClaudeLink));
+        Assert.Null(new DirectoryInfo(stateClaudeLink).LinkTarget);
+        Assert.True(File.Exists(docFile), "Uninstalling symlinked state dir must unlink symlink only, never delete target directory.");
+        Assert.Equal("keep-me", File.ReadAllText(docFile));
+        Assert.True(File.Exists(redirectedFile), "Uninstalling through a symlinked ancestor dir must not delete redirected target.");
+        Assert.Equal("keep-2", File.ReadAllText(redirectedFile));
+    }
+
+    [Fact]
     public async Task Antigravity_auth_wipe_removes_real_linux_oauth_tokens_and_preserves_gemini_settings()
     {
         var home = Directory.CreateDirectory(Path.Combine(_root, "home-agy-wipe")).FullName;

@@ -6,7 +6,13 @@ using Assembly.Application.Features.Chat.Sessions;
 namespace Assembly.Application.Common.Agents;
 
 /// <summary>An adapter process and what every session on it needs: its initialize answer, and its updates by session.</summary>
-internal sealed record RunningAdapter(IAgentLink Link, InitializeResponse Init, UpdateRouter Updates, string TargetId, string RuntimeTag = "");
+internal sealed record RunningAdapter(
+    IAgentLink Link,
+    InitializeResponse Init,
+    UpdateRouter Updates,
+    string TargetId,
+    string RuntimeTag = "",
+    IReadOnlyList<string>? LaunchPaths = null);
 
 /// <summary>
 /// The one adapter process an agent's sessions share on this machine (and so one Codex app-server for every Codex
@@ -47,6 +53,8 @@ public sealed partial class SharedAdapter(IAgentLauncher launcher, string agentI
     private readonly List<Task> _stopping = [];
     // Targets that negotiated V1 and opted into V1 clientCapabilities reconnect.
     private readonly HashSet<string> _preferV1Initialize = new(StringComparer.Ordinal);
+    // Lock-free snapshot of _running + _retired updated under _gate so bundle GC always sees launch-time paths.
+    private volatile RunningAdapter[] _liveAdapters = [];
 
     /// <summary>The running adapter, started if need be, for one more session; <see cref="ReleaseAsync"/> gives it back.</summary>
     internal Task<RunningAdapter> GetAsync(StageTimes stages, CancellationToken cancellationToken) =>
@@ -116,7 +124,14 @@ public sealed partial class SharedAdapter(IAgentLauncher launcher, string agentI
                             }
                             ConfigTargetIdentity.Validate(launcher, captured.Descriptor, captured.Environment);
                             stages.Mark("initialize");
-                            running = _running = new RunningAdapter(link, init, new UpdateRouter(link.Client), captured.TargetId, runtimeTag);
+                            running = _running = new RunningAdapter(
+                                link,
+                                init,
+                                new UpdateRouter(link.Client),
+                                captured.TargetId,
+                                runtimeTag,
+                                CaptureLaunchPaths(captured.Descriptor));
+                            RefreshLiveAdaptersLocked();
                         }
                         catch { if (link is not null) await link.DisposeAsync(); throw; }
                     }
@@ -143,6 +158,7 @@ public sealed partial class SharedAdapter(IAgentLauncher launcher, string agentI
         if (_sessions > 0) _retired[running] = _sessions;
         else stopping = TrackStopLocked(running);
         _sessions = 0;
+        RefreshLiveAdaptersLocked();
         return stopping;
     }
 
@@ -231,25 +247,31 @@ public sealed partial class SharedAdapter(IAgentLauncher launcher, string agentI
 
     internal IReadOnlyList<string> ActiveBundlePaths()
     {
-        if (!_gate.Wait(0)) return [];
-        try
+        var paths = new List<string>();
+        foreach (var running in _liveAdapters)
         {
-            var paths = new List<string>();
-            void Capture(RunningAdapter? running)
-            {
-                if (running is null || running.Link.Exited.IsCompleted) return;
-                if (launcher.Agents.FirstOrDefault(a => a.Id == agentId) is { } desc)
-                {
-                    if (Path.IsPathFullyQualified(desc.Command)) paths.Add(desc.Command);
-                    foreach (var arg in desc.Args)
-                        if (Path.IsPathFullyQualified(arg)) paths.Add(arg);
-                }
-            }
-            Capture(_running);
-            foreach (var retired in _retired.Keys) Capture(retired);
-            return paths;
+            if (running.Link.Exited.IsCompleted || running.LaunchPaths is not { Count: > 0 } launchPaths)
+                continue;
+            paths.AddRange(launchPaths);
         }
-        finally { _gate.Release(); }
+        return paths;
+    }
+
+    private void RefreshLiveAdaptersLocked()
+    {
+        var list = new List<RunningAdapter>(_retired.Count + (_running is null ? 0 : 1));
+        if (_running is not null) list.Add(_running);
+        list.AddRange(_retired.Keys);
+        _liveAdapters = [.. list];
+    }
+
+    private static IReadOnlyList<string> CaptureLaunchPaths(AgentDescriptor descriptor)
+    {
+        var paths = new List<string>();
+        if (Path.IsPathFullyQualified(descriptor.Command)) paths.Add(descriptor.Command);
+        foreach (var arg in descriptor.Args)
+            if (Path.IsPathFullyQualified(arg)) paths.Add(arg);
+        return paths;
     }
 
     internal async Task ReleaseWarmAsync(RunningAdapter expected, string? nativeId)
@@ -262,11 +284,12 @@ public sealed partial class SharedAdapter(IAgentLauncher launcher, string agentI
             if (_retired.TryGetValue(expected, out var count))
             {
                 if (count > 1) _retired[expected] = count - 1;
-                else { _retired.Remove(expected); stopping = TrackStopLocked(expected); }
+                else { _retired.Remove(expected); RefreshLiveAdaptersLocked(); stopping = TrackStopLocked(expected); }
             }
             else if (_running == expected && --_sessions == 0)
             {
                 _running = null;
+                RefreshLiveAdaptersLocked();
                 stopping = TrackStopLocked(expected);
             }
         }
@@ -291,6 +314,7 @@ public sealed partial class SharedAdapter(IAgentLauncher launcher, string agentI
                 else
                 {
                     _retired.Remove(running);
+                    RefreshLiveAdaptersLocked();
                     _stopping.RemoveAll(task => task.IsCompleted);
                     _stopping.Add(stopping = EndAsync(running));
                 }
@@ -382,7 +406,10 @@ public sealed partial class SharedAdapter(IAgentLauncher launcher, string agentI
     private async Task StopAsync()
     {
         if (Interlocked.Exchange(ref _running, null) is { } running)
+        {
+            RefreshLiveAdaptersLocked();
             await EndAsync(running);
+        }
     }
 
     // Disposes the link, which completes its updates and so ends the router's pump, and waits up to the close limit
@@ -418,6 +445,7 @@ public sealed partial class SharedAdapter(IAgentLauncher launcher, string agentI
             foreach (var retired in _retired.Keys)
                 await EndAsync(retired);
             _retired.Clear();
+            RefreshLiveAdaptersLocked();
             stopping = _stopping.ToArray();
             _closing.Clear();
             _detached.Clear();
