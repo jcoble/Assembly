@@ -75,6 +75,15 @@ public sealed class ProviderReviewFixesTests : IDisposable
 
         var mergedPreexisting = ProviderProvisioningService.ResolveCliOwnershipAfterSuccess(null, false, "/usr/local/bin/claude", "homebrew");
         Assert.False(mergedPreexisting.InstalledByAssembly);
+
+        // Switching to a different pre-existing standalone binary path B must NOT inherit Assembly ownership from path A.
+        var mergedSwitchedPath = ProviderProvisioningService.ResolveCliOwnershipAfterSuccess(remoteExisting, false, "/home/u/custom/claude", "standalone");
+        Assert.False(mergedSwitchedPath.InstalledByAssembly);
+        Assert.Equal("/home/u/custom/claude", mergedSwitchedPath.Path);
+
+        // Switching manager (e.g., native -> npm) at the same or different path must also drop stale ownership.
+        var mergedSwitchedManager = ProviderProvisioningService.ResolveCliOwnershipAfterSuccess(remoteExisting, false, "/home/u/.local/bin/claude", "npm");
+        Assert.False(mergedSwitchedManager.InstalledByAssembly);
     }
 
     [Fact]

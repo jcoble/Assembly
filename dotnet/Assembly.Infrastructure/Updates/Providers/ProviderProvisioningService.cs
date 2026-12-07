@@ -433,7 +433,8 @@ internal sealed partial class ProviderProvisioningService(
         string? cliManager)
     {
         var preserveOwned = existing is { InstalledByAssembly: true } &&
-                            !string.Equals(cliManager, "homebrew", StringComparison.Ordinal);
+                            !string.IsNullOrEmpty(cliPath) &&
+                            LocalProviderDetector.EvaluateCliOwnership(existing, "installed", cliPath, cliManager) == true;
         return new CliOwnershipRecord(
             cliInstalledByAssembly || preserveOwned,
             cliPath ?? existing?.Path,
