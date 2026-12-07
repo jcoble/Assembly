@@ -5,7 +5,11 @@
 <script lang="ts">
   import LogIn from '@lucide/svelte/icons/log-in';
   import X from '@lucide/svelte/icons/x';
-  import type { UnifiedProviderEntry, UnifiedProviderHost } from '@/pages/settings';
+  import {
+    findProxyEligibleFailedHost,
+    type UnifiedProviderEntry,
+    type UnifiedProviderHost
+  } from '@/pages/settings';
   import { Button } from '@/shared/ui/button';
   import { ProviderIcon } from '@/shared/ui/provider-icon';
 
@@ -34,6 +38,7 @@
   }: Props = $props();
 
   const signInHost = $derived(entry.needsSignInHost ?? entry.defaultSignInHost);
+  const proxyFailedHost = $derived(findProxyEligibleFailedHost(entry));
   const needsAuth = $derived(
     entry.provisioned &&
       entry.enabled &&
@@ -102,13 +107,24 @@
         Use
       </Button>
     {:else if entry.brokenAction && entry.headerCta}
+      {@const cta = entry.headerCta}
       <Button
-        variant={entry.headerCta.kind === 'reset_custom_path' ? 'secondary' : 'destructive'}
+        variant={cta.kind === 'update_component'
+          ? 'default'
+          : cta.kind === 'reset_custom_path' || cta.kind === 'enable_proxy' || cta.kind === 'region_help'
+            ? 'secondary'
+            : 'destructive'}
         size="xs"
         disabled={busy}
         onclick={() => onQuickRepair(entry)}
       >
-        Repair
+        {cta.kind === 'update_component'
+          ? 'Update'
+          : cta.kind === 'enable_proxy'
+            ? 'US Proxy'
+            : cta.kind === 'region_help'
+              ? 'Re-check'
+              : 'Repair'}
       </Button>
     {:else if needsAuth && signInHost?.engineMachine && signInHost.entityId}
       <Button
@@ -137,7 +153,7 @@
         {entry.aggregateOp.errorDetail || entry.aggregateOp.stepText}
       </span>
       <div class="flex flex-wrap items-center justify-end gap-1.5">
-        {#if entry.aggregateOp.recoveryAction === 'enable_proxy'}
+        {#if proxyFailedHost}
           <Button variant="secondary" size="xs" onclick={onOpenSettings}>
             US Proxy
           </Button>

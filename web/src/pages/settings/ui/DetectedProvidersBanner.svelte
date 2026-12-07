@@ -13,6 +13,8 @@
   import { Button } from '@/shared/ui/button';
   import { Chip } from '@/shared/ui/chip';
   import { ProviderIcon } from '@/shared/ui/provider-icon';
+  import { evaluateDetectAdoptSettlement } from '../model/detectedBannerSettlement';
+  import { isDetectionCliOutdated } from '../model/unifiedProviderHelpers';
   import type { UnifiedProviderEntry } from '../model/unifiedProviders';
 
   interface Props {
@@ -29,6 +31,7 @@
   let submitting = $state(false);
   let submitError = $state('');
   let batchSubmittedIds = $state<string[]>([]);
+  let pendingAdopt = $state<{ providerIds: string[]; opIds: string[] } | null>(null);
 
   const detectedEntries = $derived(
     providers.filter((entry) => !entry.provisioned && !entry.installing && entry.hasDetectedHost)
@@ -70,6 +73,29 @@
     });
   });
 
+  // Settle adoption before dismissing the banner so failed/cancelled ops stay visible with errors.
+  $effect(() => {
+    const active = pendingAdopt;
+    if (!active) return;
+    const settlement = evaluateDetectAdoptSettlement({
+      pendingProviderIds: active.providerIds,
+      pendingOpIds: active.opIds,
+      providers,
+      opsById: providerOpsStore.opsById
+    });
+    if (settlement.status === 'succeeded') {
+      untrack(() => {
+        pendingAdopt = null;
+        providerOpsStore.dismissDetectBanner();
+      });
+    } else if (settlement.status === 'failed') {
+      untrack(() => {
+        pendingAdopt = null;
+        submitError = settlement.errorMessage;
+      });
+    }
+  });
+
   const selectedIds = $derived(
     detectedEntries.filter((entry) => selectedMap[entry.id] !== false).map((entry) => entry.id)
   );
@@ -97,23 +123,41 @@
     const signal = scope.next();
     submitting = true;
     submitError = '';
+    pendingAdopt = null;
     const chosen = [...selectedIds];
+    const startedOpIds: string[] = [];
     try {
       if (chosen.length > 1) {
         batchSubmittedIds = chosen;
       }
       for (const providerId of chosen) {
         if (signal.aborted) return;
-        await providerOpsStore.provision(
+        const reply = await providerOpsStore.provision(
           { provider: providerId, provisioned: true, updateOutdated },
           { signal, autoOpenSignIn: chosen.length === 1 }
         );
+        for (const op of reply.operations ?? []) {
+          if (op?.opId) startedOpIds.push(op.opId);
+        }
       }
       if (!signal.aborted) {
-        providerOpsStore.dismissDetectBanner();
+        const immediate = evaluateDetectAdoptSettlement({
+          pendingProviderIds: chosen,
+          pendingOpIds: startedOpIds,
+          providers,
+          opsById: providerOpsStore.opsById
+        });
+        if (immediate.status === 'succeeded') {
+          providerOpsStore.dismissDetectBanner();
+        } else if (immediate.status === 'failed') {
+          submitError = immediate.errorMessage;
+        } else if (immediate.status === 'pending') {
+          pendingAdopt = { providerIds: chosen, opIds: startedOpIds };
+        }
       }
     } catch (error) {
       if (!signal.aborted && !isSocketAbort(error)) {
+        pendingAdopt = null;
         submitError = presentError(error).summary;
       }
     } finally {
@@ -154,7 +198,7 @@
       {#each detectedEntries as entry (entry.id)}
         {@const localHost = entry.hosts.find((h) => h.isLocal) ?? entry.hosts[0]}
         {@const det = localHost?.detection}
-        {@const outdated = Boolean(det?.cliStatus === 'outdated' && det.latestVersion)}
+        {@const outdated = isDetectionCliOutdated(det)}
         <label
           class="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-white/10 bg-black/25 px-3 py-2"
         >
@@ -232,6 +276,15 @@
         </Button>
       </div>
     </div>
+  </div>
+{:else if submitError && !providerOpsStore.detectBannerDismissed}
+  <div
+    class="flex items-center justify-between gap-3 rounded-xl border border-rose-500/35 bg-rose-500/10 px-4 py-2.5 text-[12px]"
+    role="alert"
+    data-testid="detected-providers-error"
+  >
+    <span class="text-rose-200">{submitError}</span>
+    <Button variant="ghost" size="xs" onclick={() => (submitError = '')}>Dismiss</Button>
   </div>
 {/if}
 

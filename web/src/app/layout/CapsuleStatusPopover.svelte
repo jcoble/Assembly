@@ -13,10 +13,14 @@
   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import Server from '@lucide/svelte/icons/server';
   import { isMachineConnected, machineDirectoryStore, type MachineSummary } from '@/entities/machine';
-  import { providerOpsStore } from '@/entities/provider';
+  import { providerDirectoryStore, providerOpsStore } from '@/entities/provider';
   import { providerSignInModalStore } from '@/features/provider-auth';
   import { addMachineModalStore } from '@/features/remote-connections';
-  import type { UnifiedProviderEntry, UnifiedProviderHost } from '@/pages/settings';
+  import {
+    executeProviderHeaderCta,
+    type UnifiedProviderEntry,
+    type UnifiedProviderHost
+  } from '@/pages/settings';
   import {
     checkLocalDesktopUpdate,
     checkMachineUpdates,
@@ -44,7 +48,13 @@
   let { capsule, providers, onClose }: Props = $props();
 
   const scope = createAbortScope();
-  $effect(() => untrack(() => () => scope.dispose()));
+  let disposed = false;
+  $effect(() =>
+    untrack(() => () => {
+      disposed = true;
+      scope.dispose();
+    })
+  );
 
   let activeTab = $state<'setup' | 'status'>('status');
   let tabInitialized = false;
@@ -152,49 +162,49 @@
   async function handleQuickUse(entry: UnifiedProviderEntry): Promise<void> {
     if (busyKey !== null) return;
     const key = `use:${entry.id}`;
-    const signal = scope.next();
     busyKey = key;
     errorMessage = '';
     try {
+      // Do not bind to popover unmount AbortSignal so closing the popover never cancels adoption mid-flight.
       await providerOpsStore.provision(
         { provider: entry.id, provisioned: true },
-        { signal, autoOpenSignIn: true }
+        { autoOpenSignIn: true }
       );
     } catch (error) {
-      if (!signal.aborted && !isSocketAbort(error)) {
+      if (!disposed && !isSocketAbort(error)) {
         errorMessage = presentError(error).summary;
       }
     } finally {
-      if (busyKey === key) busyKey = null;
+      if (!disposed && busyKey === key) busyKey = null;
     }
   }
 
   async function handleQuickRepair(entry: UnifiedProviderEntry): Promise<void> {
     const cta = entry.headerCta;
     if (!cta || busyKey !== null) return;
+    if (cta.kind === 'enable_proxy') {
+      onClose();
+      workbenchNavigationStore.openFullFrame('settings', 'plugins');
+      return;
+    }
     const key = `repair:${entry.id}`;
     const signal = scope.next();
     busyKey = key;
+    statusMessage = '';
     errorMessage = '';
     try {
-      if (cta.kind === 'reset_custom_path') {
-        await providerOpsStore.install(
-          { machine: cta.machineName, provider: entry.id, resetCustomPath: true },
-          { signal }
-        );
-      } else if (cta.kind === 'repair') {
-        await providerOpsStore.install(
-          {
-            machine: cta.machineName,
-            provider: entry.id,
-            component: cta.component,
-            forceRepair: true
-          },
-          { signal }
-        );
-      } else if (cta.kind === 'enable_proxy') {
-        onClose();
-        workbenchNavigationStore.openFullFrame('settings', 'plugins');
+      const outcome = await executeProviderHeaderCta(
+        entry,
+        {
+          install: (a, o) => providerOpsStore.install(a, o),
+          updateComponent: (a, o) => providerOpsStore.updateComponent(a, o),
+          detectNow: (m, p, o) => providerOpsStore.detectNow(m, p, o),
+          checkProvider: (a) => providerDirectoryStore.checkProvider(a)
+        },
+        signal
+      );
+      if (!signal.aborted && outcome.handled && outcome.statusNote) {
+        statusMessage = outcome.statusNote;
       }
     } catch (error) {
       if (!signal.aborted && !isSocketAbort(error)) {
@@ -429,7 +439,7 @@
                 onOpenSignIn={openSignIn}
                 onOpenSettings={() => {
                   onClose();
-                  workbenchNavigationStore.openFullFrame('settings', 'connections');
+                  workbenchNavigationStore.openFullFrame('settings', 'plugins');
                 }}
               />
             {/each}

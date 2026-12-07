@@ -16,12 +16,11 @@ import type {
 import { getLocalMachineLabel } from '../../../shared/lib/localMachineLabel.ts';
 import {
   buildAggregateOp,
-  buildHeaderCtaAndSummary,
   classifyHost,
   hostOpRunning,
-  isHostInstalledState,
-  isHostPausedInPolicy
+  isHostInstalledState
 } from './unifiedProviderHelpers.ts';
+import { buildHeaderCtaAndSummary, isHostPausedInPolicy } from './unifiedProviderSummary.ts';
 
 export type ProviderHostState =
   | 'signed_in'
@@ -53,7 +52,14 @@ export type ProviderHeaderCta =
       component: 'cli' | 'adapter' | 'all';
       tone: 'bad' | 'attention';
     }
+  | {
+      kind: 'update_component';
+      label: string;
+      machineName: string;
+      component: 'cli' | 'adapter' | 'all';
+    }
   | { kind: 'enable_proxy'; label: string; machineName: string }
+  | { kind: 'region_help'; label: string; machineName: string; isLocal: boolean }
   | { kind: 'set_api_key'; label: string; host: UnifiedProviderHost }
   | { kind: 'signin'; label: string; host: UnifiedProviderHost; primary: boolean }
   | { kind: 'install_remote'; label: string; missingMachines: string[] };
@@ -128,6 +134,8 @@ export interface UnifiedProviderEntry {
   estimatedDownloadMb: number | null;
   keptConfigNote: string | null;
   cliBinaryName: string | null;
+  homebrewCask: string | null;
+  supportsHomebrew: boolean;
   enabled: boolean;
   summaryText: string;
   summaryTone: UnifiedProviderTone;
@@ -519,6 +527,8 @@ export function buildUnifiedProviders(input: UnifiedProvidersInput): UnifiedProv
         estimatedDownloadMb: recipe?.estimatedDownloadMb ?? null,
         keptConfigNote: recipe?.keptConfigNote ?? null,
         cliBinaryName: recipe?.cliBinaryName ?? null,
+        homebrewCask: recipe?.homebrewCask ?? null,
+        supportsHomebrew: recipe?.supportsHomebrew ?? true,
         enabled,
         summaryText,
         summaryTone,

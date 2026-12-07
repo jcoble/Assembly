@@ -1,4 +1,5 @@
 import type { MachineSummary } from '@/entities/machine';
+import type { SshHostDto } from '@/shared/api';
 import { isMachineConnected } from '../../../entities/machine/model/machineSummary.ts';
 
 export const DEFAULT_REMOTE_PORT = '9797';
@@ -22,6 +23,7 @@ export interface ExistingRemoteMachine {
   name: string;
   ssh?: string | null;
   port?: number | null;
+  tokenFile?: string | null;
 }
 
 export type SaveMachineArgsResult =
@@ -252,4 +254,35 @@ export function remoteUpdateButtonLabel(machine: MachineSummary): string {
   if (hasBackend && hasTools) return 'Update all';
   if (hasBackend) return 'Update backend';
   return 'Update tools';
+}
+
+export function filterSshHostSuggestions(
+  hosts: readonly SshHostDto[],
+  queryText: string,
+  limit = 9
+): SshHostDto[] {
+  const query = queryText.trim().toLowerCase();
+  const matched = query
+    ? hosts.filter(
+        (entry) =>
+          entry.host.toLowerCase().includes(query) ||
+          (entry.hostName ?? '').toLowerCase().includes(query)
+      )
+    : [...hosts];
+  return matched.slice(0, limit);
+}
+
+export function createInitialAddMachineDraft(
+  editingName: string | null,
+  existing: ExistingRemoteMachine | null
+): RemoteMachineDraft {
+  if (editingName) {
+    return {
+      name: editingName,
+      ssh: existing?.ssh ?? '',
+      port: existing?.port ? String(existing.port) : '',
+      tokenFile: existing?.tokenFile ?? ''
+    };
+  }
+  return { name: '', ssh: '', port: '', tokenFile: '' };
 }

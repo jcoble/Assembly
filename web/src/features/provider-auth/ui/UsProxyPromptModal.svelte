@@ -96,7 +96,9 @@
       }
       const sessionId = target.sessionId;
       usProxyPromptModalStore.close();
-      retryRegionBlockedPrompt(sessionId);
+      if (sessionId) {
+        retryRegionBlockedPrompt(sessionId);
+      }
     } catch (error) {
       if (!signal.aborted && !isSocketAbort(error)) {
         errorText = presentError(error).summary;
@@ -108,7 +110,7 @@
 
   function handleOpenSettings(): void {
     usProxyPromptModalStore.close();
-    workbenchNavigationStore.openFullFrame('settings', 'providers');
+    workbenchNavigationStore.openFullFrame('settings', 'plugins');
   }
 </script>
 
@@ -124,7 +126,11 @@
         <div class="flex items-center gap-2.5">
           <ProviderIcon icon={target.icon} size={16} />
           <div class="flex flex-col">
-            <Dialog.Title>Route {target.providerName} through this computer?</Dialog.Title>
+            <Dialog.Title>
+              {canEnableProxy
+                ? `Route ${target.providerName} through this computer?`
+                : `${target.providerName} isn’t available in this region`}
+            </Dialog.Title>
             <Dialog.Description>{target.machineLabel} · Regional access blocked</Dialog.Description>
           </div>
         </div>

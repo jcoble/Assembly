@@ -10,6 +10,11 @@
   import { createAbortScope, presentError } from '@/shared/lib';
   import { Button } from '@/shared/ui/button';
   import { Chip } from '@/shared/ui/chip';
+  import {
+    describeCliComponentSubtext,
+    hasNewerComponentVersion,
+    isExternalCliManager
+  } from '../model/providerComponentsModel';
   import type { UnifiedProviderEntry, UnifiedProviderHost } from '../model/unifiedProviders';
 
   interface Props {
@@ -26,9 +31,7 @@
   let statusNote = $state('');
   let errorNote = $state('');
 
-  const isHomebrewManaged = $derived(
-    (host.manager ?? '').toLowerCase() === 'homebrew' || (host.manager ?? '').toLowerCase() === 'system'
-  );
+  const isHomebrewManaged = $derived(isExternalCliManager(host.manager));
   const displayManager = $derived.by(() => {
     const mgr = (host.manager ?? '').trim();
     if (!mgr || mgr.toLowerCase() === 'unknown') return null;
@@ -41,11 +44,12 @@
     host.state === 'cli_missing' || host.detection?.cliStatus === 'missing'
   );
   const adapterHasUpdate = $derived(
-    Boolean(host.latestAdapterVersion && host.adapterVersion && host.latestAdapterVersion !== host.adapterVersion)
+    hasNewerComponentVersion(host.latestAdapterVersion, host.adapterVersion)
   );
   const cliHasUpdate = $derived(
-    Boolean(host.latestCliVersion && host.cliVersion && host.latestCliVersion !== host.cliVersion)
+    hasNewerComponentVersion(host.latestCliVersion, host.cliVersion)
   );
+  const cliSubtext = $derived(describeCliComponentSubtext(entry, host));
 
   async function handleCheck(): Promise<void> {
     if (busyKey !== null) return;
@@ -178,11 +182,7 @@
             {/if}
           </div>
           <span class="font-mono text-[11.5px] text-[var(--color-text-3)]">
-            {#if isHomebrewManaged}
-              Managed via Homebrew — run brew upgrade {entry.cliBinaryName ?? entry.id}
-            {:else}
-              {host.cliPath || 'Auto-detected on PATH'}
-            {/if}
+            {cliSubtext}
           </span>
         </div>
 
@@ -229,11 +229,7 @@
             {/if}
           </div>
           <span class="font-mono text-[11.5px] text-[var(--color-text-3)]">
-            {#if isHomebrewManaged}
-              Managed via Homebrew — run brew upgrade {entry.cliBinaryName ?? entry.id}
-            {:else}
-              {host.cliPath || 'Built-in ACP runtime'}
-            {/if}
+            {cliSubtext}
           </span>
         </div>
 

@@ -48,3 +48,15 @@ export {
   type UnifiedProvidersInput,
   type UnifiedProviderTone
 } from './model/unifiedProviders';
+export {
+  executeProviderHeaderCta,
+  findProxyEligibleFailedHost,
+  isHostSignedIn,
+  regionBlockedGuidance,
+  signOutProviderHosts,
+  signedInHostsForEntry,
+  type ProviderCtaExecutionResult,
+  type ProviderHeaderCtaTransport,
+  type ProviderSignOutTransport,
+  type RegionBlockedGuidance
+} from './model/providerHostActions';

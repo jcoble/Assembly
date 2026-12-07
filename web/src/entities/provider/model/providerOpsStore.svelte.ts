@@ -221,30 +221,41 @@ class ProviderOpsStore {
     if (options.autoOpenSignIn) {
       this.pendingAutoSignInProvider = args.provider;
     }
-    const reply = await provisionProvider(args, { signal });
-    if (signal.aborted) return reply;
-    this.#snapshot = applyProvisionPolicyToSnapshot(
-      this.#snapshot,
-      args.provider,
-      args.provisioned,
-      reply.policy
-    );
-    if (reply.operations && reply.operations.length > 0) {
-      this.#snapshot = upsertOpsToSnapshot(this.#snapshot, reply.operations);
-    }
-    const anyOpStillActive = Boolean(
-      reply.operations?.some((op) => isOpActive(this.#snapshot.opsById[op.opId] ?? op))
-    );
-    if (!args.provisioned || !anyOpStillActive) {
-      await Promise.all([
-        this.loadCatalog({ signal }),
-        providerDirectoryStore.refreshAgents('')
-      ]);
-      if (!signal.aborted) {
-        notifyProvidersChanged();
+    try {
+      const reply = await provisionProvider(args, { signal });
+      if (signal.aborted) return reply;
+      this.#snapshot = applyProvisionPolicyToSnapshot(
+        this.#snapshot,
+        args.provider,
+        args.provisioned,
+        reply.policy
+      );
+      if (reply.operations && reply.operations.length > 0) {
+        this.#snapshot = upsertOpsToSnapshot(this.#snapshot, reply.operations);
       }
+      const anyOpStillActive = Boolean(
+        reply.operations?.some((op) => isOpActive(this.#snapshot.opsById[op.opId] ?? op))
+      );
+      if (!args.provisioned || !anyOpStillActive) {
+        await Promise.all([
+          this.loadCatalog({ signal }),
+          providerDirectoryStore.refreshAgents('')
+        ]);
+        if (!signal.aborted) {
+          notifyProvidersChanged();
+        }
+      }
+      return reply;
+    } catch (error) {
+      if (
+        options.autoOpenSignIn &&
+        !this.isProvisioned(args.provider) &&
+        !this.activeOps.some((op) => op.provider === args.provider)
+      ) {
+        this.clearPendingAutoSignIn(args.provider);
+      }
+      throw error;
     }
-    return reply;
   }
 
   async install(

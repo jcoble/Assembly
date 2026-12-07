@@ -29,6 +29,7 @@ export {
   toEpochMs
 } from './relativeTime.ts';
 export { presentError, type PresentedError } from './errorPresentation';
+export { compareSemver, isVersionNewer, parseSemver, type ParsedSemver } from './semver.ts';
 export {
   encodeRemoteWorkspacePath,
   isRemoteWorkspacePath,

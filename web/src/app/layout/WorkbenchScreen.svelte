@@ -8,6 +8,7 @@
     type ProjectSetupCreated,
     type ProjectSetupRequest
   } from '@/entities/project';
+  import { providerOpsStore } from '@/entities/provider';
   import {
     sessionDirectoryStore,
     sessionInspectedTargetStore,
@@ -16,7 +17,11 @@
   import { workflowRunStore } from '@/entities/workflow-run';
   import { createSessionOverrideInvalidator } from '@/features/other-project-picker';
   import { ProjectSetupDialog } from '@/features/project-setup';
-  import { ProviderSignInModal, UsProxyPromptModal } from '@/features/provider-auth';
+  import {
+    ProviderSignInModal,
+    UsProxyPromptModal,
+    providerSignInModalStore
+  } from '@/features/provider-auth';
   import {
     AddMachineModal,
     RemoteConnections,
@@ -47,6 +52,7 @@
   import { workbenchNavigationStore } from '@/shared/routing';
   import { SplitSash } from '@/shared/ui/split-sash';
   import { workbenchLayoutStore } from './workbenchLayoutStore.svelte';
+  import { resolveCurrentPendingAutoSignIn } from './pendingAutoSignInBridge';
   import WorkbenchRightPanel from './WorkbenchRightPanel.svelte';
   import WorkbenchStatusStrip from './WorkbenchStatusStrip.svelte';
   import WorkbenchTopBar from './WorkbenchTopBar.svelte';
@@ -229,6 +235,19 @@
     untrack(() => {
       projectSetupRequestStore.syncFullFrameScreen(screen);
     });
+  });
+
+  // Globally consume pending auto-sign-in so Capsule `Use <Provider>` works even with Settings closed.
+  $effect(() => {
+    const resolution = resolveCurrentPendingAutoSignIn();
+    if (resolution.kind === 'clear') {
+      untrack(() => providerOpsStore.clearPendingAutoSignIn(resolution.provider));
+    } else if (resolution.kind === 'open') {
+      untrack(() => {
+        providerOpsStore.clearPendingAutoSignIn(resolution.provider);
+        providerSignInModalStore.open(resolution.target);
+      });
+    }
   });
 
   function startSessionForProject(projectId: string): void {

@@ -113,6 +113,8 @@ export interface ProviderCatalogRecipeDto {
   adapterKind?: 'node_bundle_acp' | 'builtin_cli' | string;
   adapterName?: string | null;
   cliBinaryName?: string | null;
+  homebrewCask?: string | null;
+  supportsHomebrew?: boolean | null;
   supportsProxy?: boolean;
   estimatedDownloadMb?: number | null;
   installSummary?: string | null;

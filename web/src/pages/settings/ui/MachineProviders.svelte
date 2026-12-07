@@ -290,6 +290,7 @@
         {#if engineMachine}
           <ProviderRuntimeSection
             machine={engineMachine}
+            detectMachine={isLocal ? '' : (machine?.name ?? '')}
             provider={selectedRow.id}
             providerName={selectedRow.name}
           />

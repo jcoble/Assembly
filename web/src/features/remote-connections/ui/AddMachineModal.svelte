@@ -14,6 +14,7 @@
   import Terminal from '@lucide/svelte/icons/terminal';
   import { isMachineConnected, machineDirectoryStore } from '@/entities/machine';
   import {
+    cancelMachineUpdates,
     connectMachine,
     fetchSshHosts,
     installMachineUpdate,
@@ -30,11 +31,18 @@
   import * as Dialog from '@/shared/ui/dialog';
   import { Input } from '@/shared/ui/input';
   import { WorkingSpinner } from '@/shared/ui/working-spinner';
+  import {
+    cleanupCancelledAddMachine,
+    executeSaveAndConnectMachine,
+    resolveAddMachineCancelCleanup
+  } from '../model/addMachineCancelCleanup';
   import { addMachineModalStore } from '../model/addMachineModalStore.svelte';
   import {
     buildSaveMachineArgs,
+    createInitialAddMachineDraft,
     DEFAULT_REMOTE_PORT,
     DEFAULT_REMOTE_TOKEN_FILE,
+    filterSshHostSuggestions,
     type RemoteMachineDraft
   } from '../model/remoteMachineEdits';
 
@@ -54,6 +62,7 @@
   let installingNow = $state(false);
   let nameEditedManually = $state(false);
   let savedMachineName = $state<string | null>(null);
+  let inFlightNewMachineName = $state<string | null>(null);
   let hostNotInstalled = $state<{ machineName: string; ssh: string; detail: string } | null>(null);
   let statusMessage = $state('');
   let errorMessage = $state('');
@@ -74,17 +83,7 @@
     machineDirectoryStore.list.filter((m) => !m.local && m.kind !== 'local' && Boolean(m.name))
   );
 
-  const filteredHosts = $derived.by(() => {
-    const query = draft.ssh.trim().toLowerCase();
-    const list = query
-      ? sshHosts.filter(
-          (entry) =>
-            entry.host.toLowerCase().includes(query) ||
-            (entry.hostName ?? '').toLowerCase().includes(query)
-        )
-      : sshHosts;
-    return list.slice(0, 9);
-  });
+  const filteredHosts = $derived(filterSshHostSuggestions(sshHosts, draft.ssh));
 
   function cancelPendingOperations(): void {
     sessionGeneration += 1;
@@ -102,11 +101,23 @@
     hostNotInstalled = null;
   }
 
-  function closeModal(): void {
+  function finishAndCloseModal(): void {
     cancelPendingOperations();
     savedMachineName = null;
+    inFlightNewMachineName = null;
     nameEditedManually = false;
     addMachineModalStore.close();
+  }
+
+  function cancelAndCloseModal(): void {
+    const cleanupPlan = resolveAddMachineCancelCleanup({
+      editingName,
+      installingNow,
+      savedMachineName,
+      inFlightNewMachineName
+    });
+    finishAndCloseModal();
+    void cleanupCancelledAddMachine(cleanupPlan, { cancelMachineUpdates, removeMachine });
   }
 
   $effect(() => {
@@ -116,24 +127,17 @@
       cancelPendingOperations();
       resolvedTarget = null;
       savedMachineName = null;
+      inFlightNewMachineName = null;
       nameEditedManually = false;
       if (!isOpen) {
         dropdownOpen = false;
         return;
       }
       showAdvanced = false;
-      if (edit) {
-        const existing = machineDirectoryStore.getByName(edit);
-        draft = {
-          name: edit,
-          ssh: existing?.ssh ?? '',
-          port: existing?.port ? String(existing.port) : '',
-          tokenFile: existing?.tokenFile ?? ''
-        };
-        dropdownOpen = false;
-      } else {
-        draft = { name: '', ssh: '', port: '', tokenFile: '' };
-        dropdownOpen = true;
+      const existing = edit ? (machineDirectoryStore.getByName(edit) ?? null) : null;
+      draft = createInitialAddMachineDraft(edit, existing);
+      dropdownOpen = !edit;
+      if (!edit) {
         void loadSshHosts(sessionGeneration);
       }
     });
@@ -221,50 +225,52 @@
     const wasNew = !boundName;
     saving = true;
     const savedName = validated.args.name;
+    if (wasNew) {
+      inFlightNewMachineName = savedName;
+    }
     try {
-      await saveMachine(validated.args, { signal });
-      if (signal.aborted || generation !== sessionGeneration) return;
-      if (connectAfter) {
-        statusMessage = `Connecting to ${savedName}…`;
-        const res = await connectMachine(savedName, { signal });
-        if (signal.aborted || generation !== sessionGeneration) return;
-        if (!isMachineConnected(res)) {
-          statusMessage = '';
-          if (res.reasonCode === 'host_not_installed') {
-            savedMachineName = savedName;
-            hostNotInstalled = {
-              machineName: savedName,
-              ssh: validated.args.ssh,
-              detail:
-                res.reason ||
-                `SSH connected to ${validated.args.ssh}, but Assembly host isn't installed there yet.`
-            };
-            return;
-          }
-          if (wasNew) {
-            let rolledBack = false;
-            try {
-              await removeMachine(savedName, { signal });
-              rolledBack = true;
-            } catch {
-              // Best-effort rollback of brand-new unreachable entry; bind to savedName if remove failed.
-              savedMachineName = savedName;
+      const outcome = await executeSaveAndConnectMachine(
+        {
+          args: validated.args,
+          connectAfter,
+          wasNew,
+          existingSavedMachineName: savedMachineName,
+          signal,
+          onConnecting: (name) => {
+            if (!signal.aborted && generation === sessionGeneration) {
+              statusMessage = `Connecting to ${name}…`;
             }
-            if (signal.aborted || generation !== sessionGeneration) return;
-            errorMessage = rolledBack
-              ? `Couldn't connect to ${validated.args.ssh}: ${res.reason || 'SSH unreachable'}. Nothing was saved — check the host or use Save only.`
-              : `Saved as ${savedName}, but couldn't connect yet: ${res.reason || 'SSH unreachable'}`;
-          } else {
-            errorMessage = `Saved ${savedName}, but couldn't connect yet: ${res.reason || 'Offline'}`;
           }
-          return;
+        },
+        {
+          saveMachine,
+          connectMachine,
+          removeMachine,
+          isMachineConnected,
+          presentErrorSummary: (error) => presentError(error).summary,
+          isAbort: isSocketAbort
         }
+      );
+      if (signal.aborted || generation !== sessionGeneration || outcome.status === 'aborted') {
+        return;
       }
-      closeModal();
-    } catch (error) {
-      if (!signal.aborted && generation === sessionGeneration && !isSocketAbort(error)) {
-        errorMessage = presentError(error).summary;
+      inFlightNewMachineName = null;
+      if (outcome.status === 'connected') {
+        finishAndCloseModal();
+        return;
       }
+      statusMessage = '';
+      if (outcome.status === 'host_not_installed') {
+        savedMachineName = outcome.machineName;
+        hostNotInstalled = {
+          machineName: outcome.machineName,
+          ssh: outcome.ssh,
+          detail: outcome.detail
+        };
+        return;
+      }
+      savedMachineName = outcome.savedMachineName;
+      errorMessage = outcome.errorMessage;
     } finally {
       if (!signal.aborted && generation === sessionGeneration) {
         saving = false;
@@ -283,7 +289,7 @@
     try {
       await installMachineUpdate(targetName, { signal });
       if (signal.aborted || generation !== sessionGeneration) return;
-      closeModal();
+      finishAndCloseModal();
       workbenchNavigationStore.openFullFrame('settings', 'connections');
     } catch (error) {
       if (!signal.aborted && generation === sessionGeneration && !isSocketAbort(error)) {
@@ -312,7 +318,7 @@
   }
 
   function handleOpenChange(next: boolean): void {
-    if (!next) closeModal();
+    if (!next) cancelAndCloseModal();
   }
 </script>
 
@@ -515,7 +521,7 @@
               variant="ghost"
               size="xs"
               disabled={installingNow}
-              onclick={closeModal}
+              onclick={finishAndCloseModal}
             >
               Later
             </Button>
@@ -551,8 +557,8 @@
           type="button"
           variant="ghost"
           size="sm"
-          disabled={installingNow}
-          onclick={closeModal}
+          onclick={cancelAndCloseModal}
+          data-testid="cancel-add-machine-btn"
         >
           Cancel
         </Button>

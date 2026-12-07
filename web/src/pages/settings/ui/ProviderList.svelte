@@ -9,7 +9,6 @@
   import Plus from '@lucide/svelte/icons/plus';
   import { isMachineConnected, machineDirectoryStore } from '@/entities/machine';
   import { providerDirectoryStore, providerOpsStore } from '@/entities/provider';
-  import { providerSignInModalStore } from '@/features/provider-auth';
   import {
     fetchInstalledTools,
     isSocketAbort,
@@ -166,38 +165,6 @@
           void providerDirectoryStore.ensureChecked({ entityId, machine, record });
         });
       }
-    }
-  });
-
-  // Auto-open seamless 1-click Sign-In when a newly provisioned provider completes and needs login.
-  $effect(() => {
-    const pendingId = providerOpsStore.pendingAutoSignInProvider;
-    if (!pendingId) return;
-    const entry = providers.find((p) => p.id === pendingId);
-    if (!entry || entry.installing || !entry.provisioned) return;
-    if (entry.brokenAction || entry.aggregateOp?.error) {
-      untrack(() => providerOpsStore.clearPendingAutoSignIn(pendingId));
-      return;
-    }
-    if (entry.hosts.some((h) => h.state === 'checking')) return;
-    const signInHost = entry.needsSignInHost;
-    if (signInHost?.engineMachine && signInHost.entityId) {
-      untrack(() => {
-        providerOpsStore.clearPendingAutoSignIn(pendingId);
-        providerSignInModalStore.open({
-          machine: signInHost.engineMachine!,
-          machineLabel: signInHost.label,
-          provider: entry.id,
-          providerName: entry.name,
-          providerTargetId: signInHost.entityId!,
-          accountContext: signInHost.accountContext,
-          icon: entry.icon
-        });
-      });
-      return;
-    }
-    if (entry.hosts.some((h) => h.state === 'signed_in')) {
-      untrack(() => providerOpsStore.clearPendingAutoSignIn(pendingId));
     }
   });
 

@@ -13,17 +13,26 @@
   import Globe from '@lucide/svelte/icons/globe';
   import KeyRound from '@lucide/svelte/icons/key-round';
   import LogIn from '@lucide/svelte/icons/log-in';
+  import LogOut from '@lucide/svelte/icons/log-out';
+  import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import Wrench from '@lucide/svelte/icons/wrench';
   import { providerDirectoryStore, providerOpsStore } from '@/entities/provider';
   import { providerSignInModalStore } from '@/features/provider-auth';
-  import { isSocketAbort } from '@/shared/api';
+  import { isSocketAbort, signOutProvider } from '@/shared/api';
   import { createAbortScope, presentError } from '@/shared/lib';
+  import { notifyProvidersChanged } from '@/shared/native-host';
   import { workbenchNavigationStore } from '@/shared/routing';
   import { Button } from '@/shared/ui/button';
   import { Chip } from '@/shared/ui/chip';
   import { ProviderIcon } from '@/shared/ui/provider-icon';
   import { Switch } from '@/shared/ui/switch';
   import { WorkingSpinner } from '@/shared/ui/working-spinner';
+  import {
+    executeProviderHeaderCta,
+    findProxyEligibleFailedHost,
+    signOutProviderHosts,
+    signedInHostsForEntry
+  } from '../model/providerHostActions';
   import type {
     UnifiedProviderEntry,
     UnifiedProviderHost,
@@ -54,9 +63,14 @@
   $effect(() => untrack(() => () => scope.dispose()));
 
   let busy = $state(false);
+  let busyKind = $state<'use' | 'cta' | 'signout' | 'cancel' | 'retry' | null>(null);
   let actionError = $state('');
+  let statusNote = $state('');
   let copiedCommand = $state(false);
   let proxyFocusMachine = $state<string | null>(null);
+
+  const signedInHosts = $derived(signedInHostsForEntry(entry));
+  const proxyEligibleFailedHost = $derived(findProxyEligibleFailedHost(entry));
 
   function openProxyForMachine(machineName: string | null = null): void {
     const candidate =
@@ -69,7 +83,7 @@
       if (!expanded) onToggleExpand?.();
       return;
     }
-    workbenchNavigationStore.openFullFrame('settings', 'connections');
+    if (!expanded) onToggleExpand?.();
   }
 
   const customBadgeLabel = $derived.by(() => {
@@ -100,6 +114,7 @@
 
   async function handleToggle(next: boolean): Promise<void> {
     actionError = '';
+    statusNote = '';
     try {
       await providerDirectoryStore.setEnabled(entry.id, next);
       if (next) {
@@ -120,23 +135,53 @@
     }
   }
 
-  async function handleUseProvider(): Promise<void> {
+  async function runCardAction(
+    kind: 'use' | 'cta' | 'signout' | 'cancel' | 'retry',
+    fn: (signal: AbortSignal) => Promise<void>
+  ): Promise<void> {
     if (busy) return;
     const signal = scope.next();
     busy = true;
+    busyKind = kind;
     actionError = '';
+    statusNote = '';
     try {
-      await providerOpsStore.provision(
-        { provider: entry.id, provisioned: true },
-        { signal, autoOpenSignIn: true }
-      );
+      await fn(signal);
     } catch (error) {
       if (!signal.aborted && !isSocketAbort(error)) {
         actionError = presentError(error).summary;
       }
     } finally {
-      if (!signal.aborted) busy = false;
+      if (!signal.aborted) {
+        busy = false;
+        busyKind = null;
+      }
     }
+  }
+
+  async function handleUseProvider(): Promise<void> {
+    await runCardAction('use', async (signal) => {
+      await providerOpsStore.provision(
+        { provider: entry.id, provisioned: true },
+        { signal, autoOpenSignIn: true }
+      );
+    });
+  }
+
+  async function handleSignOutCard(): Promise<void> {
+    if (signedInHosts.length === 0) return;
+    await runCardAction('signout', async (signal) => {
+      await signOutProviderHosts(
+        entry.id,
+        signedInHosts,
+        {
+          signOutProvider,
+          detectNow: (m, p, o) => providerOpsStore.detectNow(m, p, o),
+          notifyProvidersChanged
+        },
+        signal
+      );
+    });
   }
 
   async function handleHeaderCta(): Promise<void> {
@@ -154,48 +199,27 @@
       openProxyForMachine(cta.machineName);
       return;
     }
-
-    const signal = scope.next();
-    busy = true;
-    actionError = '';
-    try {
-      if (cta.kind === 'reset_custom_path') {
-        await providerOpsStore.install(
-          { machine: cta.machineName, provider: entry.id, resetCustomPath: true },
-          { signal }
-        );
-      } else if (cta.kind === 'repair') {
-        await providerOpsStore.install(
-          {
-            machine: cta.machineName,
-            provider: entry.id,
-            component: cta.component,
-            forceRepair: true
-          },
-          { signal }
-        );
-      } else if (cta.kind === 'install_remote') {
-        for (const machine of cta.missingMachines) {
-          if (signal.aborted) return;
-          await providerOpsStore.install({ machine, provider: entry.id }, { signal });
-        }
+    await runCardAction('cta', async (signal) => {
+      const outcome = await executeProviderHeaderCta(
+        entry,
+        {
+          install: (a, o) => providerOpsStore.install(a, o),
+          updateComponent: (a, o) => providerOpsStore.updateComponent(a, o),
+          detectNow: (m, p, o) => providerOpsStore.detectNow(m, p, o),
+          checkProvider: (a) => providerDirectoryStore.checkProvider(a)
+        },
+        signal
+      );
+      if (!signal.aborted && outcome.handled && outcome.statusNote) {
+        statusNote = outcome.statusNote;
       }
-    } catch (error) {
-      if (!signal.aborted && !isSocketAbort(error)) {
-        actionError = presentError(error).summary;
-      }
-    } finally {
-      if (!signal.aborted) busy = false;
-    }
+    });
   }
 
   async function handleCancelAggregate(): Promise<void> {
     const agg = entry.aggregateOp;
-    if (!agg || !agg.cancellable || busy) return;
-    const signal = scope.next();
-    busy = true;
-    actionError = '';
-    try {
+    if (!agg || !agg.cancellable) return;
+    await runCardAction('cancel', async (signal) => {
       for (const host of entry.hosts) {
         if (host.op?.cancellable) {
           await providerOpsStore.cancelOp(
@@ -204,24 +228,14 @@
           );
         }
       }
-    } catch (error) {
-      if (!signal.aborted && !isSocketAbort(error)) {
-        actionError = presentError(error).summary;
-      }
-    } finally {
-      if (!signal.aborted) busy = false;
-    }
+    });
   }
 
   async function handleRetryFailed(forceManagedCli = false): Promise<void> {
-    if (busy) return;
     const failedMachines = entry.hosts
       .filter((h) => h.op && (h.op.state === 'failed' || h.op.state === 'blocked'))
       .map((h) => h.machineName);
-    const signal = scope.next();
-    busy = true;
-    actionError = '';
-    try {
+    await runCardAction('retry', async (signal) => {
       for (const machine of failedMachines) {
         if (signal.aborted) return;
         await providerOpsStore.install(
@@ -231,13 +245,7 @@
           { signal }
         );
       }
-    } catch (error) {
-      if (!signal.aborted && !isSocketAbort(error)) {
-        actionError = presentError(error).summary;
-      }
-    } finally {
-      if (!signal.aborted) busy = false;
-    }
+    });
   }
 
   function handleDismissFailed(): void {
@@ -307,7 +315,7 @@
           onclick={() => void handleUseProvider()}
           data-testid={`use-provider-${entry.id}`}
         >
-          {#if busy}
+          {#if busyKind === 'use'}
             <WorkingSpinner size={12} />Starting…
           {:else}
             Use {entry.name}
@@ -349,6 +357,17 @@
               <LogIn class="size-3.5" aria-hidden="true" />
               {cta.label}
             </Button>
+          {:else if cta.kind === 'update_component'}
+            <Button
+              variant="default"
+              size="sm"
+              disabled={busy}
+              onclick={() => void handleHeaderCta()}
+              data-testid={`update-cli-cta-${entry.id}`}
+            >
+              <RefreshCw class="size-3.5" aria-hidden="true" />
+              {cta.label}
+            </Button>
           {:else if cta.kind === 'repair' || cta.kind === 'reset_custom_path'}
             <Button
               variant={cta.kind === 'repair' && cta.tone === 'bad' ? 'destructive' : 'default'}
@@ -364,6 +383,17 @@
               <Globe class="size-3.5" aria-hidden="true" />
               {cta.label}
             </Button>
+          {:else if cta.kind === 'region_help'}
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={busy}
+              onclick={() => void handleHeaderCta()}
+              data-testid={`region-recheck-cta-${entry.id}`}
+            >
+              <RefreshCw class="size-3.5" aria-hidden="true" />
+              {cta.label}
+            </Button>
           {:else if cta.kind === 'install_remote'}
             <Button
               variant="secondary"
@@ -375,6 +405,21 @@
               {cta.label}
             </Button>
           {/if}
+        {:else if entry.enabled && signedInHosts.length > 0}
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={busy}
+            onclick={() => void handleSignOutCard()}
+            data-testid={`sign-out-provider-${entry.id}`}
+          >
+            {#if busyKind === 'signout'}
+              <WorkingSpinner size={12} />Signing out…
+            {:else}
+              <LogOut class="size-3.5" aria-hidden="true" />
+              Sign out
+            {/if}
+          </Button>
         {/if}
 
         <Switch
@@ -413,11 +458,11 @@
         <div class="flex flex-wrap items-center justify-between gap-2">
           <span class="text-rose-200">{agg.errorDetail || agg.stepText}</span>
           <div class="flex items-center gap-1.5">
-            {#if agg.recoveryAction === 'enable_proxy'}
+            {#if proxyEligibleFailedHost}
               <Button
                 variant="secondary"
                 size="xs"
-                onclick={() => openProxyForMachine(null)}
+                onclick={() => openProxyForMachine(proxyEligibleFailedHost.machineName)}
               >
                 Enable US Proxy &amp; Retry
               </Button>
@@ -470,6 +515,9 @@
     {/if}
   {/if}
 
+  {#if statusNote}
+    <p class="px-4 pb-2.5 text-[12px] text-[var(--color-text-2)]">{statusNote}</p>
+  {/if}
   {#if actionError}
     <p class="text-destructive px-4 pb-2.5 text-[12px]">{actionError}</p>
   {/if}
