@@ -129,6 +129,71 @@ public sealed class ProviderUninstallAndTrack1FixesTests : IDisposable
         Assert.Single(triggeredChecks, c => c.Machine is null && c.Provider == "antigravity");
     }
 
+    [Fact]
+    public async Task Provisioning_UninstallAsync_finalizes_op_as_cancelled_when_request_cancels_waiting_on_package_lock()
+    {
+        var home = Directory.CreateDirectory(Path.Combine(_root, "cancel-home")).FullName;
+        var owningHome = Directory.CreateDirectory(Path.Combine(_root, "cancel-user")).FullName;
+        var agentsPath = Path.Combine(home, "agents.json");
+        AgentsFile.EnsureEmptyFile(agentsPath);
+
+        var topics = new Topics();
+        var agents = new AgentsFile(agentsPath);
+        agents.BindOwner("local", topics);
+        using var db = AppDatabase.Open(Path.Combine(home, "assembly.db"), TimeProvider.System, topics);
+        var store = RowStore.Open(db);
+        var summaries = SessionSummaries.Load(store);
+        var sessions = SessionStore.Open(db, TimeProvider.System, Path.Combine(_root, "checkouts-cancel"), summaries);
+        using var hub = new LiveHub(store, topics: topics, summaries: summaries);
+        await using var work = new BackgroundWork(TimeProvider.System, TextWriter.Null);
+        var launcher = new AgentsOnlyLauncher(() => agents);
+        await using var registry = new SessionRegistry(hub, sessions, launcher, TimeProvider.System, TextWriter.Null, work);
+        var profiles = new MachineStore(db);
+        var status = new MachineStatus(topics, []);
+        var machines = new MachineSet(new LocalMachine(hub, sessions, registry, new Assembly.Infrastructure.Chat.Attachments.AttachmentStore(Path.Combine(home, "att"))));
+        var machinesFeature = new MachinesFeature(machines, status, () => { }, TimeProvider.System, store: profiles);
+        await using var connections = new RemoteConnections(profiles, db.Writer, machines, status, hub, sessions, topics, TextWriter.Null, machinesFeature);
+        var policyStore = new ProviderPolicyStore(new PreferenceStore(db), db.Writer);
+        using var opsStore = new ProviderOpsStore(topics, TimeProvider.System);
+        var safety = new ProviderSafetyService(db, sessions, summaries, registry, null, null, null, opsStore.ActiveOpsFor);
+        var loginEnv = new LoginEnvironmentSnapshot("/bin/sh", owningHome, home);
+        policyStore.SetProvisioned("antigravity", true);
+
+        using var http = new HttpClient(new NotFoundHandler());
+        var service = new ProviderProvisioningService(
+            policyStore, opsStore, safety, loginEnv, agents, launcher, profiles, connections,
+            new StubUpdateSource(), new RemoteReleaseFeed(http), work, TimeProvider.System, http, TextWriter.Null,
+            home, owningHome, () => [],
+            (_, _, _) => Task.CompletedTask,
+            (_, _, _) => Task.CompletedTask);
+
+        // Hold the machine package lock so UninstallAsync blocks at sem.WaitAsync(ct).
+        var machineLock = opsStore.MachinePackageLock("local");
+        await machineLock.WaitAsync();
+        try
+        {
+            using var cts = new CancellationTokenSource();
+            var uninstallTask = service.UninstallAsync(
+                new ProviderUninstallArgs("provider_all", "local", "antigravity", "all"), cts.Token);
+
+            // Wait until the queued uninstall op is published before cancelling the request.
+            using var wait = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            while (opsStore.ActiveOpsFor("local", "antigravity").Count == 0)
+                await Task.Delay(10, wait.Token);
+
+            cts.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => uninstallTask);
+        }
+        finally
+        {
+            machineLock.Release();
+        }
+
+        Assert.Empty(opsStore.ActiveOpsFor("local", "antigravity"));
+        Assert.Equal("cancelled", Assert.Single(opsStore.Snapshot("local")).State);
+        Assert.Contains("antigravity", policyStore.ReadProvisioned());
+    }
+
     // Bug 4E: ProviderUninstaller (pnpm global uninstall, CliCommand.LogoutAsync before binary deletion, standalone paths)
     [Fact]
     public async Task ProviderUninstaller_supports_pnpm_remove_calls_cli_logout_before_delete_and_guards_standalone_paths()

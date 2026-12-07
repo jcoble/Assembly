@@ -150,6 +150,90 @@ public sealed class ProviderReviewFixesTests : IDisposable
     }
 
     [Fact]
+    public async Task AdapterOnly_update_preserves_custom_configured_cli_outside_path_unless_reset_requested()
+    {
+        var home = Directory.CreateDirectory(Path.Combine(_root, "home-custom-cli")).FullName;
+        var owningHome = Directory.CreateDirectory(Path.Combine(_root, "user-custom-cli")).FullName;
+        var pathBin = Directory.CreateDirectory(Path.Combine(_root, "path-bin")).FullName;
+        var customDir = Directory.CreateDirectory(Path.Combine(_root, "custom-wrapper")).FullName;
+
+        var pathCodex = Path.Combine(pathBin, "codex");
+        var customCodex = Path.Combine(customDir, "codex");
+        var fakeNode = Path.Combine(pathBin, "node");
+        var fakeEntry = Path.Combine(home, "adapters", "bundles", "b1", "codex-acp.js");
+        Directory.CreateDirectory(Path.GetDirectoryName(fakeEntry)!);
+        File.WriteAllText(fakeEntry, "// stub");
+        WriteExe(pathCodex, "#!/bin/sh\necho 'codex-cli 0.99.0'\n");
+        WriteExe(customCodex, "#!/bin/sh\necho 'codex-cli 0.99.1'\n");
+        WriteExe(fakeNode, "#!/bin/sh\necho 'v22.14.0'\n");
+
+        var fakeAgentsScript = Path.Combine(_root, "fake-agents-file.sh");
+        WriteExe(fakeAgentsScript, $$"""
+            #!/bin/sh
+            cat > "{{home}}/agents.json" <<'JSON'
+            [
+              {
+                "id": "codex",
+                "name": "Codex",
+                "vendorFamily": "codex",
+                "command": "{{fakeNode}}",
+                "args": ["{{fakeEntry}}"],
+                "env": {}
+              }
+            ]
+            JSON
+            """);
+
+        var shell = Path.Combine(_root, "custom-cli-shell.sh");
+        WriteExe(shell, $$"""
+            #!/bin/sh
+            export HOME="{{owningHome}}"
+            export PATH="{{pathBin}}:/usr/bin:/bin"
+            shift
+            exec /bin/sh -c "$1"
+            """);
+
+        var agentsPath = Path.Combine(home, "agents.json");
+        AgentsFile.EnsureEmptyFile(agentsPath);
+        var topics = new Topics();
+        var agents = new AgentsFile(agentsPath);
+        agents.BindOwner("local", topics);
+        agents.UpsertBuiltin(new AgentDescriptor("codex", "Codex", fakeNode, [fakeEntry],
+            new Dictionary<string, string>(), Cli: customCodex, VendorFamily: "codex"));
+
+        var loginEnv = new LoginEnvironmentSnapshot(shell, owningHome, home);
+        await loginEnv.RefreshAsync(CancellationToken.None);
+
+        var executor = new ProviderInstallerExecutor(
+            loginEnv, agents, new AgentsOnlyLauncher(() => agents), home, owningHome,
+            new HttpClient(), TimeProvider.System, () => [], () => "codex",
+            agentsScriptPath: fakeAgentsScript);
+
+        // Adapter-only update with resetCustomPath=false must preserve explicit customCodex outside PATH.
+        var keepOutcome = await executor.InstallAsync(
+            BuiltinProviderCatalog.All["codex"], "local", "adapter",
+            forceRepair: true, updateOutdated: true, resetCustomPath: false,
+            "v1", null, null, "codex", _ => { }, CancellationToken.None);
+        Assert.True(keepOutcome.Succeeded, keepOutcome.ErrorDetail);
+        Assert.Equal(customCodex, agents.Single(a => a.Id == "codex").Cli);
+
+        // Explicit resetCustomPath=true switches back to the PATH binary.
+        var resetOutcome = await executor.InstallAsync(
+            BuiltinProviderCatalog.All["codex"], "local", "adapter",
+            forceRepair: true, updateOutdated: false, resetCustomPath: true,
+            "v1", null, null, "codex", _ => { }, CancellationToken.None);
+        Assert.True(resetOutcome.Succeeded, resetOutcome.ErrorDetail);
+        Assert.Equal(pathCodex, agents.Single(a => a.Id == "codex").Cli);
+    }
+
+    private static void WriteExe(string path, string content)
+    {
+        File.WriteAllText(path, content);
+        if (!OperatingSystem.IsWindows())
+            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+    }
+
+    [Fact]
     public async Task Antigravity_auth_wipe_removes_real_linux_oauth_tokens_and_preserves_gemini_settings()
     {
         var home = Directory.CreateDirectory(Path.Combine(_root, "home-agy-wipe")).FullName;

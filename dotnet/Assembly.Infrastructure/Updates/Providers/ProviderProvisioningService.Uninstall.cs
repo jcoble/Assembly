@@ -175,9 +175,11 @@ internal sealed partial class ProviderProvisioningService
 
                 var (op, opToken) = opsStore.Start(machine, recipe.Id, component, "uninstall", "uninstall", 1, 1, $"Uninstalling {recipe.Name}…", 50, cancellable: false);
                 var sem = opsStore.MachinePackageLock(machine);
-                await sem.WaitAsync(ct);
+                var lockAcquired = false;
                 try
                 {
+                    await sem.WaitAsync(ct);
+                    lockAcquired = true;
                     var ownedByAssembly = policyStore.GetCliOwnership(machine, recipe.Id)?.InstalledByAssembly ?? false;
                     if (machine == "local")
                     {
@@ -210,15 +212,26 @@ internal sealed partial class ProviderProvisioningService
                     succeededMachines.Add(machine);
                     opsStore.Update(op.OpId, cur => cur with { State = "completed", StepText = $"{recipe.Name} uninstalled", Percent = 100 });
                 }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    opsStore.Update(op.OpId, cur => cur with { State = "cancelled", ErrorCode = "cancelled", ErrorDetail = "Cancelled", StepText = "Cancelled" });
+                    throw;
+                }
                 catch (CallFailed error)
                 {
                     var friendly = CliErrorSanitizer.SummarizeMessage(error.Message, $"Couldn't uninstall {recipe.Name}.");
                     opsStore.Update(op.OpId, cur => cur with { State = "failed", ErrorCode = error.Reason ?? "uninstall_failed", ErrorDetail = friendly, StepText = friendly });
                     throw new CallFailed(friendly, error.Reason);
                 }
+                catch (Exception ex)
+                {
+                    var friendly = CliErrorSanitizer.SummarizeMessage(ex.Message, $"Couldn't uninstall {recipe.Name}.");
+                    opsStore.Update(op.OpId, cur => cur with { State = "failed", ErrorCode = "uninstall_failed", ErrorDetail = friendly, StepText = friendly });
+                    throw;
+                }
                 finally
                 {
-                    sem.Release();
+                    if (lockAcquired) sem.Release();
                     _ = opToken;
                 }
                 if (opsStore.Get(op.OpId) is { } finalOp) operations.Add(finalOp);

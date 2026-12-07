@@ -84,6 +84,13 @@ internal sealed partial class ProviderInstallerExecutor(
                       (preCheck.CliStatus == "missing" || forceRepair || (updateOutdated && preCheck.CliStatus == "outdated"));
         var needAdapter = component is "all" or "adapter" or "missing" &&
                           (preCheck.AdapterStatus is "missing" || forceRepair || (updateOutdated && preCheck.AdapterStatus == "outdated"));
+        var existingDesc = agentsFile.FirstOrDefault(a => a.Id == recipe.Id && !a.IsCustom);
+        var configuredCli = existingDesc is null ? null : (recipe.HasExternalAdapter ? existingDesc.Cli : existingDesc.Command);
+        var preservedCli = !resetCustomPath && !needCli && preCheck.CustomPathMissing != true &&
+                           !string.IsNullOrWhiteSpace(configuredCli) && Path.IsPathFullyQualified(configuredCli) &&
+                           ConfigTargetIdentity.EnvironmentComparer.Equals(preCheck.CliPath, configuredCli)
+            ? configuredCli
+            : null;
 
         if (CheckPrerequisites(recipe, needNode, needCli, needAdapter, forceRepair, preCheck, adapterTagOverride) is { } prereqFailure)
             return prereqFailure;
@@ -137,7 +144,7 @@ internal sealed partial class ProviderInstallerExecutor(
             {
                 report(new("running", "adapter", stepIndex, stepCount, $"Installing {recipe.Name} ACP adapter…", 75, Cancellable: true));
                 var updatedEnv = loginEnv.EnvironmentOverlay();
-                var freshCli = FindResolvedCli(recipe, updatedEnv) ?? recipe.CliBinaryName;
+                var freshCli = preservedCli ?? FindResolvedCli(recipe, updatedEnv) ?? recipe.CliBinaryName;
 
                 if (!recipe.HasExternalAdapter)
                 {
@@ -158,13 +165,13 @@ internal sealed partial class ProviderInstallerExecutor(
                     await RunAgentsScriptAsync(recipe, adapterTagOverride, adapterManifestShaOverride, wantProvidersOverride, ct);
                     report(new("verifying", "finalize", stepIndex, stepCount, $"Finalizing {recipe.Name} configuration…", 92, Cancellable: false));
                     agentsFile.Reload();
-                    if (FindResolvedCli(recipe, loginEnv.EnvironmentOverlay()) is { } pathOnDisk)
+                    if ((preservedCli ?? FindResolvedCli(recipe, loginEnv.EnvironmentOverlay())) is { } pathOnDisk)
                         agentsFile.SetBuiltinCli(recipe.Id, pathOnDisk, CancellationToken.None);
                 }
                 await loginEnv.RefreshAsync(CancellationToken.None);
                 stepIndex++;
             }
-            else if (FindResolvedCli(recipe, loginEnv.EnvironmentOverlay()) is { } cliPath &&
+            else if ((preservedCli ?? FindResolvedCli(recipe, loginEnv.EnvironmentOverlay())) is { } cliPath &&
                      agentsFile.Any(a => a.Id == recipe.Id && !a.IsCustom))
             {
                 agentsFile.SetBuiltinCli(recipe.Id, cliPath, ct);
