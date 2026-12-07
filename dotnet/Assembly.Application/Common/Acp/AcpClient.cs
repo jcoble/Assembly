@@ -112,6 +112,7 @@ public sealed partial class AcpClient : IJsonRpcTarget, IAsyncDisposable
         if (_version != ProtocolShape.Version1 && response.ProtocolVersion != AcpProtocol.Version)
             throw new JsonRpcException(-32022, $"ACP version {response.ProtocolVersion} is unsupported; Assembly accepts versions 1 and 2.");
         _authMethods = response.AuthMethods;
+        _authCanLogout = response.CanLogout;
         _logoutV1 = _version == ProtocolShape.Version1 && (_v1Caps.CanLogout || response.CanLogout);
         _steering = response.Steering;
         return response;

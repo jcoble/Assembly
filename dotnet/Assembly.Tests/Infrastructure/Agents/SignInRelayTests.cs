@@ -86,6 +86,8 @@ public sealed class SignInRelayTests
             var consumed = await Assert.ThrowsAsync<CallFailed>(() => relay.AcknowledgeUrlAsync(h.Remote.Runtime.Machine,
                 "operation", generation, original, default));
             Assert.Equal("challenge_consumed", consumed.Reason);
+            Assert.Equal(original, board.Current("operation")!.Link!.OriginalString);
+            board.Clear("operation");
             Assert.Null(board.Current("operation"));
             Assert.Equal(0, h.Mac.Fixture.Count("engine_sign_in"));
             Assert.Equal(remoteOperations, h.Remote.Fixture.Count("engine_sign_in"));

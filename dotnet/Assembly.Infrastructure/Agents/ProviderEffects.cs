@@ -21,8 +21,13 @@ public sealed class ProviderEffects(IAppDatabase db, AgentCatalogue catalogue, I
     {
         using var work = CancellationTokenSource.CreateLinkedTokenSource(ct, _stopping);
         work.Token.ThrowIfCancellationRequested();
-        var capture = Capture(effect, work.Token);
-        if (capture is null) return Unknown();
+        var (capture, alreadySuperseded) = Capture(effect, work.Token);
+        if (capture is null)
+        {
+            return alreadySuperseded is { } confirmed
+                ? new(EffectDisposition.Confirmed, JsonSerializer.SerializeToElement(confirmed, EngineJson.Default.ProviderEffectData), null)
+                : PermanentFailure("interrupted");
+        }
         ProviderFacts? facts;
         try
         {
@@ -35,13 +40,27 @@ public sealed class ProviderEffects(IAppDatabase db, AgentCatalogue catalogue, I
             facts = null;
         }
         work.Token.ThrowIfCancellationRequested();
+        var configDrifted = false;
         try
         {
             var current = ConfigTargetIdentity.RequireSameConfiguration(launcher, capture.Descriptor, capture.Environment);
-            if (current.Name != capture.Descriptor.Name || current.Invalid() != capture.Descriptor.Invalid()) return Unknown();
+            if (current.Name != capture.Descriptor.Name || current.Invalid() != capture.Descriptor.Invalid())
+                configDrifted = true;
         }
-        catch (CallFailed) { return Unknown(); }
+        catch (CallFailed) { configDrifted = true; }
         work.Token.ThrowIfCancellationRequested();
+        if (configDrifted)
+        {
+            // Clear 'checking' without retaining stale facts from a superseded descriptor, then retire this outbox row cleanly.
+            var nullFacts = JsonSerializer.SerializeToElement((string?)null, EngineJson.Default.String);
+            try
+            {
+                await _sink.RecordCheckAsync(capture.Binding, nullFacts, "unknown", "could_not_check", "interrupted", runtime.Stopping);
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception error) when (error is not OutOfMemoryException) { }
+            return PermanentFailure("interrupted");
+        }
         var safeFacts = facts is null ? JsonSerializer.SerializeToElement((string?)null, EngineJson.Default.String)
             : JsonSerializer.SerializeToElement(facts, ProvidersJson.Default.ProviderFacts);
         var recorded = await _sink.RecordCheckAsync(capture.Binding, safeFacts,
@@ -51,41 +70,42 @@ public sealed class ProviderEffects(IAppDatabase db, AgentCatalogue catalogue, I
         return recorded.Applied
             ? new(EffectDisposition.Confirmed, JsonSerializer.SerializeToElement(
                 new ProviderEffectData(capture.Binding.TargetId, capture.Binding.ProviderVersion), EngineJson.Default.ProviderEffectData), null)
-            : Unknown();
+            : PermanentFailure("interrupted");
     }
 
-    public Task<EffectReceipt> ReconcileAsync(Effect effect, CancellationToken ct)
-    {
-        ct.ThrowIfCancellationRequested();
-        _stopping.ThrowIfCancellationRequested();
-        // A newer provider row is not proof of this claim's callback. Reconciliation never starts another probe.
-        return Task.FromResult(Unknown());
-    }
+    public Task<EffectReceipt> ReconcileAsync(Effect effect, CancellationToken ct) =>
+        // probe_provider is read-only and idempotent; re-running recovers interrupted/uncertain rows instead of looping Unknown.
+        ExecuteAsync(effect, ct);
 
-    private CapturedProbe? Capture(Effect effect, CancellationToken ct)
+    private (CapturedProbe? Capture, ProviderEffectData? AlreadySuperseded) Capture(Effect effect, CancellationToken ct)
     {
         if (effect.Kind != "probe_provider" || effect.SessionId is not null || effect.RunId is not null || effect.Attempt <= 0)
-            return null;
+            return (null, null);
         ProbeProviderEffect? intent;
         try { intent = effect.Payload.Deserialize(EngineJson.Default.ProbeProviderEffect); }
-        catch (JsonException) { return null; }
-        if (intent is null) return null;
+        catch (JsonException) { return (null, null); }
+        if (intent is null || intent.ProviderVersion <= 0 || intent.PriorAuthState is not (null or "signed_in"))
+            return (null, null);
+        if (effect.Id != $"probe_provider/{intent.TargetId}/{intent.ProviderVersion}" || effect.OrderKey != "provider/" + intent.TargetId)
+            return (null, null);
         using var scope = db.OpenSnapshot(ct);
         var provider = ProviderState.Read(scope, intent.TargetId);
         if (provider is null || provider.Machine != runtime.Machine || provider.Target.Id != intent.TargetId)
-            return null;
+            return (null, null);
+        if (provider.Version > intent.ProviderVersion && provider.AuthState != "checking" && provider.Reason != "interrupted")
+            return (null, new ProviderEffectData(provider.Id, intent.ProviderVersion));
         var persisted = ProviderProbe.Read(scope, provider, effect.Id, effect.Attempt);
-        if (persisted is null || persisted.Payload != intent || effect.OrderKey != "provider/" + provider.Id)
-            return null;
+        if (persisted is null || persisted.Payload != intent)
+            return (null, null);
         try
         {
             var captured = ConfigTargetIdentity.Capture(launcher, provider.Target.Provider);
             var account = AccountContext.Of(captured.Descriptor,
                 name => captured.Environment.TryGetValue(name, out var value) ? value : null);
-            if (account != provider.Target.AccountContext) return null;
-            return new(new(provider.Id, effect.Id, intent.ProviderVersion, effect.Attempt), captured.Descriptor, captured.Environment);
+            if (account != provider.Target.AccountContext) return (null, null);
+            return (new(new(provider.Id, effect.Id, intent.ProviderVersion, effect.Attempt), captured.Descriptor, captured.Environment), null);
         }
-        catch (CallFailed) { return null; }
+        catch (CallFailed) { return (null, null); }
     }
 
     private static string InstallationOf(Installation installation) => installation switch
@@ -115,8 +135,8 @@ public sealed class ProviderEffects(IAppDatabase db, AgentCatalogue catalogue, I
         ProviderProblem.interrupted => "interrupted",
         _ => "adapter_error"
     };
-    private static EffectReceipt Unknown() => new(EffectDisposition.Unknown,
-        JsonSerializer.SerializeToElement((string?)null, EngineJson.Default.String), "interrupted");
+    private static EffectReceipt PermanentFailure(string reason) => new(EffectDisposition.Failed,
+        JsonSerializer.SerializeToElement((string?)null, EngineJson.Default.String), reason);
     private sealed record CapturedProbe(ProviderProbeBinding Binding, AgentDescriptor Descriptor,
         IReadOnlyDictionary<string, string> Environment);
 }

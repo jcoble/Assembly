@@ -73,7 +73,6 @@
   const isRemoteTarget = $derived(
     Boolean(target.machine) &&
       target.machine !== 'local' &&
-      Boolean(socketConnectionStore.localEngineMachine) &&
       target.machine !== socketConnectionStore.localEngineMachine
   );
   const remoteMachine = $derived(
@@ -113,6 +112,17 @@
   const selectedMethod = $derived(
     methods.find((method) => method.methodId === effectiveMethodId) ?? null
   );
+  const hasDeviceMethod = $derived(
+    methods.some((method) => method.methodId.toLowerCase().includes('device'))
+  );
+  const localBrowserHint = $derived.by(() => {
+    if (isRemoteTarget || !active || challenge || operation?.state === 'finishing') return '';
+    if (selectedMethod?.kind === 'terminal') return '';
+    if (selectedMethod?.methodId.toLowerCase().includes('device')) return '';
+    return hasDeviceMethod
+      ? 'Complete sign-in in the browser window that opened, or switch to Device Code.'
+      : 'Complete sign-in in the browser window that opened.';
+  });
   const checking = $derived(busyCommand === 'check' || record?.authState === 'checking');
   const isSignedIn = $derived(
     record?.authState === 'signed_in' ||
@@ -299,7 +309,18 @@
 
   async function handleStartSignIn(overrideMethodId: string | null | undefined = undefined): Promise<void> {
     if (busyCommand !== null || active) return;
-    const methodId = overrideMethodId !== undefined ? overrideMethodId : effectiveMethodId;
+    const implicitRemoteNonDevice =
+      overrideMethodId === undefined &&
+      !selectedMethodId &&
+      isRemoteTarget &&
+      recommendedMethodId !== null &&
+      !recommendedMethodId.toLowerCase().includes('device');
+    const methodId =
+      overrideMethodId !== undefined
+        ? overrideMethodId
+        : implicitRemoteNonDevice
+          ? null
+          : effectiveMethodId;
     const signal = commandScope.next();
     busyCommand = 'start';
     errorMessage = '';
@@ -500,6 +521,7 @@
     {active}
     {challenge}
     operationStateLabel={formatSignInOperationState(operation?.state)}
+    {localBrowserHint}
     onError={(msg) => (errorMessage = msg)}
   />
 

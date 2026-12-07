@@ -100,8 +100,7 @@ public sealed partial class EngineHostTests
             AssertHostAnswerExactlyOnce(running, needId);
             await running.WaitState("sessions", "agy", "idle");
 
-            // One engine record under A's id, named by its version 1 title and ended by its run. The saved row reads as it
-            // did before version 1 tools had a name: the name is the title, so no summary repeats it.
+            // One engine record under A's id, named by its version 1 title and ended by its run. File tools extract TargetFile/path into summary.
             var (records, row) = ((IEngineRuntime)running.Runtime).Read(scope => (
                 scope.Query("SELECT boundary_id,tool,outcome FROM engine_tool_call", r => (r.Text(0), r.Text(1), r.Text(2))),
                 scope.QueryFirst("""
@@ -109,7 +108,7 @@ public sealed partial class EngineHostTests
                         json_extract(payload,'$.state') FROM rows WHERE kind=$kind ORDER BY seq DESC LIMIT 1
                     """, r => (Name: r.Text(0), Summary: r.IsNull(1) ? null : r.Text(1), Kind: r.Text(2), State: r.Text(3)),
                     new SqlArg("$kind", RowKind.Tool))), default);
-            Assert.Equal(("Run create_file?", (string?)null, "edit", "completed"), row);
+            Assert.Equal(("Run create_file?", "/fixture/home/tsk1694/work/agy/s1/note.txt", "edit", "completed"), row);
             Assert.Equal((FakeLink.AcpSessionId + "/fca527de00e344c0820bcb4c2834c906", "Run create_file?", "completed"), Assert.Single(records));
         }
         finally { Directory.Delete(home, true); }

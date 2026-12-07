@@ -82,6 +82,17 @@ export function formatSignInOperationState(state: string | null | undefined): st
 
 export function formatProviderProblem(reason: string | null | undefined): string {
   if (!reason) return '';
+  if (reason === 'conflict_running' || reason.startsWith('conflict_running:')) {
+    const rawCount = reason.startsWith('conflict_running:')
+      ? Number(reason.slice('conflict_running:'.length))
+      : NaN;
+    if (Number.isInteger(rawCount) && rawCount > 0) {
+      return rawCount === 1
+        ? 'Stop the 1 active session on this provider before signing in again.'
+        : `Stop the ${rawCount} active sessions on this provider before signing in again.`;
+    }
+    return 'Stop active sessions on this provider before signing in again.';
+  }
   switch (reason) {
     case 'not_installed':
       return 'Not installed on this machine yet.';

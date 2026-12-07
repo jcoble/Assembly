@@ -6,6 +6,7 @@ using Assembly.Application.Common.Acp.Messages;
 using Assembly.Application.Common.Agents;
 using Assembly.Application.Common.Terminals;
 using Assembly.Application.Features.Agents;
+using Assembly.Infrastructure.Updates;
 
 namespace Assembly.Infrastructure.Agents;
 
@@ -140,7 +141,10 @@ public sealed class SignInRunner(ChallengeBoard board, IProgramTerminals termina
             }
             if (!_runner._launcher.CanRunTerminalAuthentication) return SignInEnd.Refused;
             if (!await CloseLinkAsync()) return SignInEnd.Failed;
-            var terminalEnvironment = environment.ToDictionary(pair => pair.Key, pair => (string?)pair.Value, StringComparer.Ordinal);
+            var terminalEnvironment = environment.ToDictionary(pair => pair.Key, pair => (string?)pair.Value, ConfigTargetIdentity.EnvironmentComparer);
+            BuiltinProviderCatalog.ApplySignInEnvironment(agent, terminalEnvironment, isRemote: false);
+            if (agent.Cli is { Length: > 0 } cli && AccountContext.ExecutableVariable(agent.VendorFamily) is { } executableVar)
+                terminalEnvironment[executableVar] = cli;
             foreach (var value in method.Env) terminalEnvironment[value.Name] = value.Value;
             _runner._launcher.ApplyRuntimeEnvironment(agent.Id, terminalEnvironment);
             var program = new ProgramStart(agent.Command, [.. agent.Args, .. method.Args], terminalEnvironment,
@@ -153,8 +157,13 @@ public sealed class SignInRunner(ChallengeBoard board, IProgramTerminals termina
             return await VerifyAsync(token);
         }
 
-        private Task<IAgentLink> LaunchAsync(CancellationToken token) =>
-            _runner._launcher.LaunchSignInAsync(agent, environment, new DenyPermission(), new StageTimes(_runner._time), token);
+        private async Task<IAgentLink> LaunchAsync(CancellationToken token)
+        {
+            using var remoteScope = _runner._preferDeviceMethod && _runner._launcher is AdapterLauncher adapter
+                ? adapter.EnterRemoteSignInScope()
+                : null;
+            return await _runner._launcher.LaunchSignInAsync(agent, environment, new DenyPermission(), new StageTimes(_runner._time), token);
+        }
 
         private async Task<SignInEnd> VerifyAsync(CancellationToken token)
         {
@@ -163,6 +172,8 @@ public sealed class SignInRunner(ChallengeBoard board, IProgramTerminals termina
             AuthStatus? status = null;
             void Changed(AuthStatus value) => Volatile.Write(ref status, value);
             _link.Client.AuthStatusChanged += Changed;
+            if (_link.Client.LatestAuthStatus is { } initialStatus)
+                Interlocked.CompareExchange(ref status, initialStatus, null);
             InitializeResponse? initialized = null;
             NewSessionResponse? session = null;
             var authRequired = false;
@@ -171,6 +182,13 @@ public sealed class SignInRunner(ChallengeBoard board, IProgramTerminals termina
                 initialized = await _link.Client.InitializeAsync(ClientInfo, _runner._launcher.CanRunTerminalAuthentication, agent.VendorFamily, token);
                 try { session = await _link.Client.NewSessionAsync(new(_runner._probeFolder, []), token); }
                 catch (JsonRpcException error) when (error.Error.IsAuthRequired) { authRequired = true; }
+                if (!authRequired && session is not null && Volatile.Read(ref status) is null
+                    && _runner._launcher is ICliAuthStatusProvider cliAuthProvider)
+                {
+                    var cliAuth = await cliAuthProvider.CheckCliAuthStatusAsync(agent, environment, token);
+                    if (cliAuth is not null)
+                        Interlocked.CompareExchange(ref status, cliAuth, null);
+                }
                 var facts = ProviderFactsClassifier.Classify(agent,
                     new(initialized, session, Volatile.Read(ref status), authRequired, null), _runner._time.GetUtcNow().ToUnixTimeMilliseconds());
                 return initialized is not null && session is not null && !authRequired && facts.Installation == Installation.Installed

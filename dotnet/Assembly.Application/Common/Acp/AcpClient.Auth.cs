@@ -8,12 +8,15 @@ namespace Assembly.Application.Common.Acp;
 public sealed partial class AcpClient
 {
     private IReadOnlyList<AuthMethod> _authMethods = [];
+    private bool _authCanLogout;
     private readonly Lock _authGate = new();
     private readonly Dictionary<long, LoginAttempt> _logins = [];
     private readonly Dictionary<string, UrlInteraction> _urlInteractions = new(StringComparer.Ordinal);
     private readonly CancellationTokenSource _authClosing = new();
     private readonly BackgroundWork _authWork = new(TimeProvider.System, TextWriter.Null);
     private bool _authClosed;
+    private AuthStatus? _latestAuthStatus;
+    public AuthStatus? LatestAuthStatus => Volatile.Read(ref _latestAuthStatus);
     public event Action<AuthStatus>? AuthStatusChanged;
 
     private sealed class LoginAttempt(Action<Uri> present, Func<Uri, string?, CancellationToken, ValueTask<bool>>? consent, CancellationToken ct)
@@ -78,10 +81,12 @@ public sealed partial class AcpClient
         if (_version == ProtocolShape.Version1)
         {
             await LogoutV1Async(ct);
+            Volatile.Write(ref _latestAuthStatus, null);
             return;
         }
-        if (_authMethods.Count == 0) return;
+        if (_authMethods.Count == 0 && !_authCanLogout) return;
         await RequestAsync(AcpMethods.AuthLogout, new AuthLogoutRequest(), AcpJsonContext.Default.AuthLogoutRequest, AcpJsonContext.Default.AuthResponse, ct);
+        Volatile.Write(ref _latestAuthStatus, null);
     }
 
     private void CancelLogin(long id)
@@ -226,6 +231,8 @@ public sealed partial class AcpClient
             if (value.ValueKind != JsonValueKind.String) return;
             label = value.GetString();
         }
-        AuthStatusChanged?.Invoke(new(kind.GetString()!, label));
+        var updated = new AuthStatus(kind.GetString()!, label);
+        Volatile.Write(ref _latestAuthStatus, updated);
+        AuthStatusChanged?.Invoke(updated);
     }
 }

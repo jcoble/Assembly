@@ -92,10 +92,9 @@ public sealed class ChallengeBoard
             if (pending.Consent is null || pending.Challenge?.Link?.OriginalString != originalUrl)
                 throw Refusal("stale_challenge");
             pending.Consumed = true;
-            pending.Challenge = null;
+            // Preserve pending.Challenge (device code, link, message) so the UI keeps displaying it until sign-in completes or clears.
             pending.Consent.TrySetResult(true);
         }
-        Changed?.Invoke(operationId);
         return Task.CompletedTask;
     }
 

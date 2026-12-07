@@ -40,5 +40,8 @@ internal static class AuthInitialization
             if (operations.Count < 100) break;
             after = operations[^1].Id;
         }
+        // Retire any remaining unresolved probe_provider outbox rows (even on providers no longer 'checking')
+        // so restart never resumes a wedged probe blocking provider/<id>/ FIFO.
+        ProviderTransitions.RetireInterruptedProbes(scope, machine, null, now);
     }
 }

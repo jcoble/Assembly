@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Assembly.Application.Common.Acp.Messages;
 using Assembly.Application.Common.Agents;
 using Assembly.Application.Common.Calls;
 using Assembly.Infrastructure.Common.Processes;
@@ -19,6 +20,7 @@ internal sealed class CliCommand(TimeProvider time)
     private const int StdoutLimit = 64 * 1024, StderrLimit = 16 * 1024;
     private const int UpdateStdoutLimit = 512 * 1024, UpdateStderrLimit = 256 * 1024;
     internal static readonly TimeSpan ProbeTimeout = TimeSpan.FromSeconds(20);
+    internal static readonly TimeSpan AuthCommandTimeout = TimeSpan.FromSeconds(5);
     internal static readonly TimeSpan InstallTimeout = TimeSpan.FromMinutes(10);
     private static readonly UTF8Encoding Utf8 = new(false, true);
     internal static bool Supports(string? family) => BuiltinProviderCatalog.TryGet(family, out _);
@@ -360,9 +362,122 @@ internal sealed class CliCommand(TimeProvider time)
         return new(path, resolved, hash);
     }
 
+    internal static async Task<AuthStatus?> CheckAuthStatusAsync(AgentDescriptor descriptor,
+        IReadOnlyDictionary<string, string> environment, TimeProvider time, CancellationToken ct)
+    {
+        var recipe = BuiltinProviderCatalog.FindRecipe(descriptor);
+        if (recipe is null || recipe.CliAuthStatusArgs is not { Count: > 0 } args || recipe.AuthStatusMode == CliAuthStatusMode.None)
+            return null;
+        var executable = Resolve(descriptor.Cli ?? recipe.CliBinaryName, recipe.CliBinaryName, environment);
+        if (executable is null) return null;
+        using var deadline = new CancellationTokenSource(AuthCommandTimeout, time);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct, deadline.Token);
+        try
+        {
+            var captured = await RunCaptureAsync(executable, args, WithAuthEnv(recipe, environment), stop.Token);
+            if (captured is null || captured.Overflow) return null;
+            return ClassifyAuthStatus(recipe.AuthStatusMode, captured.ExitCode, captured.Stdout, captured.Stderr);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return null; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or DecoderFallbackException or Win32Exception or ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    internal static async Task<bool> LogoutAsync(AgentDescriptor descriptor,
+        IReadOnlyDictionary<string, string> environment, TimeProvider time, CancellationToken ct)
+    {
+        var recipe = BuiltinProviderCatalog.FindRecipe(descriptor);
+        if (recipe is null || recipe.CliLogoutArgs is not { Count: > 0 } args) return false;
+        var executable = Resolve(descriptor.Cli ?? recipe.CliBinaryName, recipe.CliBinaryName, environment);
+        if (executable is null) return false;
+        using var deadline = new CancellationTokenSource(ProbeTimeout, time);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct, deadline.Token);
+        try
+        {
+            var captured = await RunCaptureAsync(executable, args, WithAuthEnv(recipe, environment), stop.Token);
+            return captured is { Overflow: false, ExitCode: 0 };
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return false; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or DecoderFallbackException or Win32Exception or ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    internal static AuthStatus? ClassifyAuthStatus(CliAuthStatusMode mode, int exitCode, string stdout, string stderr)
+    {
+        var combined = string.Concat(stdout, "\n", stderr);
+        if (mode == CliAuthStatusMode.JsonLoggedIn)
+        {
+            var rawJson = !string.IsNullOrWhiteSpace(stdout) ? stdout : stderr;
+            try
+            {
+                using var doc = JsonDocument.Parse(rawJson);
+                if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                    doc.RootElement.TryGetProperty("loggedIn", out var loggedIn) &&
+                    loggedIn.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                {
+                    return loggedIn.GetBoolean() ? new AuthStatus("account", null) : new AuthStatus("none", null);
+                }
+            }
+            catch (JsonException) { }
+            if (ContainsSignedOutText(combined)) return new AuthStatus("none", null);
+            return exitCode == 0 && !string.IsNullOrWhiteSpace(combined) ? new AuthStatus("account", null) : null;
+        }
+        if (mode == CliAuthStatusMode.ExitAndText)
+        {
+            if (ContainsSignedOutText(combined)) return new AuthStatus("none", null);
+            if (exitCode == 0 && combined.Contains("logged in", StringComparison.OrdinalIgnoreCase))
+                return new AuthStatus("account", null);
+            if (exitCode != 0 && !LooksLikeCliUsageError(combined))
+                return new AuthStatus("none", null);
+        }
+        return null;
+    }
+
+    private static bool ContainsSignedOutText(string text) =>
+        text.Contains("not logged in", StringComparison.OrdinalIgnoreCase)
+        || text.Contains("logged out", StringComparison.OrdinalIgnoreCase)
+        || text.Contains("not authenticated", StringComparison.OrdinalIgnoreCase);
+
+    private static bool LooksLikeCliUsageError(string text) =>
+        text.Contains("unknown command", StringComparison.OrdinalIgnoreCase)
+        || text.Contains("unknown option", StringComparison.OrdinalIgnoreCase)
+        || text.Contains("unrecognized", StringComparison.OrdinalIgnoreCase)
+        || text.Contains("usage:", StringComparison.OrdinalIgnoreCase);
+
+    private static IReadOnlyDictionary<string, string> WithAuthEnv(BuiltinProviderRecipe recipe, IReadOnlyDictionary<string, string> environment)
+    {
+        var copy = new Dictionary<string, string>(WithProbeVars(recipe, environment), ConfigTargetIdentity.EnvironmentComparer);
+        if (recipe.AuthEnvKeysToStrip is { Count: > 0 } strip)
+            foreach (var key in strip) copy.Remove(key);
+        return copy;
+    }
+
     internal static async Task<string> ReadAsync(string executable, IReadOnlyList<string> args,
         IReadOnlyDictionary<string, string> environment, CancellationToken ct,
         int stdoutLimit = StdoutLimit, int stderrLimit = StderrLimit, string failureMessage = "CLI check unavailable.")
+    {
+        var captured = await RunCaptureAsync(executable, args, environment, ct, stdoutLimit, stderrLimit)
+            ?? throw new CallFailed(failureMessage, "start_failed");
+        if (captured.Overflow) throw new CallFailed(failureMessage, "output_too_large");
+        if (captured.ExitCode != 0)
+        {
+            if (captured.Stderr.Contains("EACCES", StringComparison.OrdinalIgnoreCase) ||
+                captured.Stderr.Contains("permission denied", StringComparison.OrdinalIgnoreCase))
+                throw new CallFailed(failureMessage, "permission_denied");
+            throw new CallFailed(failureMessage, "nonzero_exit");
+        }
+        return captured.Stdout;
+    }
+
+    private sealed record CapturedOutput(int ExitCode, string Stdout, string Stderr, bool Overflow);
+
+    private static async Task<CapturedOutput?> RunCaptureAsync(string executable, IReadOnlyList<string> args,
+        IReadOnlyDictionary<string, string> environment, CancellationToken ct,
+        int stdoutLimit = StdoutLimit, int stderrLimit = StderrLimit)
     {
         ct.ThrowIfCancellationRequested();
         var command = ProcessGroup.Leading(new(executable, args, Path.GetDirectoryName(executable)!, environment, ReplaceEnvironment: true));
@@ -376,7 +491,8 @@ internal sealed class CliCommand(TimeProvider time)
         };
         foreach (var arg in command.Arguments) info.ArgumentList.Add(arg);
         info.Environment.Clear(); foreach (var (key, value) in environment) info.Environment[key] = value;
-        using var process = Process.Start(info) ?? throw new CallFailed(failureMessage, "start_failed");
+        using var process = Process.Start(info);
+        if (process is null) return null;
         process.StandardInput.Close();
         using var overflow = new CancellationTokenSource();
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct, overflow.Token);
@@ -392,16 +508,9 @@ internal sealed class CliCommand(TimeProvider time)
             await process.WaitForExitAsync(CancellationToken.None);
             await Task.WhenAll(stdout, stderr);
         }
-        if (overflow.IsCancellationRequested) throw new CallFailed(failureMessage, "output_too_large");
+        if (overflow.IsCancellationRequested) return new(-1, "", "", true);
         ct.ThrowIfCancellationRequested();
-        if (process.ExitCode != 0)
-        {
-            var errText = Utf8.GetString(await stderr);
-            if (errText.Contains("EACCES", StringComparison.OrdinalIgnoreCase) || errText.Contains("permission denied", StringComparison.OrdinalIgnoreCase))
-                throw new CallFailed(failureMessage, "permission_denied");
-            throw new CallFailed(failureMessage, "nonzero_exit");
-        }
-        return Utf8.GetString(await stdout);
+        return new(process.ExitCode, Utf8.GetString(await stdout), Utf8.GetString(await stderr), false);
     }
 
     private static async Task<byte[]> Drain(Stream stream, int limit, CancellationTokenSource overflow)

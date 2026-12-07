@@ -1,16 +1,18 @@
 using Assembly.Application.Common.Acp;
+using Assembly.Application.Common.Acp.Messages;
 using Assembly.Application.Common.Agents;
 using Assembly.Application.Common.Calls;
 using Assembly.Application.Common.Security;
 using Assembly.Infrastructure.Agents.OpenAi;
 using Assembly.Infrastructure.Remote.Forwarding;
 using Assembly.Infrastructure.Transcript;
+using Assembly.Infrastructure.Updates;
 
 namespace Assembly.Infrastructure.Agents;
 
 /// <summary>Starts configured ACP adapters; session checkout preparation belongs to the Engine.</summary>
 public sealed partial class AdapterLauncher(IReadOnlyList<AgentDescriptor> agents, string checkouts, IPermissionPolicy permissions,
-    RuntimeProxyRegistry? proxyRegistry = null) : IAgentLauncher
+    RuntimeProxyRegistry? proxyRegistry = null, bool isRemoteHost = false) : IAgentLauncher, ICliAuthStatusProvider
 {
     private sealed record OpenAiRuntimeBinding(
         ISecretStore Secrets,
@@ -26,12 +28,24 @@ public sealed partial class AdapterLauncher(IReadOnlyList<AgentDescriptor> agent
 
     public void ApplyRuntimeEnvironment(string agentId, IDictionary<string, string?> environment)
     {
+        if (agents.FirstOrDefault(a => a.Id == agentId) is { Cli.Length: > 0 } descriptor &&
+            AccountContext.ExecutableVariable(descriptor.VendorFamily) is { } variable)
+            environment[variable] = descriptor.Cli;
+        ApplyProxyLease(agentId, environment);
+    }
+
+    private void ApplyProxyLease(string agentId, IDictionary<string, string?> environment)
+    {
         if (proxyRegistry?.GetActiveLease(agentId) is not { } lease) return;
         environment["HTTPS_PROXY"] = lease.ProxyUrl;
         environment["https_proxy"] = lease.ProxyUrl;
         environment["ALL_PROXY"] = lease.ProxyUrl;
         environment["all_proxy"] = lease.ProxyUrl;
     }
+
+    Task<AuthStatus?> ICliAuthStatusProvider.CheckCliAuthStatusAsync(AgentDescriptor descriptor,
+        IReadOnlyDictionary<string, string> environment, CancellationToken ct) =>
+        CliCommand.CheckAuthStatusAsync(descriptor, environment, TimeProvider.System, ct);
 
     /// <summary>Binds secret storage and session persistence for in-process OpenAI-compatible ACP links.</summary>
     internal void BindOpenAiRuntime(ISecretStore secrets, string home, HttpClient? http = null, TimeProvider? time = null) =>

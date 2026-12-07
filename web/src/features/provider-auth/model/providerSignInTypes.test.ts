@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { defaultSignInMethodId, parseChallengeMessage } from './providerSignInTypes.ts';
+import {
+  defaultSignInMethodId,
+  formatProviderProblem,
+  parseChallengeMessage
+} from './providerSignInTypes.ts';
 
 describe('defaultSignInMethodId', () => {
   const methods = [
@@ -54,6 +58,23 @@ describe('parseChallengeMessage', () => {
         text: 'Open the link in your browser to continue.',
         code: null
       }
+    );
+  });
+});
+
+describe('formatProviderProblem', () => {
+  it('formats conflict_running:<n> without raw token leak or thread terminology', () => {
+    assert.equal(
+      formatProviderProblem('conflict_running:1'),
+      'Stop the 1 active session on this provider before signing in again.'
+    );
+    assert.equal(
+      formatProviderProblem('conflict_running:3'),
+      'Stop the 3 active sessions on this provider before signing in again.'
+    );
+    assert.equal(
+      formatProviderProblem('conflict_running'),
+      'Stop active sessions on this provider before signing in again.'
     );
   });
 });

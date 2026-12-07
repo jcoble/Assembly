@@ -4,6 +4,13 @@ using Assembly.Application.Common.Agents;
 
 namespace Assembly.Infrastructure.Updates;
 
+internal enum CliAuthStatusMode
+{
+    None,
+    JsonLoggedIn,
+    ExitAndText,
+}
+
 internal sealed record BuiltinProviderRecipe(
     string Id,
     string Name,
@@ -41,7 +48,12 @@ internal sealed record BuiltinProviderRecipe(
     IReadOnlyList<string>? FallbackUpdateArgs = null,
     IReadOnlyDictionary<string, string>? FallbackUpdateEnv = null,
     string? VersionShellPrefix = null,
-    string? SelfUpdateShellCommand = null)
+    string? SelfUpdateShellCommand = null,
+    IReadOnlyDictionary<string, string>? RemoteSignInExtraEnv = null,
+    IReadOnlyList<string>? AuthEnvKeysToStrip = null,
+    IReadOnlyList<string>? CliLogoutArgs = null,
+    IReadOnlyList<string>? CliAuthStatusArgs = null,
+    CliAuthStatusMode AuthStatusMode = CliAuthStatusMode.None)
 {
     internal string? ShortAdapterName => AdapterName is null ? null : AdapterName.Split('/')[^1];
     internal string? PackageRelativeEntrypoint =>
@@ -77,6 +89,30 @@ internal static class BuiltinProviderCatalog
             return false;
         }
         lock (Gate) return _recipes.TryGetValue(id, out recipe!);
+    }
+
+    internal static BuiltinProviderRecipe? FindRecipe(AgentDescriptor descriptor) =>
+        TryGet(descriptor.VendorFamily, out var familyRecipe) ? familyRecipe
+        : TryGet(descriptor.Id, out var idRecipe) ? idRecipe
+        : null;
+
+    /// <summary>
+    /// Applies declarative sign-in environment rules (stripped ambient/SSH vars and remote-only additions)
+    /// without branching on provider names.
+    /// </summary>
+    internal static void ApplySignInEnvironment(AgentDescriptor descriptor, IDictionary<string, string?> environment, bool isRemote)
+    {
+        if (FindRecipe(descriptor) is not { } recipe) return;
+        if (recipe.AuthEnvKeysToStrip is { Count: > 0 } stripKeys)
+        {
+            foreach (var key in stripKeys)
+                environment.Remove(key);
+        }
+        if (isRemote && recipe.RemoteSignInExtraEnv is { Count: > 0 } remoteExtra)
+        {
+            foreach (var (key, value) in remoteExtra)
+                environment[key] = value;
+        }
     }
 
     internal static bool Contains(string? id) => !string.IsNullOrEmpty(id) && TryGet(id, out _);
@@ -183,7 +219,11 @@ internal static class BuiltinProviderCatalog
                     ["CLAUDE_CODE_ENABLE_TODO_TOOLS"] = "1",
                     ["CLAUDE_CODE_ENTRYPOINT"] = "assembly",
                     ["ENABLE_CLAUDEAI_MCP_SERVERS"] = "false"
-                }),
+                },
+                AuthEnvKeysToStrip: ["NO_BROWSER", "SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "CLAUDE_CODE_REMOTE"],
+                CliLogoutArgs: ["auth", "logout"],
+                CliAuthStatusArgs: ["auth", "status", "--json"],
+                AuthStatusMode: CliAuthStatusMode.JsonLoggedIn),
             new(
                 Id: "codex",
                 Name: "Codex",
@@ -212,7 +252,14 @@ internal static class BuiltinProviderCatalog
                 NativeManagerName: "standalone",
                 SafeUninstallBinaries: ["~/.local/bin/codex", "~/.local/bin/codex-code-mode-host", "~/.local/bin/codex-exec-server"],
                 SafeUninstallDirs: ["~/.codex/packages/standalone"],
-                SafeOptionalWipeFiles: ["~/.codex/auth.json"]),
+                SafeOptionalWipeFiles: ["~/.codex/auth.json"],
+                RemoteSignInExtraEnv: new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["NO_BROWSER"] = "1"
+                },
+                CliLogoutArgs: ["logout"],
+                CliAuthStatusArgs: ["login", "status"],
+                AuthStatusMode: CliAuthStatusMode.ExitAndText),
             new(
                 Id: "antigravity",
                 Name: "Antigravity",

@@ -3,11 +3,19 @@ using Assembly.Application.Common.Calls;
 
 namespace Assembly.Application.Features.Agents;
 
-/// <summary>Owner-only, ephemeral challenge input on the same local sign-in board.</summary>
+/// <summary>Executes full credential sign-out for one configured provider target on its owning machine.</summary>
+public interface IProviderSignOut
+{
+    Task SignOutAsync(string targetId, CancellationToken ct);
+}
+
+/// <summary>Owner-only, ephemeral challenge input and sign-out on the local sign-in board.</summary>
 public sealed class ProvidersFeature(ChallengeBoard board, string localEngineMachine,
     Func<string, string, CallContext, Task<ChallengeReply?>>? readRemoteChallenge = null,
     Func<SubmitCodeArgs, CallContext, Task<ProviderInputReply>>? submitRemoteCode = null,
-    Func<AcknowledgeUrlArgs, CallContext, Task<ProviderInputReply>>? acknowledgeRemoteUrl = null) : IFeature
+    Func<AcknowledgeUrlArgs, CallContext, Task<ProviderInputReply>>? acknowledgeRemoteUrl = null,
+    IProviderSignOut? signOut = null,
+    Func<SignOutArgs, CallContext, Task<SignOutReply>>? signOutRemote = null) : IFeature
 {
     public void Register(ICallRegistry calls)
     {
@@ -51,6 +59,22 @@ public sealed class ProvidersFeature(ChallengeBoard board, string localEngineMac
             await InputAsync(() => board.AcknowledgeUrlAsync(args.OperationId, args.ExpectedGeneration, args.OriginalUrl, call.Cancellation), call.Cancellation);
             return new ProviderInputReply();
         });
+        var signOutJson = ProviderSignOutJson.Default;
+        calls.Write("providers", "signOut", signOutJson.SignOutArgs, signOutJson.SignOutReply, async (args, call) =>
+        {
+            RequireOwner(call, null);
+            call.Cancellation.ThrowIfCancellationRequested();
+            if (string.IsNullOrWhiteSpace(args.TargetId)) throw Refusal("bad_args");
+            if (args.Machine is not null && args.Machine != localEngineMachine)
+            {
+                if (signOutRemote is null) throw Refusal("wrong_machine");
+                var remoteReply = await signOutRemote(args, call);
+                return _ => remoteReply;
+            }
+            if (signOut is null) throw Refusal("signin_input_failed");
+            await signOut.SignOutAsync(args.TargetId, call.Cancellation);
+            return _ => new SignOutReply(SignedOut: true);
+        }, order: args => $"providers/signOut/{args?.Machine ?? localEngineMachine}/{args?.TargetId}");
     }
 
     private void RequireOwner(CallContext call, string? machine)
@@ -84,4 +108,12 @@ public sealed record AcknowledgeUrlArgs([property: JsonRequired] string Operatio
 public sealed record ChallengeReply(string OperationId, long Generation, string? Link, string? CallbackHost,
     int? CallbackPort, bool WantsCode, string? TerminalId, bool? Ready = null, string? Message = null);
 
+public sealed record SignOutArgs([property: JsonRequired] string TargetId, string? Machine = null);
+public sealed record SignOutReply(bool SignedOut = true);
+
 public sealed record ProviderInputReply;
+
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, UseStringEnumConverter = true)]
+[JsonSerializable(typeof(SignOutArgs))]
+[JsonSerializable(typeof(SignOutReply))]
+public sealed partial class ProviderSignOutJson : JsonSerializerContext;

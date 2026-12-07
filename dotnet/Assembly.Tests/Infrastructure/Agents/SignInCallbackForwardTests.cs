@@ -31,7 +31,9 @@ public sealed class SignInCallbackForwardTests
         ApiTests.Result(await ApiTests.SocketRequestAsync(socket, 2, "providers", "acknowledgeUrl", JsonSerializer.Serialize(new
         { operationId = "operation", expectedGeneration = reply.GetProperty("generation").GetInt64(), originalUrl = f.Url, machine = f.Hosts.Remote.Runtime.Machine })));
         Assert.True(await f.Consent.WaitAsync(Fixture.Wait));
-        Assert.Equal(JsonValueKind.Null, ApiTests.Result(await f.Read(socket, 3)).ValueKind);
+        var preserved = ApiTests.Result(await f.Read(socket, 3));
+        Assert.Equal(f.Url, preserved.GetProperty("link").GetString());
+        Assert.Equal(reply.GetProperty("generation").GetInt64(), preserved.GetProperty("generation").GetInt64());
         Assert.False(opened.Completion.IsCompleted); Assert.True(opened.Pid > 0);
         await f.End(); await opened.Completion.WaitAsync(Fixture.Wait);
         Assert.Equal(0, opened.Pid); Assert.False(opened.Lost.IsCompleted);

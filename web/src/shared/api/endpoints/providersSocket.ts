@@ -395,6 +395,13 @@ export async function acknowledgeProviderUrl(
   await socketClient.call('providers', 'acknowledgeUrl', args, options);
 }
 
+export async function signOutProvider(
+  args: { targetId: string; machine?: string },
+  options: { signal?: AbortSignal } = {}
+): Promise<{ signedOut: boolean }> {
+  return await socketClient.call<{ signedOut: boolean }>('providers', 'signOut', args, options);
+}
+
 export async function readProviderRuntime(
   args: { machine: string; provider: string },
   options: { signal?: AbortSignal; key?: string } = {}

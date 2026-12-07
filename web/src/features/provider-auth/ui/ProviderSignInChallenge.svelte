@@ -8,6 +8,7 @@
   import Copy from '@lucide/svelte/icons/copy';
   import ExternalLink from '@lucide/svelte/icons/external-link';
   import {
+    SocketCallError,
     acknowledgeProviderUrl,
     isSocketAbort,
     submitProviderCode,
@@ -25,10 +26,18 @@
     active: boolean;
     challenge: ProviderChallengeDto | null;
     operationStateLabel: string;
+    localBrowserHint?: string;
     onError: (message: string) => void;
   }
 
-  let { machine, active, challenge, operationStateLabel, onError }: Props = $props();
+  let {
+    machine,
+    active,
+    challenge,
+    operationStateLabel,
+    localBrowserHint = '',
+    onError
+  }: Props = $props();
 
   const inputScope = createAbortScope();
   $effect(() => untrack(() => () => inputScope.dispose()));
@@ -90,7 +99,10 @@
         openedChallengeKey = key;
       }
     } catch (error) {
-      if (!signal.aborted && !isSocketAbort(error)) {
+      if (error instanceof SocketCallError && error.code === 'challenge_consumed') {
+        acknowledgedChallengeKey = key;
+        openedChallengeKey = key;
+      } else if (!signal.aborted && !isSocketAbort(error)) {
         onError(presentError(error).summary);
       }
     } finally {
@@ -242,8 +254,13 @@
     {/if}
   </div>
 {:else if active}
-  <p class="flex items-center gap-2 text-[12px] text-[var(--color-text-2)]">
-    <WorkingSpinner size={12} />
-    {operationStateLabel}
-  </p>
+  <div class="flex flex-col gap-1">
+    <p class="flex items-center gap-2 text-[12px] text-[var(--color-text-2)]">
+      <WorkingSpinner size={12} />
+      {operationStateLabel}
+    </p>
+    {#if localBrowserHint}
+      <p class="text-[12px] text-[var(--color-text-3)]">{localBrowserHint}</p>
+    {/if}
+  </div>
 {/if}
