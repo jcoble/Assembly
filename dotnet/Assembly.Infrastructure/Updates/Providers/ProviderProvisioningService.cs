@@ -491,10 +491,21 @@ internal sealed partial class ProviderProvisioningService(
 
         try
         {
-            var raw = await remote.CallFeatureAsync("providers", "runProvisionOp",
-                JsonSerializer.SerializeToElement(args, ProviderOpsJson.Default.RemoteLocalInstallArgs), ct);
-            var reply = raw.Deserialize(ProviderOpsJson.Default.RemoteLocalOpReply)
-                ?? new RemoteLocalOpReply(false, ErrorCode: "install_failed", ErrorDetail: "Empty reply from remote host.");
+            var reply = await RemoteProviderOpClient.RunInstallAsync(
+                remote,
+                args,
+                status => opsStore.Update(opId, cur => cur with
+                {
+                    State = status.State is "queued" ? "running" : status.State,
+                    Phase = status.Phase ?? cur.Phase,
+                    StepIndex = status.StepIndex ?? cur.StepIndex,
+                    StepCount = status.StepCount ?? cur.StepCount,
+                    StepText = status.StepText ?? cur.StepText,
+                    Percent = status.Percent ?? cur.Percent,
+                    BytesDownloaded = status.BytesDownloaded ?? cur.BytesDownloaded,
+                    BytesTotal = status.BytesTotal ?? cur.BytesTotal
+                }),
+                ct);
             if (reply.Succeeded)
                 connections.RefreshCliLocator(machineName);
             return reply;

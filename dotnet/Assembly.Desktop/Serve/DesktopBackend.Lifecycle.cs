@@ -343,10 +343,8 @@ public sealed partial class DesktopBackend
                             WantProvidersCsv: policyStore.ReadEffectiveProvisionedCsvForMachine(machineName));
                         try
                         {
-                            var raw = await remoteMachine.CallFeatureAsync("providers", "runProvisionOp",
-                                JsonSerializer.SerializeToElement(args, ProviderOpsJson.Default.RemoteLocalInstallArgs), ct);
-                            var res = raw.Deserialize(ProviderOpsJson.Default.RemoteLocalOpReply);
-                            if (res is { Succeeded: true })
+                            var res = await RemoteProviderOpClient.RunInstallAsync(remoteMachine, args, onProgress: null, ct);
+                            if (res.Succeeded)
                             {
                                 connections.RefreshCliLocator(machineName);
                                 return;
@@ -387,10 +385,8 @@ public sealed partial class DesktopBackend
                     {
                         var args = new RemoteLocalInstallArgs(recipe.Id, "cli", UpdateOutdated: true, TargetVersion: targetVersion,
                             WantProvidersCsv: policyStore.ReadEffectiveProvisionedCsvForMachine(machineName));
-                        var raw = await remoteMachine.CallFeatureAsync("providers", "runProvisionOp",
-                            JsonSerializer.SerializeToElement(args, ProviderOpsJson.Default.RemoteLocalInstallArgs), ct);
-                        var reply = raw.Deserialize(ProviderOpsJson.Default.RemoteLocalOpReply);
-                        if (reply is { Succeeded: true })
+                        var reply = await RemoteProviderOpClient.RunInstallAsync(remoteMachine, args, onProgress: null, ct);
+                        if (reply.Succeeded)
                         {
                             connections.RefreshCliLocator(machineName);
                             var updatedOwn = ProviderProvisioningService.ResolveCliOwnershipAfterSuccess(
@@ -398,9 +394,9 @@ public sealed partial class DesktopBackend
                             policyStore.SetCliOwnership(machineName, recipe.Id, updatedOwn.InstalledByAssembly, updatedOwn.Path, updatedOwn.Manager);
                             return null;
                         }
-                        if (reply?.ErrorCode == "external_managed" && reply.CliManager == "homebrew")
+                        if (reply.ErrorCode == "external_managed" && reply.CliManager == "homebrew")
                             return "homebrew";
-                        return reply?.ErrorCode ?? reply?.ErrorDetail ?? "update_failed";
+                        return reply.ErrorCode ?? reply.ErrorDetail ?? "update_failed";
                     }
                     return "disconnected";
                 }

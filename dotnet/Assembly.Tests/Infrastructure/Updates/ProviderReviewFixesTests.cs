@@ -1,11 +1,21 @@
+using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
+using Assembly.Application.Common;
 using Assembly.Application.Common.Agents;
+using Assembly.Application.Common.Calls;
+using Assembly.Application.Common.Database;
+using Assembly.Application.Features.Chat.Rows;
+using Assembly.Application.Features.Chat.Sessions;
 using Assembly.Application.Features.Preferences;
 using Assembly.Infrastructure.Agents;
 using Assembly.Infrastructure.Persistence;
+using Assembly.Infrastructure.Remote;
+using Assembly.Infrastructure.Socket;
 using Assembly.Infrastructure.Topics;
 using Assembly.Infrastructure.Updates;
 using Assembly.Infrastructure.Updates.Providers;
 using Assembly.Tests.Features.Chat.Sessions;
+using Microsoft.Extensions.Time.Testing;
 
 namespace Assembly.Tests.Infrastructure.Updates;
 
@@ -231,6 +241,140 @@ public sealed class ProviderReviewFixesTests : IDisposable
         File.WriteAllText(path, content);
         if (!OperatingSystem.IsWindows())
             File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+    }
+
+    [Fact]
+    public async Task RemoteProviderOpClient_completes_past_30s_socket_limit_and_propagates_cancellation()
+    {
+        var fakeTime = new FakeTimeProvider();
+        var home = Directory.CreateDirectory(Path.Combine(_root, "home-remote-op")).FullName;
+        var owningHome = Directory.CreateDirectory(Path.Combine(_root, "user-remote-op")).FullName;
+        var localBin = Directory.CreateDirectory(Path.Combine(owningHome, ".local", "bin")).FullName;
+        var agyBin = Path.Combine(localBin, "agy");
+        WriteExe(agyBin, "#!/bin/sh\necho '1.4.5'\n");
+
+        var shell = Path.Combine(_root, "remote-op-shell.sh");
+        WriteExe(shell, $$"""
+            #!/bin/sh
+            export HOME="{{owningHome}}"
+            export PATH="{{localBin}}:/usr/bin:/bin"
+            shift
+            exec /bin/sh -c "$1"
+            """);
+
+        var agentsPath = Path.Combine(home, "agents.json");
+        AgentsFile.EnsureEmptyFile(agentsPath);
+        var topics = new Topics();
+        var agents = new AgentsFile(agentsPath);
+        agents.BindOwner("local", topics);
+        using var db = AppDatabase.Open(Path.Combine(home, "assembly.db"), fakeTime, topics);
+        var store = RowStore.Open(db);
+        var summaries = SessionSummaries.Load(store);
+        var sessions = SessionStore.Open(db, fakeTime, Path.Combine(_root, "checkouts-remote-op"), summaries);
+        using var hub = new LiveHub(store, topics: topics, summaries: summaries);
+        await using var work = new BackgroundWork(fakeTime, TextWriter.Null);
+        var launcher = new AgentsOnlyLauncher(() => agents);
+        await using var registry = new SessionRegistry(hub, sessions, launcher, fakeTime, TextWriter.Null, work);
+        using var opsStore = new ProviderOpsStore(topics, fakeTime);
+        var safety = new ProviderSafetyService(db, sessions, summaries, registry, null, null, null, opsStore.ActiveOpsFor);
+        var loginEnv = new LoginEnvironmentSnapshot(shell, owningHome, home);
+        await loginEnv.RefreshAsync(CancellationToken.None);
+
+        var feature = new ProviderRemoteOpsFeature(
+            loginEnv, agents, launcher, opsStore, safety, work, home, owningHome,
+            new HttpClient(), fakeTime, () => []);
+        var calls = new DeadlineCallRegistry(fakeTime);
+        feature.Register(calls);
+
+        // 1. Hold package lock across TWO 20s wait heartbeats (> 30s SocketDispatcher.Limit):
+        //    remote op must survive past 40s and succeed once the lock is released.
+        var machineLock = opsStore.MachinePackageLock("local");
+        await machineLock.WaitAsync();
+        var runTask = RemoteProviderOpClient.RunAsync(
+            calls.InvokeAsync,
+            "startProvisionOp",
+            JsonSerializer.SerializeToElement(new RemoteLocalInstallArgs("antigravity", "adapter", ForceRepair: true), ProviderOpsJson.Default.RemoteLocalInstallArgs),
+            onProgress: null,
+            CancellationToken.None);
+
+        using var spin = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (calls.WaitCalls < 2)
+            await Task.Delay(5, spin.Token);
+        fakeTime.Advance(TimeSpan.FromSeconds(20));
+        while (calls.WaitCalls < 3)
+            await Task.Delay(5, spin.Token);
+        fakeTime.Advance(TimeSpan.FromSeconds(20));
+        while (calls.WaitCalls < 4)
+            await Task.Delay(5, spin.Token);
+
+        Assert.False(runTask.IsCompleted, "Remote op should still be alive past 40s (> 30s RPC deadline).");
+        machineLock.Release();
+        var reply = await runTask.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(reply.Succeeded, reply.ErrorDetail);
+        Assert.Empty(opsStore.ActiveOpsFor("local", "antigravity"));
+
+        // 2. Cancelling the client token propagates cancelRemoteOp so the remote op exits cleanly.
+        await machineLock.WaitAsync();
+        try
+        {
+            using var cancelCts = new CancellationTokenSource();
+            var cancelRun = RemoteProviderOpClient.RunAsync(
+                calls.InvokeAsync,
+                "startProvisionOp",
+                JsonSerializer.SerializeToElement(new RemoteLocalInstallArgs("antigravity", "adapter", ForceRepair: true), ProviderOpsJson.Default.RemoteLocalInstallArgs),
+                onProgress: null,
+                cancelCts.Token);
+
+            while (opsStore.ActiveOpsFor("local", "antigravity").Count == 0)
+                await Task.Delay(5, spin.Token);
+            cancelCts.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancelRun.WaitAsync(TimeSpan.FromSeconds(5)));
+
+            while (opsStore.ActiveOpsFor("local", "antigravity").Count > 0)
+                await Task.Delay(5, spin.Token);
+            Assert.Empty(opsStore.ActiveOpsFor("local", "antigravity"));
+        }
+        finally
+        {
+            machineLock.Release();
+        }
+    }
+
+    private sealed class DeadlineCallRegistry(TimeProvider time) : ICallRegistry
+    {
+        private readonly Dictionary<string, Func<JsonElement, CallContext, Task<JsonElement>>> _reads = new(StringComparer.Ordinal);
+        internal int WaitCalls;
+
+        public void Read<TArgs, TResult>(string feature, string method, JsonTypeInfo<TArgs> args, JsonTypeInfo<TResult> result,
+            Func<TArgs, CallContext, Task<TResult>> handler, bool bulk = false)
+        {
+            _reads[$"{feature}/{method}"] = async (json, call) =>
+            {
+                var parsed = json.Deserialize(args)!;
+                var value = await handler(parsed, call);
+                return JsonSerializer.SerializeToElement(value, result);
+            };
+        }
+
+        internal async Task<JsonElement> InvokeAsync(string feature, string method, JsonElement args, CancellationToken ct)
+        {
+            if (method == "waitRemoteOp") Interlocked.Increment(ref WaitCalls);
+            var key = $"{feature}/{method}";
+            if (!_reads.TryGetValue(key, out var fn))
+                throw new CallFailed($"Unknown call {key}", "not_found");
+            using var limit = new CancellationTokenSource(SocketDispatcher.Limit, time);
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, limit.Token);
+            var ctx = new CallContext(linked.Token, "test-conn", Peer: new OwnerPeer());
+            return await fn(args, ctx);
+        }
+
+        public void Write<TArgs, TResult>(string feature, string method, JsonTypeInfo<TArgs> args, JsonTypeInfo<TResult> result,
+            Func<TArgs, CallContext, Task<Func<IWriteScope, TResult>>> handler, Func<TArgs, string?>? order = null,
+            Action<TArgs, CallContext>? failed = null, bool bulk = false) => throw new NotSupportedException();
+        public void Save<TValue>(string feature, JsonTypeInfo<TValue> value, Action<string, TValue, IWriteScope> save) => throw new NotSupportedException();
+        public void Closed(Action<string> connection) => throw new NotSupportedException();
+        public void Topic<TItem>(string topic, JsonTypeInfo<TItem> item, Func<TItem, string> key, Func<string?, CallContext, IReadOnlyList<TItem>> state, bool terminal = false) => throw new NotSupportedException();
+        public void Rows(string topic, Func<string, long?, CallContext, (long Seq, IReadOnlyList<string> Rows)> state, Action<string, CallContext>? opened = null) => throw new NotSupportedException();
     }
 
     [Fact]

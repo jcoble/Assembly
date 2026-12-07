@@ -196,12 +196,9 @@ internal sealed partial class ProviderProvisioningService
                     }
                     else if (connections.ByName(machine) is { } remote)
                     {
-                        var payload = JsonSerializer.SerializeToElement(
-                            new RemoteLocalUninstallArgs(recipe.Id, component, args.RemovePreexistingCli, args.WipeConfigAndAuth, ownedByAssembly),
-                            ProviderOpsJson.Default.RemoteLocalUninstallArgs);
-                        var raw = await remote.CallFeatureAsync("providers", "runUninstallOp", payload, ct);
-                        var reply = raw.Deserialize(ProviderOpsJson.Default.RemoteLocalOpReply);
-                        if (reply is { Succeeded: false })
+                        var remoteArgs = new RemoteLocalUninstallArgs(recipe.Id, component, args.RemovePreexistingCli, args.WipeConfigAndAuth, ownedByAssembly);
+                        var reply = await RemoteProviderOpClient.RunUninstallAsync(remote, remoteArgs, ct);
+                        if (!reply.Succeeded)
                             throw new CallFailed(reply.ErrorDetail ?? "Remote uninstall failed.", reply.ErrorCode ?? "uninstall_failed");
                         connections.RefreshCliLocator(machine);
                         if (component != "adapter") policyStore.ClearCliOwnership(machine, recipe.Id);

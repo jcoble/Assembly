@@ -303,7 +303,7 @@ public static class ServeRun
             using var providerOpsStore = new ProviderOpsStore(topics, TimeProvider.System);
             var providerSafety = new ProviderSafetyService(db, sessionStore, summaries, registry, terminals, null, null, providerOpsStore.ActiveOpsFor);
             var providerRemoteOps = agents is null ? null : new ProviderRemoteOpsFeature(
-                loginEnv, agents, launcher, providerOpsStore, providerSafety, options.Home, owningHome, usageHttp, TimeProvider.System,
+                loginEnv, agents, launcher, providerOpsStore, providerSafety, work, options.Home, owningHome, usageHttp, TimeProvider.System,
                 registry.PinnedAdapterPaths, capturePublisher is null ? null : () => capturePublisher.ReloadAndPublishAsync(CancellationToken.None));
             using var agentsTranscript = new Assembly.Infrastructure.Transcript.AgentsTranscriptFeature(db, engine, sessionStore, launcher, connections: null, topics: topics, hub: hub);
             app = ApiServer.Build(new ApiServices(hub, sessionStore, machines, attachments, token, mcp, db.Writer, topics,

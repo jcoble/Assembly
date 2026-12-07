@@ -12,6 +12,7 @@
   import { Button } from '@/shared/ui/button';
   import * as Dialog from '@/shared/ui/dialog';
   import { WorkingSpinner } from '@/shared/ui/working-spinner';
+  import { buildProviderUninstallPayload } from '../model/providerUninstallPayload';
   import type { UnifiedProviderEntry, UnifiedProviderHost } from '../model/unifiedProviders';
 
   export interface ProviderUninstallRequest {
@@ -115,18 +116,18 @@
     submitting = true;
     submitError = '';
     try {
-      const effectiveScope =
-        has2Components && componentChoice === 'adapter_only' ? 'component' : request.scope;
       await providerOpsStore.uninstall(
-        {
-          scope: effectiveScope,
-          machine: request.host?.machineName,
-          provider: request.entry.id,
-          component: has2Components && componentChoice === 'adapter_only' ? 'adapter' : undefined,
-          removePreexistingCli: showPreexistingOptIn ? removePreexistingCli : undefined,
-          wipeConfigAndAuth: wipeAuth,
-          stopActiveSessions: blockingSessions.length > 0
-        },
+        buildProviderUninstallPayload({
+          scope: request.scope,
+          machineName: request.host?.machineName,
+          providerId: request.entry.id,
+          has2Components,
+          componentChoice,
+          showPreexistingOptIn,
+          removePreexistingCli,
+          wipeAuth,
+          hasBlockingSessions: blockingSessions.length > 0
+        }),
         { signal }
       );
       if (!signal.aborted) onClose();

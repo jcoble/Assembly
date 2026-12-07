@@ -237,6 +237,30 @@ internal sealed record RemoteLocalOpReply(
     string? RecoveryAction = null,
     string? PrereqCommand = null);
 
+internal sealed record RemoteOpStartedReply(string OpId);
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+internal sealed record RemoteOpWaitArgs(
+    [property: JsonRequired] string OpId,
+    int LastSeq = 0,
+    int WaitMs = 20_000);
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+internal sealed record RemoteOpCancelArgs([property: JsonRequired] string OpId);
+
+internal sealed record RemoteOpStatusReply(
+    string OpId,
+    int Seq,
+    string State,
+    string? Phase = null,
+    int? StepIndex = null,
+    int? StepCount = null,
+    string? StepText = null,
+    int? Percent = null,
+    long? BytesDownloaded = null,
+    long? BytesTotal = null,
+    RemoteLocalOpReply? Result = null);
+
 internal sealed record CliOwnershipRecord(bool InstalledByAssembly, string? Path, string? Manager);
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
@@ -266,6 +290,10 @@ internal sealed record CliOwnershipRecord(bool InstalledByAssembly, string? Path
 [JsonSerializable(typeof(RemoteLocalInstallArgs))]
 [JsonSerializable(typeof(RemoteLocalUninstallArgs))]
 [JsonSerializable(typeof(RemoteLocalOpReply))]
+[JsonSerializable(typeof(RemoteOpStartedReply))]
+[JsonSerializable(typeof(RemoteOpWaitArgs))]
+[JsonSerializable(typeof(RemoteOpCancelArgs))]
+[JsonSerializable(typeof(RemoteOpStatusReply))]
 [JsonSerializable(typeof(IReadOnlyList<ProviderDetectionDto>))]
 [JsonSerializable(typeof(List<string>))]
 [JsonSerializable(typeof(Dictionary<string, List<string>>))]
