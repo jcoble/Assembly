@@ -183,4 +183,91 @@ public sealed class RemoteReleaseFeedTests
         { ["https://api.github.com/repos/jcoble/Assembly/releases?per_page=100"] = "[]"u8.ToArray() })));
         Assert.Equal("release_missing", (await Assert.ThrowsAsync<CallFailed>(() => feed.LatestAsync(default))).Reason);
     }
+
+    [Fact]
+    public async Task AdaptersForAsync_discovers_signed_release_from_releases_atom_without_calling_github_api_and_caches()
+    {
+        var signer = new ReleaseSigner();
+        var manifest = """{"schemaVersion":1,"target":"darwin-arm64","archive":{"file":"assembly-adapters-darwin-arm64.tar.gz","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}"""u8.ToArray();
+        var signature = signer.Sign(manifest);
+        var atom = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <feed xmlns="http://www.w3.org/2005/Atom">
+              <entry>
+                <id>tag:github.com,2008:Repository/1/assembly-providers-99-1</id>
+                <link rel="alternate" type="text/html" href="https://github.com/jcoble/Assembly/releases/tag/assembly-providers-99-1"/>
+              </entry>
+              <entry>
+                <id>tag:github.com,2008:Repository/1/assembly-providers-98-1</id>
+                <link rel="alternate" type="text/html" href="https://github.com/jcoble/Assembly/releases/tag/assembly-providers-98-1"/>
+              </entry>
+            </feed>
+            """u8.ToArray();
+        // assembly-providers-99-1 has no .sig (mid-publish/unsigned), so feed skips cleanly to signed 98-1.
+        var handler = new Handler(new()
+        {
+            ["https://github.com/jcoble/Assembly/releases.atom"] = atom,
+            ["https://github.com/jcoble/Assembly/releases/download/assembly-providers-99-1/assembly-adapters-darwin-arm64.json"] = manifest,
+            ["https://github.com/jcoble/Assembly/releases/download/assembly-providers-98-1/assembly-adapters-darwin-arm64.json"] = manifest,
+            ["https://github.com/jcoble/Assembly/releases/download/assembly-providers-98-1/assembly-adapters-darwin-arm64.json.sig"] = signature,
+        });
+        var feed = new RemoteReleaseFeed(new HttpClient(handler), signer.PublicKey);
+
+        var first = await feed.AdaptersForAsync("darwin-arm64", default);
+        var asksAfterFirst = handler.Asked.Count;
+        var second = await feed.AdaptersForAsync("darwin-arm64", default);
+
+        Assert.Equal("assembly-providers-98-1", first.Tag);
+        Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(manifest)), first.ManifestSha256);
+        Assert.Equal(first, second);
+        Assert.Equal(asksAfterFirst, handler.Asked.Count);
+        Assert.DoesNotContain(handler.Asked, url => url.Contains("api.github.com", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Listing_sends_IfNoneMatch_and_reuses_cached_body_on_304()
+    {
+        var signer = new ReleaseSigner();
+        var record = Record();
+        var signed = signer.Sign(record);
+        var adapterSigned = signer.Sign(Manifest);
+        var listing = Listing(1000, record.Length, signed.Length, "github.com", Manifest.Length, adapterSigned.Length);
+        var listingCalls = 0;
+        string? secondIfNoneMatch = null;
+        var etagHandler = new EtagHandler(req =>
+        {
+            var url = req.RequestUri!.ToString();
+            if (url == "https://api.github.com/repos/jcoble/Assembly/releases?per_page=100")
+            {
+                listingCalls++;
+                if (listingCalls == 1)
+                {
+                    var ok = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(listing) };
+                    ok.Headers.ETag = new System.Net.Http.Headers.EntityTagHeaderValue("\"v1\"");
+                    return ok;
+                }
+                secondIfNoneMatch = req.Headers.IfNoneMatch.FirstOrDefault()?.Tag;
+                return new HttpResponseMessage(HttpStatusCode.NotModified);
+            }
+            if (url == Base + Archive + ".download.json") return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(record) };
+            if (url == Base + Archive + ".download.json.sig") return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(signed) };
+            if (url == AdapterBase + AdapterManifest) return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(Manifest) };
+            if (url == AdapterBase + AdapterManifest + ".sig") return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(adapterSigned) };
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+        var feed = new RemoteReleaseFeed(new HttpClient(etagHandler), signer.PublicKey);
+
+        var first = await feed.LatestAsync(default);
+        var second = await feed.LatestAsync(default);
+
+        Assert.Equal(first.Record.Version, second.Record.Version);
+        Assert.Equal("\"v1\"", secondIfNoneMatch);
+        Assert.Equal(2, listingCalls);
+    }
+
+    private sealed class EtagHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(respond(request));
+    }
 }
