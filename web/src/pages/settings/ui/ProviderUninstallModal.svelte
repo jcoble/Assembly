@@ -12,7 +12,10 @@
   import { Button } from '@/shared/ui/button';
   import * as Dialog from '@/shared/ui/dialog';
   import { WorkingSpinner } from '@/shared/ui/working-spinner';
-  import { buildProviderUninstallPayload } from '../model/providerUninstallPayload';
+  import {
+    buildProviderUninstallPayload,
+    findPreexistingCliHosts
+  } from '../model/providerUninstallPayload';
   import type { UnifiedProviderEntry, UnifiedProviderHost } from '../model/unifiedProviders';
 
   export interface ProviderUninstallRequest {
@@ -52,19 +55,27 @@
   const has2Components = $derived(
     Boolean(inspection?.hasExternalAdapter ?? request?.entry.hasExternalAdapter)
   );
-  const cliInstalledByAssembly = $derived(
-    inspection?.cliInstalledByAssembly ?? request?.host?.cliInstalledByAssembly ?? false
-  );
-  const cliManager = $derived(inspection?.cliManager ?? request?.host?.manager ?? 'external');
-  const cliPath = $derived(inspection?.cliPath ?? request?.host?.cliPath ?? null);
   const shellName = $derived(
     inspection?.shellCommandName ?? request?.entry.cliBinaryName ?? request?.entry.id ?? 'cli'
   );
   const keptFilesNote = $derived(
     inspection?.keptConfigNote ?? request?.entry.keptConfigNote ?? 'provider config & chat history'
   );
+  const preexistingHosts = $derived(
+    findPreexistingCliHosts(
+      inspection?.affectedMachines,
+      request?.host ? [request.host] : (request?.entry.hosts ?? null)
+    )
+  );
+  const preexistingCliSummary = $derived(
+    preexistingHosts.length === 1
+      ? `${preexistingHosts[0].manager} CLI (${preexistingHosts[0].cliPath ?? shellName})${request?.scope === 'provider_all' ? ` on ${preexistingHosts[0].label}` : ''}`
+      : preexistingHosts
+          .map((h) => `${h.label}: ${h.manager} (${h.cliPath ?? shellName})`)
+          .join(', ')
+  );
   const showPreexistingOptIn = $derived(
-    !cliInstalledByAssembly && Boolean(cliPath) && (!has2Components || componentChoice === 'both')
+    preexistingHosts.length > 0 && (!has2Components || componentChoice === 'both')
   );
   const blockingSessions = $derived(inspection?.blockingSessions ?? []);
 
@@ -215,9 +226,9 @@
             </div>
           {/if}
 
-          {#if !cliInstalledByAssembly && has2Components && componentChoice === 'adapter_only' && cliPath}
+          {#if preexistingHosts.length > 0 && has2Components && componentChoice === 'adapter_only'}
             <div class="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-[11.5px] text-emerald-200">
-              Pre-existing {cliManager} CLI (<code class="font-mono">{cliPath}</code>) is protected and stays untouched for terminal use.
+              Pre-existing {preexistingCliSummary} is protected and stays untouched for terminal use.
             </div>
           {/if}
 
@@ -230,7 +241,7 @@
               />
               <div class="flex flex-col gap-0.5">
                 <span class="font-semibold text-[var(--color-attention)]">
-                  Also uninstall pre-existing {cliManager} CLI (<code class="font-mono">{cliPath}</code>)
+                  Also uninstall pre-existing {preexistingCliSummary}
                 </span>
                 <span class="text-[11.5px] text-[var(--color-text-2)]">
                   Installed outside Assembly — unchecked by default so your external terminal workflow isn't removed unexpectedly.

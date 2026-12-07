@@ -1,3 +1,60 @@
+export interface PreexistingCliHostSummary {
+  machine: string;
+  label: string;
+  manager: string;
+  cliPath: string | null;
+}
+
+export interface InspectMachineImpactLike {
+  machine: string;
+  label?: string | null;
+  cliInstalled?: boolean;
+  cliInstalledByAssembly?: boolean;
+  cliManager?: string | null;
+  cliPath?: string | null;
+}
+
+export interface FallbackHostLike {
+  machineName: string;
+  label: string;
+  connected?: boolean;
+  cliInstalledByAssembly?: boolean;
+  manager?: string | null;
+  cliPath?: string | null;
+}
+
+/**
+ * Identifies individual machines with a pre-existing (non-Assembly-owned) CLI so mixed-ownership
+ * multi-machine uninstalls still offer explicit opt-in consent instead of being masked by an
+ * aggregate `cliInstalledByAssembly` OR flag.
+ */
+export function findPreexistingCliHosts(
+  affectedMachines: readonly InspectMachineImpactLike[] | undefined | null,
+  fallbackHosts: readonly FallbackHostLike[] | undefined | null
+): PreexistingCliHostSummary[] {
+  if (affectedMachines && affectedMachines.length > 0) {
+    return affectedMachines
+      .filter((m) => Boolean(m.cliInstalled) && !m.cliInstalledByAssembly)
+      .map((m) => ({
+        machine: m.machine,
+        label: m.label || m.machine,
+        manager: m.cliManager || 'external',
+        cliPath: m.cliPath ?? null
+      }));
+  }
+  if (fallbackHosts && fallbackHosts.length > 0) {
+    return fallbackHosts
+      .filter((h) => h.connected !== false && !h.cliInstalledByAssembly && Boolean(h.cliPath))
+      .map((h) => ({
+        machine: h.machineName,
+        label: h.label,
+        manager: h.manager || 'external',
+        cliPath: h.cliPath ?? null
+      }));
+  }
+  return [];
+}
+
 export interface ProviderUninstallPayloadInput {
   scope: 'provider_machine' | 'provider_all';
   machineName?: string;
