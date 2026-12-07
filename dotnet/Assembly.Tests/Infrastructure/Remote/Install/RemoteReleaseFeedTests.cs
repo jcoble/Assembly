@@ -5,6 +5,7 @@ using System.Text.Json;
 using Assembly.Application.Common.Calls;
 using Assembly.Infrastructure.Remote.Install;
 using Assembly.Infrastructure.Socket;
+using Microsoft.Extensions.Time.Testing;
 
 namespace Assembly.Tests.Infrastructure.Remote;
 
@@ -271,7 +272,7 @@ public sealed class RemoteReleaseFeedTests
             Task.FromResult(respond(request));
     }
 
-    private sealed class ChunkedSlowStream(byte[][] chunks, TimeSpan delayPerChunk, bool stallAfterFirst = false) : Stream
+    private sealed class ChunkedSlowStream(byte[][] chunks, FakeTimeProvider clock, TimeSpan stepPerChunk, TimeSpan? stallAdvance = null) : Stream
     {
         private int _index;
         public override bool CanRead => true;
@@ -284,18 +285,20 @@ public sealed class RemoteReleaseFeedTests
         public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
         public override void SetLength(long value) => throw new NotSupportedException();
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
-        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
         {
-            if (_index > 0 && stallAfterFirst)
+            if (_index > 0 && stallAdvance is { } stall)
             {
-                await Task.Delay(Timeout.Infinite, cancellationToken);
-                return 0;
+                clock.Advance(stall);
+                cancellationToken.ThrowIfCancellationRequested();
+                return ValueTask.FromResult(0);
             }
-            if (_index >= chunks.Length) return 0;
-            await Task.Delay(delayPerChunk, cancellationToken);
+            if (_index >= chunks.Length) return ValueTask.FromResult(0);
+            clock.Advance(stepPerChunk);
+            cancellationToken.ThrowIfCancellationRequested();
             var chunk = chunks[_index++];
             chunk.CopyTo(buffer);
-            return chunk.Length;
+            return ValueTask.FromResult(chunk.Length);
         }
     }
 
@@ -307,16 +310,17 @@ public sealed class RemoteReleaseFeedTests
         var signer = new ReleaseSigner();
         var sig = Encoding.UTF8.GetString(signer.Sign(payload));
         var appUrl = Base + "Assembly_1.2.3_aarch64.app.tar.gz";
+        var clock = new FakeTimeProvider();
         var handler = new EtagHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
         {
-            Content = new StreamContent(new ChunkedSlowStream(chunks, TimeSpan.FromMilliseconds(45)))
+            Content = new StreamContent(new ChunkedSlowStream(chunks, clock, TimeSpan.FromSeconds(20)))
         });
-        var feed = new RemoteReleaseFeed(new HttpClient(handler), signer.PublicKey, chunkTimeout: TimeSpan.FromMilliseconds(140));
+        var feed = new RemoteReleaseFeed(new HttpClient(handler), signer.PublicKey, clock, chunkTimeout: TimeSpan.FromSeconds(30));
         var dir = Directory.CreateTempSubdirectory("feed-chunk-ok-");
         try
         {
             var dest = Path.Combine(dir.FullName, "app.tar.gz");
-            // 5 chunks * 45ms = ~225ms total > 140ms chunkTimeout, yet each chunk arrives in 45ms < 140ms.
+            // 5 chunks * 20s = 100s virtual total > 30s chunkTimeout, yet each chunk arrives in 20s < 30s.
             await feed.DownloadAppAsync(new("1.2.3", appUrl, payload.Length, sig), dest, default);
             Assert.Equal(payload, File.ReadAllBytes(dest));
         }
@@ -330,11 +334,12 @@ public sealed class RemoteReleaseFeedTests
         var signer = new ReleaseSigner();
         var sig = Encoding.UTF8.GetString(signer.Sign(payload));
         var appUrl = Base + "Assembly_1.2.3_aarch64.app.tar.gz";
+        var clock = new FakeTimeProvider();
         var handler = new EtagHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
         {
-            Content = new StreamContent(new ChunkedSlowStream([payload[..6], payload[6..]], TimeSpan.FromMilliseconds(10), stallAfterFirst: true))
+            Content = new StreamContent(new ChunkedSlowStream([payload[..6], payload[6..]], clock, TimeSpan.FromSeconds(5), stallAdvance: TimeSpan.FromSeconds(31)))
         });
-        var feed = new RemoteReleaseFeed(new HttpClient(handler), signer.PublicKey, chunkTimeout: TimeSpan.FromMilliseconds(80));
+        var feed = new RemoteReleaseFeed(new HttpClient(handler), signer.PublicKey, clock, chunkTimeout: TimeSpan.FromSeconds(30));
         var dir = Directory.CreateTempSubdirectory("feed-chunk-stall-");
         try
         {
