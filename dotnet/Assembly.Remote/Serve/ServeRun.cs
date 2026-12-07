@@ -207,7 +207,7 @@ public static class ServeRun
                     workflowReceipts = WorkflowReceipts.Create(db, runtime.Machine, sessions);
                     if (engineEffects is not null) return engineEffects;
                     var catalogue = new AgentCatalogue(sessions, probeFolder, TimeProvider.System);
-                    var runner = new SignInRunner(challenges, terminals, launcher, probeFolder, TimeProvider.System, Console.Out);
+                    var runner = new SignInRunner(challenges, terminals, launcher, probeFolder, TimeProvider.System, Console.Out, preferDeviceMethod: true);
                     var signIn = new SignInEffects(db, runner, launcher, sessions, challenges, runtime, TimeProvider.System);
                     var proofRoot = Path.Combine(options.Home, "workflow-proof");
                     var workspace = new WorkspaceEffects(db, runtime.Commands, runtime.Machine, proofRoot,

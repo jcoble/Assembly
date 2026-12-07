@@ -302,6 +302,60 @@ public sealed class SignInRunnerTests
         Assert.DoesNotContain("PRIVATE_CANARY", log.ToString());
     }
 
+    [Fact]
+    public async Task Terminal_osc8_hyperlink_with_bel_extracts_single_clean_url_with_wide_pty()
+    {
+        var board = new ChallengeBoard();
+        var changes = Channel.CreateUnbounded<string>();
+        board.Changed += id => changes.Writer.TryWrite(id);
+        var launcher = new Launcher { CanRunTerminalAuthentication = true };
+        var terminals = new Terminals();
+        await using var session = await Runner(launcher, terminals, board).StartAsync(Descriptor(), "cli", "operation", default);
+        var work = session.Completion;
+        await Initialize(await launcher.Next(), TerminalMethod);
+        var start = await terminals.Started.Reader.ReadAsync().AsTask().WaitAsync(Limit);
+        Assert.True(start.Cols >= 512);
+        const string expected = "https://claude.ai/oauth/authorize?z-OkNHq05GxQ258oFWb_DDTC8nbjtINxkbOeO3d4D4QKg";
+        terminals.Emit($"Opening browser to sign in...\r\nIf the browser didn't open, visit:\r\n\u001b]8;;{expected}\u0007{expected}\u001b]8;;\u0007\r\nPaste code here > ");
+        await changes.Reader.ReadAsync().AsTask().WaitAsync(Limit);
+        var challenge = Assert.IsType<Challenge>(board.Current("operation"));
+        Assert.Equal(expected, challenge.Link!.OriginalString);
+        Assert.True(challenge.WantsCode);
+        await session.CancelAsync().WaitAsync(Limit);
+        Assert.Equal(SignInEnd.Cancelled, await work);
+    }
+
+    [Fact]
+    public async Task Headless_runner_prefers_device_method_and_forwards_url_elicitation_message()
+    {
+        var board = new ChallengeBoard();
+        var changes = Channel.CreateUnbounded<string>();
+        board.Changed += id => changes.Writer.TryWrite(id);
+        var launcher = new Launcher();
+        var runner = new SignInRunner(board, new Terminals(), launcher, "/probe", TimeProvider.System, TextWriter.Null, preferDeviceMethod: true);
+        await using var session = await runner.StartAsync(Descriptor(), null, "operation", default);
+        var work = session.Completion;
+        var link = await launcher.Next();
+        await Initialize(link, """[{"methodId":"chat-gpt","name":"ChatGPT","type":"agent"},{"methodId":"chat-gpt-device-code","name":"ChatGPT (device code)","type":"agent"}]""");
+        var login = await link.Agent.ReadAsync();
+        Assert.Equal("chat-gpt-device-code", login.GetProperty("params").GetProperty("methodId").GetString());
+        const string deviceUrl = "https://auth.openai.com/codex/device";
+        const string deviceMessage = "Sign in to ChatGPT and enter this code: NJB3-MP3G0";
+        await link.Agent.SendAsync("{\"jsonrpc\":\"2.0\",\"id\":42,\"method\":\"elicitation/create\",\"params\":{\"mode\":\"url\",\"url\":" +
+            JsonSerializer.Serialize(deviceUrl) + ",\"message\":" + JsonSerializer.Serialize(deviceMessage) +
+            ",\"elicitationId\":\"dev-1\",\"requestId\":" + login.GetProperty("id").GetRawText() + "}}");
+        await changes.Reader.ReadAsync().AsTask().WaitAsync(Limit);
+        var challenge = Assert.IsType<Challenge>(board.Current("operation"));
+        Assert.Equal(deviceUrl, challenge.Link!.OriginalString);
+        Assert.Equal(deviceMessage, challenge.Message);
+        Assert.False(challenge.WantsCode);
+        await board.AcknowledgeUrlAsync("operation", challenge.Generation, deviceUrl, default);
+        var answer = await link.Agent.ReadAsync();
+        Assert.Equal("accept", answer.GetProperty("result").GetProperty("action").GetString());
+        await link.Agent.ReplyAsync(login, "{}");
+        Assert.Equal(SignInEnd.SignedIn, await work.WaitAsync(Limit));
+    }
+
     private static SignInRunner Runner(Launcher launcher, Terminals? terminals = null, ChallengeBoard? board = null) =>
         new(board ?? new(), terminals ?? new(), launcher, "/probe", TimeProvider.System, TextWriter.Null);
     private static string Method(JsonElement request) => request.GetProperty("method").GetString()!;

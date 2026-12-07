@@ -71,7 +71,10 @@
   );
 
   const isRemoteTarget = $derived(
-    Boolean(target.machine) && target.machine !== socketConnectionStore.localEngineMachine
+    Boolean(target.machine) &&
+      target.machine !== 'local' &&
+      Boolean(socketConnectionStore.localEngineMachine) &&
+      target.machine !== socketConnectionStore.localEngineMachine
   );
   const remoteMachine = $derived(
     isRemoteTarget
@@ -105,7 +108,7 @@
 
   const active = $derived(Boolean(operation?.active));
   const methods = $derived(runnableSignInMethods(record?.methods ?? []));
-  const recommendedMethodId = $derived(defaultSignInMethodId(methods, null));
+  const recommendedMethodId = $derived(defaultSignInMethodId(methods, null, isRemoteTarget));
   const effectiveMethodId = $derived(selectedMethodId ?? recommendedMethodId);
   const selectedMethod = $derived(
     methods.find((method) => method.methodId === effectiveMethodId) ?? null

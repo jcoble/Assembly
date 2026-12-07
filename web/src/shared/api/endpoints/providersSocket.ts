@@ -11,6 +11,7 @@ export interface ProviderChallengeDto {
   wantsCode?: boolean;
   terminalId?: string | null;
   ready?: boolean;
+  message?: string | null;
 }
 
 export interface ProviderRuntimeSettingsDto {

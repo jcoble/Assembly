@@ -18,6 +18,7 @@
   import { Button } from '@/shared/ui/button';
   import { Input } from '@/shared/ui/input';
   import { WorkingSpinner } from '@/shared/ui/working-spinner';
+  import { parseChallengeMessage } from '../model/providerSignInTypes';
 
   interface Props {
     machine: string;
@@ -33,7 +34,9 @@
   $effect(() => untrack(() => () => inputScope.dispose()));
 
   let openedChallengeKey = $state<string | null>(null);
+  let acknowledgedChallengeKey = $state<string | null>(null);
   let copiedChallengeKey = $state<string | null>(null);
+  let copiedCodeKey = $state<string | null>(null);
   let openingLink = $state(false);
   let codeValue = $state('');
   let submittingCode = $state(false);
@@ -41,6 +44,7 @@
   const challengeKey = $derived(
     challenge ? `${challenge.operationId}:${challenge.generation}` : null
   );
+  const parsedMessage = $derived(parseChallengeMessage(challenge?.message, challenge?.link));
 
   $effect(() => {
     void challengeKey;
@@ -48,7 +52,9 @@
       codeValue = '';
       if (!challengeKey) {
         openedChallengeKey = null;
+        acknowledgedChallengeKey = null;
         copiedChallengeKey = null;
+        copiedCodeKey = null;
         openingLink = false;
         submittingCode = false;
       }
@@ -59,11 +65,17 @@
     const current = challenge;
     if (!current?.link || openingLink) return;
     const key = `${current.operationId}:${current.generation}`;
+    onError('');
+    openExternalUrl(current.link);
+    // Terminal challenges (wantsCode=true) wait for pasted code input rather than URL consent;
+    // URL-consent challenges must only be acknowledged once per generation so "Open browser again" stays clean.
+    if (current.wantsCode || acknowledgedChallengeKey === key) {
+      openedChallengeKey = key;
+      return;
+    }
     const signal = inputScope.next();
     openingLink = true;
-    onError('');
     try {
-      openExternalUrl(current.link);
       await acknowledgeProviderUrl(
         {
           operationId: current.operationId,
@@ -73,7 +85,10 @@
         },
         { signal }
       );
-      if (!signal.aborted) openedChallengeKey = key;
+      if (!signal.aborted) {
+        acknowledgedChallengeKey = key;
+        openedChallengeKey = key;
+      }
     } catch (error) {
       if (!signal.aborted && !isSocketAbort(error)) {
         onError(presentError(error).summary);
@@ -88,6 +103,17 @@
     try {
       await navigator.clipboard.writeText(challenge.link);
       copiedChallengeKey = challengeKey;
+    } catch {
+      // Clipboard may be unavailable outside secure contexts.
+    }
+  }
+
+  async function handleCopyCode(): Promise<void> {
+    const code = parsedMessage?.code;
+    if (!code || typeof navigator === 'undefined' || !navigator.clipboard) return;
+    try {
+      await navigator.clipboard.writeText(code);
+      copiedCodeKey = challengeKey;
     } catch {
       // Clipboard may be unavailable outside secure contexts.
     }
@@ -123,6 +149,29 @@
 
 {#if active && challenge}
   <div class="border-border/70 bg-secondary/40 flex flex-col gap-2.5 rounded-lg border p-3">
+    {#if parsedMessage}
+      <div class="flex flex-col gap-1.5">
+        <p class="text-[12px] text-[var(--color-text-2)]">{parsedMessage.text}</p>
+        {#if parsedMessage.code}
+          <div class="border-border/70 bg-background/80 flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5">
+            <code
+              class="select-all font-mono text-[15px] font-semibold tracking-wider text-[var(--color-text)]"
+              data-testid="provider-signin-device-code"
+            >
+              {parsedMessage.code}
+            </code>
+            <Button variant="secondary" size="xs" onclick={() => void handleCopyCode()}>
+              {#if copiedCodeKey === challengeKey}
+                <Check class="size-3.5" aria-hidden="true" />Copied
+              {:else}
+                <Copy class="size-3.5" aria-hidden="true" />Copy code
+              {/if}
+            </Button>
+          </div>
+        {/if}
+      </div>
+    {/if}
+
     {#if challenge.link}
       <div class="flex flex-col gap-1.5">
         <div class="flex flex-wrap items-center gap-2">
@@ -144,9 +193,13 @@
           </Button>
         </div>
         <p class="text-[12px] text-[var(--color-text-2)]">
-          {openedChallengeKey === challengeKey
-            ? 'Finish signing in in your browser — Assembly will update automatically once approved.'
-            : 'Your browser will open to complete sign-in securely with your subscription.'}
+          {#if openedChallengeKey === challengeKey}
+            {challenge.wantsCode
+              ? 'Complete sign-in in your browser, then paste the verification code below.'
+              : 'Finish signing in in your browser — Assembly will update automatically once approved.'}
+          {:else}
+            Your browser will open to complete sign-in securely with your subscription.
+          {/if}
         </p>
       </div>
     {/if}
