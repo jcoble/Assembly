@@ -160,6 +160,52 @@ public sealed class ProviderReviewFixesTests : IDisposable
     }
 
     [Fact]
+    public async Task Uninstaller_rejects_stale_cli_ownership_when_user_switches_to_different_standalone_binary_path()
+    {
+        var home = Directory.CreateDirectory(Path.Combine(_root, "home-own-drift")).FullName;
+        var owningHome = Directory.CreateDirectory(Path.Combine(_root, "user-own-drift")).FullName;
+        var ownedDir = Directory.CreateDirectory(Path.Combine(owningHome, ".local", "bin")).FullName;
+        var customDir = Directory.CreateDirectory(Path.Combine(owningHome, "custom-bin")).FullName;
+        var ownedBinA = Path.Combine(ownedDir, "agy");
+        var customBinB = Path.Combine(customDir, "agy");
+        WriteExe(ownedBinA, "#!/bin/sh\necho '1.4.5'\n");
+        WriteExe(customBinB, "#!/bin/sh\necho '1.5.0'\n");
+
+        var shell = Path.Combine(_root, "own-drift-shell.sh");
+        WriteExe(shell, $$"""
+            #!/bin/sh
+            export HOME="{{owningHome}}"
+            export PATH="{{customDir}}:/usr/bin:/bin"
+            shift
+            exec /bin/sh -c "$1"
+            """);
+
+        var agentsPath = Path.Combine(home, "agents.json");
+        AgentsFile.EnsureEmptyFile(agentsPath);
+        var topics = new Topics();
+        var agents = new AgentsFile(agentsPath);
+        agents.BindOwner("local", topics);
+        agents.UpsertBuiltin(new AgentDescriptor("antigravity", "Antigravity", customBinB, ["acp"],
+            new Dictionary<string, string>(), Cli: customBinB, VendorFamily: "antigravity"));
+
+        var loginEnv = new LoginEnvironmentSnapshot(shell, owningHome, home);
+        await loginEnv.RefreshAsync(CancellationToken.None);
+        var uninstaller = new ProviderUninstaller(
+            loginEnv, agents, new AgentsOnlyLauncher(() => agents), home, owningHome, TimeProvider.System, () => []);
+
+        // Stored ownership points to path A, while active configured binary is path B:
+        // removePreexistingCli=false must NOT delete path B despite InstalledByAssembly=true for path A.
+        var staleOwnership = new CliOwnershipRecord(InstalledByAssembly: true, Path: ownedBinA, Manager: "native");
+        var keepResult = await uninstaller.UninstallAsync(
+            BuiltinProviderCatalog.All["antigravity"], "local", "all",
+            cliInstalledByAssembly: true, removePreexistingCli: false, wipeConfigAndAuth: false,
+            CancellationToken.None, storedOwnership: staleOwnership);
+
+        Assert.True(keepResult.Succeeded, keepResult.ErrorDetail);
+        Assert.True(File.Exists(customBinB), "Pre-existing standalone CLI at path B must not be deleted by stale ownership for path A.");
+    }
+
+    [Fact]
     public async Task AdapterOnly_update_preserves_custom_configured_cli_outside_path_unless_reset_requested()
     {
         var home = Directory.CreateDirectory(Path.Combine(_root, "home-custom-cli")).FullName;

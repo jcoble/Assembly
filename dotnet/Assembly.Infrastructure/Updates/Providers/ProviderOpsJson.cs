@@ -224,7 +224,9 @@ internal sealed record RemoteLocalUninstallArgs(
     string Component = "all",
     bool RemovePreexistingCli = false,
     bool WipeConfigAndAuth = false,
-    bool CliInstalledByAssembly = false);
+    bool CliInstalledByAssembly = false,
+    string? ExpectedCliPath = null,
+    string? ExpectedCliManager = null);
 
 internal sealed record RemoteLocalOpReply(
     bool Succeeded,

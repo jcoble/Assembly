@@ -167,6 +167,9 @@ internal sealed class ProviderRemoteOpsFeature(
                         await sem.WaitAsync(ct);
                         lockAcquired = true;
                         var uninstaller = new ProviderUninstaller(loginEnv, agentsFile, launcher, home, owningHome, time, pinnedBundles);
+                        var storedOwnership = args.CliInstalledByAssembly
+                            ? new CliOwnershipRecord(true, args.ExpectedCliPath, args.ExpectedCliManager)
+                            : null;
                         var result = await uninstaller.UninstallAsync(
                             recipe,
                             "local",
@@ -174,7 +177,8 @@ internal sealed class ProviderRemoteOpsFeature(
                             args.CliInstalledByAssembly,
                             args.RemovePreexistingCli,
                             args.WipeConfigAndAuth,
-                            ct);
+                            ct,
+                            storedOwnership: storedOwnership);
 
                         if (result.Succeeded && reloadCaptureAsync is not null)
                             await reloadCaptureAsync();

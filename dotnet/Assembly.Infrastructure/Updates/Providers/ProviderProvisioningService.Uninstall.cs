@@ -165,82 +165,146 @@ internal sealed partial class ProviderProvisioningService
             policyStore.SetHold(holdMachine, recipe.Id, true);
         }
 
-        var operations = new List<ProviderProvisionOpDto>();
-        var succeededMachines = new List<string>();
-        try
+        var onlineTargets = new List<(string Machine, ProviderProvisionOpDto Op, CancellationToken Token)>();
+        foreach (var machine in targets)
         {
-            foreach (var machine in targets)
+            if (machine != "local" && connections.ByName(machine) is null) continue;
+            var (op, opToken) = opsStore.Start(machine, recipe.Id, component, "uninstall", "uninstall", 1, 1,
+                $"Uninstalling {recipe.Name}…", 20, cancellable: true);
+            onlineTargets.Add((machine, op, opToken));
+        }
+
+        if (onlineTargets.Count > 0)
+        {
+            work.Start($"provider uninstall {recipe.Id}", async hostStop =>
             {
-                if (machine != "local" && connections.ByName(machine) is null) continue;
+                var succeededMachines = new List<string>();
+                var failed = false;
+                string? failureCode = null;
+                string? failureDetail = null;
 
-                var (op, opToken) = opsStore.Start(machine, recipe.Id, component, "uninstall", "uninstall", 1, 1, $"Uninstalling {recipe.Name}…", 50, cancellable: false);
-                var sem = opsStore.MachinePackageLock(machine);
-                var lockAcquired = false;
-                try
+                for (var index = 0; index < onlineTargets.Count; index++)
                 {
-                    await sem.WaitAsync(ct);
-                    lockAcquired = true;
-                    var ownedByAssembly = policyStore.GetCliOwnership(machine, recipe.Id)?.InstalledByAssembly ?? false;
-                    if (machine == "local")
+                    var (machine, op, opToken) = onlineTargets[index];
+                    if (failed)
                     {
-                        if (agentsFile is not null)
+                        var remainingState = failureCode == "cancelled" ? "cancelled" : "failed";
+                        opsStore.Update(op.OpId, cur => cur with
                         {
-                            var uninstaller = new ProviderUninstaller(loginEnv, agentsFile, launcher, home, owningHome, time, pinnedBundles);
-                            var res = await uninstaller.UninstallAsync(recipe, "local", component, ownedByAssembly, args.RemovePreexistingCli, args.WipeConfigAndAuth, ct);
-                            if (!res.Succeeded)
-                                throw new CallFailed(res.ErrorDetail ?? "Uninstall failed.", res.ErrorCode ?? "uninstall_failed");
-                        }
-                        if (component != "adapter") policyStore.ClearCliOwnership("local", recipe.Id);
-                        await DetectLocalAsync(refreshEnvironment: false, wanted: null, recipe.Id, ct);
-                        await SafeTriggerCheckProviderAsync(null, recipe.Id, CancellationToken.None);
+                            State = remainingState,
+                            Cancellable = false,
+                            ErrorCode = failureCode ?? "uninstall_failed",
+                            ErrorDetail = failureDetail ?? $"Couldn't uninstall {recipe.Name}.",
+                            StepText = failureDetail ?? "Cancelled"
+                        });
+                        continue;
                     }
-                    else if (connections.ByName(machine) is { } remote)
+
+                    using var linked = CancellationTokenSource.CreateLinkedTokenSource(opToken, hostStop);
+                    var opCt = linked.Token;
+                    var sem = opsStore.MachinePackageLock(machine);
+                    var lockAcquired = false;
+                    try
                     {
-                        var remoteArgs = new RemoteLocalUninstallArgs(recipe.Id, component, args.RemovePreexistingCli, args.WipeConfigAndAuth, ownedByAssembly);
-                        var reply = await RemoteProviderOpClient.RunUninstallAsync(remote, remoteArgs, ct);
-                        if (!reply.Succeeded)
-                            throw new CallFailed(reply.ErrorDetail ?? "Remote uninstall failed.", reply.ErrorCode ?? "uninstall_failed");
-                        connections.RefreshCliLocator(machine);
-                        if (component != "adapter") policyStore.ClearCliOwnership(machine, recipe.Id);
-                        await DetectRemoteAsync(machine, remote, null, recipe.Id, ct);
-                        await SafeTriggerCheckProviderAsync(machine, recipe.Id, CancellationToken.None);
+                        await sem.WaitAsync(opCt);
+                        lockAcquired = true;
+                        opsStore.Update(op.OpId, cur => cur with { State = "running", Percent = 50 });
+
+                        var storedOwnership = policyStore.GetCliOwnership(machine, recipe.Id);
+                        var ownedByAssembly = storedOwnership?.InstalledByAssembly ?? false;
+                        if (machine == "local")
+                        {
+                            if (agentsFile is not null)
+                            {
+                                var uninstaller = new ProviderUninstaller(loginEnv, agentsFile, launcher, home, owningHome, time, pinnedBundles);
+                                var res = await uninstaller.UninstallAsync(
+                                    recipe, "local", component, ownedByAssembly, args.RemovePreexistingCli, args.WipeConfigAndAuth,
+                                    opCt, storedOwnership: storedOwnership);
+                                if (!res.Succeeded)
+                                    throw new CallFailed(res.ErrorDetail ?? "Uninstall failed.", res.ErrorCode ?? "uninstall_failed");
+                            }
+                            if (component != "adapter") policyStore.ClearCliOwnership("local", recipe.Id);
+                            await DetectLocalAsync(refreshEnvironment: false, wanted: null, recipe.Id, opCt);
+                            await SafeTriggerCheckProviderAsync(null, recipe.Id, CancellationToken.None);
+                        }
+                        else if (connections.ByName(machine) is { } remote)
+                        {
+                            var remoteArgs = new RemoteLocalUninstallArgs(
+                                recipe.Id, component, args.RemovePreexistingCli, args.WipeConfigAndAuth,
+                                ownedByAssembly, storedOwnership?.Path, storedOwnership?.Manager);
+                            var reply = await RemoteProviderOpClient.RunUninstallAsync(remote, remoteArgs, opCt);
+                            if (!reply.Succeeded)
+                                throw new CallFailed(reply.ErrorDetail ?? "Remote uninstall failed.", reply.ErrorCode ?? "uninstall_failed");
+                            connections.RefreshCliLocator(machine);
+                            if (component != "adapter") policyStore.ClearCliOwnership(machine, recipe.Id);
+                            await DetectRemoteAsync(machine, remote, null, recipe.Id, opCt);
+                            await SafeTriggerCheckProviderAsync(machine, recipe.Id, CancellationToken.None);
+                        }
+
+                        succeededMachines.Add(machine);
+                        opsStore.Update(op.OpId, cur => cur with
+                        {
+                            State = "completed",
+                            Phase = "done",
+                            StepText = $"{recipe.Name} uninstalled",
+                            Percent = 100,
+                            Cancellable = false
+                        });
                     }
+                    catch (OperationCanceledException) when (opCt.IsCancellationRequested)
+                    {
+                        failed = true;
+                        failureCode = "cancelled";
+                        failureDetail = "Cancelled";
+                        opsStore.Update(op.OpId, cur => cur with
+                        {
+                            State = "cancelled",
+                            Cancellable = false,
+                            ErrorCode = "cancelled",
+                            ErrorDetail = "Cancelled",
+                            StepText = "Cancelled"
+                        });
+                    }
+                    catch (CallFailed error)
+                    {
+                        failed = true;
+                        failureCode = error.Reason ?? "uninstall_failed";
+                        failureDetail = CliErrorSanitizer.SummarizeMessage(error.Message, $"Couldn't uninstall {recipe.Name}.");
+                        opsStore.Update(op.OpId, cur => cur with
+                        {
+                            State = "failed",
+                            Cancellable = false,
+                            ErrorCode = failureCode,
+                            ErrorDetail = failureDetail,
+                            StepText = failureDetail
+                        });
+                    }
+                    catch (Exception ex)
+                    {
+                        failed = true;
+                        failureCode = "uninstall_failed";
+                        failureDetail = CliErrorSanitizer.SummarizeMessage(ex.Message, $"Couldn't uninstall {recipe.Name}.");
+                        opsStore.Update(op.OpId, cur => cur with
+                        {
+                            State = "failed",
+                            Cancellable = false,
+                            ErrorCode = failureCode,
+                            ErrorDetail = failureDetail,
+                            StepText = failureDetail
+                        });
+                    }
+                    finally
+                    {
+                        if (lockAcquired) sem.Release();
+                    }
+                }
 
-                    succeededMachines.Add(machine);
-                    opsStore.Update(op.OpId, cur => cur with { State = "completed", StepText = $"{recipe.Name} uninstalled", Percent = 100 });
-                }
-                catch (OperationCanceledException) when (ct.IsCancellationRequested)
-                {
-                    opsStore.Update(op.OpId, cur => cur with { State = "cancelled", ErrorCode = "cancelled", ErrorDetail = "Cancelled", StepText = "Cancelled" });
-                    throw;
-                }
-                catch (CallFailed error)
-                {
-                    var friendly = CliErrorSanitizer.SummarizeMessage(error.Message, $"Couldn't uninstall {recipe.Name}.");
-                    opsStore.Update(op.OpId, cur => cur with { State = "failed", ErrorCode = error.Reason ?? "uninstall_failed", ErrorDetail = friendly, StepText = friendly });
-                    throw new CallFailed(friendly, error.Reason);
-                }
-                catch (Exception ex)
-                {
-                    var friendly = CliErrorSanitizer.SummarizeMessage(ex.Message, $"Couldn't uninstall {recipe.Name}.");
-                    opsStore.Update(op.OpId, cur => cur with { State = "failed", ErrorCode = "uninstall_failed", ErrorDetail = friendly, StepText = friendly });
-                    throw;
-                }
-                finally
-                {
-                    if (lockAcquired) sem.Release();
-                    _ = opToken;
-                }
-                if (opsStore.Get(op.OpId) is { } finalOp) operations.Add(finalOp);
-            }
-        }
-        catch
-        {
-            RollbackUninstallPolicy(recipe.Id, args.Scope, wasProvisioned, wasDisabled, holdMachine, wasHeld, succeededMachines);
-            throw;
+                if (failed)
+                    RollbackUninstallPolicy(recipe.Id, args.Scope, wasProvisioned, wasDisabled, holdMachine, wasHeld, succeededMachines);
+            });
         }
 
-        return new ProviderUninstallReply(operations, offlineMarkedDisabled, offlineMarkedDisabled, Uninstalled: true);
+        return new ProviderUninstallReply([.. onlineTargets.Select(x => x.Op)], offlineMarkedDisabled, offlineMarkedDisabled, Uninstalled: true);
     }
 
     private void RollbackUninstallPolicy(

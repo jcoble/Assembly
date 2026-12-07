@@ -95,14 +95,19 @@ public sealed class ProviderUninstallAndTrack1FixesTests : IDisposable
             (machine, provider, _) => { triggeredChecks.Add((machine, provider)); return Task.CompletedTask; },
             (_, _, _) => Task.CompletedTask);
 
-        // 1. Uninstall fails because agyVendor is outside owningHome & not a known standalone marker -> rolls back policy!
-        await Assert.ThrowsAsync<CallFailed>(() => service.UninstallAsync(
-            new ProviderUninstallArgs("provider_all", "local", "antigravity", "all", RemovePreexistingCli: true), CancellationToken.None));
+        // 1. Uninstall fails asynchronously because agyVendor is outside owningHome & not a known standalone marker -> rolls back policy!
+        var failAll = await service.UninstallAsync(
+            new ProviderUninstallArgs("provider_all", "local", "antigravity", "all", RemovePreexistingCli: true), CancellationToken.None);
+        var failAllOp = await WaitForTerminalOpAsync(opsStore, Assert.Single(failAll.Operations).OpId);
+        Assert.Equal("failed", failAllOp.State);
+        Assert.Equal("permission_denied", failAllOp.ErrorCode);
         Assert.Contains("antigravity", policyStore.ReadProvisioned());
         Assert.Empty(triggeredChecks);
 
-        await Assert.ThrowsAsync<CallFailed>(() => service.UninstallAsync(
-            new ProviderUninstallArgs("component", "local", "antigravity", "cli", RemovePreexistingCli: true), CancellationToken.None));
+        var failCli = await service.UninstallAsync(
+            new ProviderUninstallArgs("component", "local", "antigravity", "cli", RemovePreexistingCli: true), CancellationToken.None);
+        var failCliOp = await WaitForTerminalOpAsync(opsStore, Assert.Single(failCli.Operations).OpId);
+        Assert.Equal("failed", failCliOp.State);
         Assert.False(policyStore.HasHold("local", "antigravity"));
 
         // 2. Switch to valid owned path: component == "cli" sets hold, cleans builtin_cli agents entry, and calls SafeTriggerCheckProviderAsync!
@@ -120,8 +125,10 @@ public sealed class ProviderUninstallAndTrack1FixesTests : IDisposable
 
         var reply = await okService.UninstallAsync(
             new ProviderUninstallArgs("component", "local", "antigravity", "cli", RemovePreexistingCli: false), CancellationToken.None);
+        var okOp = await WaitForTerminalOpAsync(opsStore, Assert.Single(reply.Operations).OpId);
 
         Assert.True(reply.Uninstalled);
+        Assert.Equal("completed", okOp.State);
         Assert.True(policyStore.HasHold("local", "antigravity"));
         Assert.Null(policyStore.GetCliOwnership("local", "antigravity"));
         Assert.False(File.Exists(agyOwned));
@@ -130,7 +137,7 @@ public sealed class ProviderUninstallAndTrack1FixesTests : IDisposable
     }
 
     [Fact]
-    public async Task Provisioning_UninstallAsync_finalizes_op_as_cancelled_when_request_cancels_waiting_on_package_lock()
+    public async Task Provisioning_UninstallAsync_survives_request_cancellation_and_finalizes_on_op_cancel()
     {
         var home = Directory.CreateDirectory(Path.Combine(_root, "cancel-home")).FullName;
         var owningHome = Directory.CreateDirectory(Path.Combine(_root, "cancel-user")).FullName;
@@ -167,31 +174,63 @@ public sealed class ProviderUninstallAndTrack1FixesTests : IDisposable
             (_, _, _) => Task.CompletedTask,
             (_, _, _) => Task.CompletedTask);
 
-        // Hold the machine package lock so UninstallAsync blocks at sem.WaitAsync(ct).
+        // 1. Hold package lock so uninstall waits in BackgroundWork; cancelling the caller's request token
+        //    (simulating the 30s socket deadline) must NOT cancel the owned uninstall op.
         var machineLock = opsStore.MachinePackageLock("local");
         await machineLock.WaitAsync();
+        string firstOpId;
         try
         {
-            using var cts = new CancellationTokenSource();
-            var uninstallTask = service.UninstallAsync(
-                new ProviderUninstallArgs("provider_all", "local", "antigravity", "all"), cts.Token);
+            using var requestCts = new CancellationTokenSource();
+            var reply = await service.UninstallAsync(
+                new ProviderUninstallArgs("provider_all", "local", "antigravity", "all"), requestCts.Token);
+            firstOpId = Assert.Single(reply.Operations).OpId;
+            requestCts.Cancel();
+            Assert.Single(opsStore.ActiveOpsFor("local", "antigravity"));
+        }
+        finally
+        {
+            machineLock.Release();
+        }
+        var completedOp = await WaitForTerminalOpAsync(opsStore, firstOpId);
+        Assert.Equal("completed", completedOp.State);
+        Assert.Empty(opsStore.ActiveOpsFor("local", "antigravity"));
 
-            // Wait until the queued uninstall op is published before cancelling the request.
-            using var wait = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            while (opsStore.ActiveOpsFor("local", "antigravity").Count == 0)
-                await Task.Delay(10, wait.Token);
-
-            cts.Cancel();
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => uninstallTask);
+        // 2. Cancelling the op itself via opsStore.Cancel while waiting on package lock transitions it cleanly
+        //    to cancelled (not stuck in queued) and rolls back provisioning policy.
+        policyStore.SetProvisioned("antigravity", true);
+        await machineLock.WaitAsync();
+        string secondOpId;
+        try
+        {
+            var reply2 = await service.UninstallAsync(
+                new ProviderUninstallArgs("provider_all", "local", "antigravity", "all"), CancellationToken.None);
+            secondOpId = Assert.Single(reply2.Operations).OpId;
+            Assert.True(opsStore.Cancel(secondOpId));
         }
         finally
         {
             machineLock.Release();
         }
 
+        var cancelledOp = await WaitForTerminalOpAsync(opsStore, secondOpId);
+        Assert.Equal("cancelled", cancelledOp.State);
         Assert.Empty(opsStore.ActiveOpsFor("local", "antigravity"));
-        Assert.Equal("cancelled", Assert.Single(opsStore.Snapshot("local")).State);
+        // Wait briefly for the post-loop rollback on BackgroundWork completion.
+        await work.DisposeAsync();
         Assert.Contains("antigravity", policyStore.ReadProvisioned());
+    }
+
+    private static async Task<ProviderProvisionOpDto> WaitForTerminalOpAsync(ProviderOpsStore opsStore, string opId)
+    {
+        using var wait = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        while (true)
+        {
+            var op = opsStore.Get(opId);
+            if (op is not null && ProviderOpsStore.IsTerminal(op.State))
+                return op;
+            await Task.Delay(10, wait.Token);
+        }
     }
 
     // Bug 4E: ProviderUninstaller (pnpm global uninstall, CliCommand.LogoutAsync before binary deletion, standalone paths)

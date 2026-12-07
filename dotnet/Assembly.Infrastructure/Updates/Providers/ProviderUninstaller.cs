@@ -29,7 +29,8 @@ internal sealed class ProviderUninstaller(
         bool cliInstalledByAssembly,
         bool removePreexistingCli,
         bool wipeConfigAndAuth,
-        CancellationToken ct)
+        CancellationToken ct,
+        CliOwnershipRecord? storedOwnership = null)
     {
         try
         {
@@ -46,7 +47,9 @@ internal sealed class ProviderUninstaller(
             var canRemoveCli = false;
             if (removingCli && detected.CliPath is { } cliPath)
             {
-                var ownedByAssembly = cliInstalledByAssembly || detected.CliInstalledByAssembly == true;
+                var ownership = storedOwnership ?? (cliInstalledByAssembly ? new CliOwnershipRecord(true, null, null) : null);
+                var ownedByAssembly = LocalProviderDetector.EvaluateCliOwnership(
+                    ownership, detected.CliStatus, detected.CliPath, detected.Manager) == true;
                 canRemoveCli = detected.Manager switch
                 {
                     "homebrew" or "npm" or "pnpm" => removePreexistingCli,
