@@ -216,6 +216,10 @@ public sealed partial class SessionHost
                     _kept = new KeptSession(session!, updates!, pump, ticking, ticks, TasksDueBy: working || waiting ? 0 : Now() + TaskGraceMs, turn.Observation, turn);
                     MarkKept();
                 }
+                else
+                {
+                    _turnDraining = true;
+                }
                 ResumeReader();
             }
         }
@@ -230,16 +234,24 @@ public sealed partial class SessionHost
             return false;
         }
 
-        if (session is not null)
-            await CloseAsync(session, turn.Stages, sessionCost, lost, pump);
-        if (held)
-            _session.Release();
-        _log.WriteLine($"session {_sessionId} run {turn.RunId}: {turn.Stages}");
-        await ticking.CancelAsync();
-        await ticks;
-        ticking.Dispose();
-        MarkHandoffExecutionCompleted(turn, clean: !lost);
-        return true;
+        try
+        {
+            if (session is not null)
+                await CloseAsync(session, turn.Stages, sessionCost, lost, pump);
+            if (held)
+                _session.Release();
+            _log.WriteLine($"session {_sessionId} run {turn.RunId}: {turn.Stages}");
+            await ticking.CancelAsync();
+            await ticks;
+            ticking.Dispose();
+            MarkHandoffExecutionCompleted(turn, clean: !lost);
+            return true;
+        }
+        finally
+        {
+            lock (_gate) _turnDraining = false;
+            ClearTemporaryShutdownIfIdle();
+        }
     }
 
 }

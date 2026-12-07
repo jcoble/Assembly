@@ -256,7 +256,23 @@ internal sealed partial class ProviderProvisioningService
                             var remoteArgs = new RemoteLocalUninstallArgs(
                                 recipe.Id, component, args.RemovePreexistingCli, args.WipeConfigAndAuth,
                                 ownedByAssembly, storedOwnership?.Path, storedOwnership?.Manager, args.StopActiveSessions);
-                            var reply = await RemoteProviderOpClient.RunUninstallAsync(remote, remoteArgs, opCt);
+                            RemoteLocalOpReply reply;
+                            try
+                            {
+                                reply = await RemoteProviderOpClient.RunUninstallAsync(remote, remoteArgs, opCt);
+                            }
+                            catch (CallFailed error) when (args.StopActiveSessions && error.Reason == "bad_args")
+                            {
+                                var remoteSids = safety.FindProviderBlockers(machine, recipe.Id, opCt)
+                                    .Where(b => b.Kind is "turn" or "helper")
+                                    .Select(b => b.SessionId)
+                                    .Distinct(StringComparer.Ordinal)
+                                    .ToArray();
+                                if (remoteSids.Length > 0)
+                                    await stopSessionsAsync(machine, remoteSids, opCt);
+                                reply = await RemoteProviderOpClient.RunUninstallAsync(
+                                    remote, remoteArgs with { StopActiveSessions = false }, opCt);
+                            }
                             if (!reply.Succeeded)
                                 throw new CallFailed(reply.ErrorDetail ?? "Remote uninstall failed.", reply.ErrorCode ?? "uninstall_failed");
                             connections.RefreshCliLocator(machine);

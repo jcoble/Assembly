@@ -251,6 +251,54 @@ public sealed partial class SessionHostTests
     }
 
     [Fact]
+    public async Task CloseSessionsForDeleteAsync_cancelled_mid_drain_keeps_host_registered_and_recovers_after_turn_ends()
+    {
+        await using var registry = new Assembly.Application.Features.Chat.Sessions.SessionRegistry(_hub, _sessionStore, _launcher, _time, _log, _work);
+        var target = _sessionStore.CreateReady("claude", "https://github.com/o/cancel-mid-drain");
+        var host = registry.For(target.SessionId);
+
+        var runId = host.Send("slow cancel turn");
+        Assert.NotNull(runId);
+        var agent = await _launcher.NextAsync();
+        await agent.StartAsync();
+        var prompt = await agent.ReadAsync("session/prompt");
+
+        using var cts = new CancellationTokenSource();
+        var closing = registry.CloseSessionsForDeleteAsync([target.SessionId], cts.Token);
+        await agent.ReadAsync("session/cancel");
+        Assert.False(closing.IsCompleted);
+
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => closing.WaitAsync(Wait));
+
+        // Still-draining host stays in registry (no duplicate host, still stoppable/retriable).
+        Assert.Same(host, registry.For(target.SessionId));
+        Assert.Equal(runId, registry.ActiveRun(target.SessionId));
+
+        // Once the slow turn finally finishes, temporary shutdown clears so the live session is not wedged.
+        await agent.FinishAsync(prompt, """{"stopReason":"cancelled"}""");
+        var close = await agent.ReadAsync("session/close");
+        await agent.ReplyAsync(close, "{}");
+        await Until(() =>
+        {
+            var lease = registry.TryAcquire(target.SessionId).Lease;
+            if (lease is null) return false;
+            lease.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            return true;
+        });
+
+        var nextRun = host.Send("after recovered cancel");
+        Assert.NotNull(nextRun);
+        var resume = await agent.ReadAsync("session/resume");
+        await agent.ReplyAsync(resume, "{}");
+        var nextPrompt = await agent.ReadAsync("session/prompt");
+        await agent.FinishAsync(nextPrompt, """{"stopReason":"end_turn"}""");
+        var nextClose = await agent.ReadAsync("session/close");
+        await agent.ReplyAsync(nextClose, "{}");
+        await Until(() => registry.ActiveRun(target.SessionId) is null);
+    }
+
+    [Fact]
     public async Task CloseSessionsForDeleteAsync_closes_retained_kept_background_session_and_drains_before_returning()
     {
         await using var registry = new Assembly.Application.Features.Chat.Sessions.SessionRegistry(_hub, _sessionStore, _launcher, _time, _log, _work);

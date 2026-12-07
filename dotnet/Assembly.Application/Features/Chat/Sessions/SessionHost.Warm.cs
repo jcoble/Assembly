@@ -126,16 +126,18 @@ public sealed partial class SessionHost
                 if (held) _session.Release();
                 lock (_gate) if (ReferenceEquals(_warm, run)) _warm = null;
                 run.Stop.Dispose();
+                ClearTemporaryShutdownIfIdle();
             }
         }
     }
 
-    internal async Task StopWarmForShutdownAsync()
+    internal async Task StopWarmForShutdownAsync(bool permanent = true)
     {
         WarmRun? run;
         lock (_gate)
         {
             _shuttingDown = true;
+            if (permanent) _permanentShutdown = true;
             Interlocked.Increment(ref _warmGeneration);
             run = _warm;
         }

@@ -17,58 +17,89 @@ public sealed partial class SessionHost
 {
     private UpdateReader _updateReader = new();
     private string? _readerSessionId;
+    private bool _permanentShutdown;
+    private bool _turnDraining;
+    private bool _keptClosing;
+    private int _closeForDeleteWaiters;
+
+    private void ClearTemporaryShutdownIfIdle()
+    {
+        lock (_gate)
+        {
+            if (!_permanentShutdown && _turn is null && !_turnDraining && _kept is null && !_keptClosing
+                && _warm is null && _closeForDeleteWaiters == 0)
+            {
+                _shuttingDown = false;
+            }
+        }
+    }
+
     /// <summary>
-    /// Stops any warm-up, active turn, or kept background session for a session being deleted and awaits full close
-    /// and drain so no background pump or adapter write can land after SQLite deletion.
+    /// Stops any warm-up, active turn, or kept background session for a session being deleted or drained and awaits full close
+    /// and drain so no background pump or adapter write can land afterwards. If cancelled mid-drain, the host remains live
+    /// in the registry and clears its temporary shutdown flag once the in-flight turn/kept close finishes.
     /// </summary>
     internal async Task CloseForDeleteAsync(CancellationToken ct)
     {
-        await StopWarmForShutdownAsync().WaitAsync(ct);
-
-        OpenSession? cancelSession = null;
-        KeptSession? kept = null;
-        Task drain = Task.CompletedTask;
-        TaskCompletionSource? closing = null;
-        lock (_gate)
+        lock (_gate) _closeForDeleteWaiters++;
+        try
         {
-            _shuttingDown = true;
-            foreach (var ask in _asks.Values)
-                ask.Answer.TrySetCanceled(CancellationToken.None);
-            if (_turn is { SelfStarted: true } self)
+            await StopWarmForShutdownAsync(permanent: false).WaitAsync(ct);
+
+            OpenSession? cancelSession = null;
+            KeptSession? kept = null;
+            Task drain = Task.CompletedTask;
+            TaskCompletionSource? closing = null;
+            lock (_gate)
             {
-                cancelSession = self.Session ?? _kept?.Session;
-                EndSelfRun(new TurnEnded(Now(), "cancelled", null));
-            }
-            else if (_turn is { } prompted)
-            {
-                prompted.Stopping.Cancel();
-                cancelSession = prompted.Session;
+                _shuttingDown = true;
+                foreach (var ask in _asks.Values)
+                    ask.Answer.TrySetCanceled(CancellationToken.None);
+                if (_turn is { SelfStarted: true } self)
+                {
+                    cancelSession = self.Session ?? _kept?.Session;
+                    EndSelfRun(new TurnEnded(Now(), "cancelled", null));
+                }
+                else if (_turn is { } prompted)
+                {
+                    prompted.Stopping.Cancel();
+                    cancelSession = prompted.Session;
+                }
+
+                if (_kept is { } retained && _turn is null)
+                {
+                    kept = retained;
+                    _kept = null;
+                    _keptClosing = true;
+                    closing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    _lastTurn = closing.Task;
+                }
+                else
+                {
+                    drain = _lastTurn;
+                }
             }
 
-            if (_kept is { } retained && _turn is null)
+            Task? keptClosingTask = kept is not null ? FinishKeptForDeleteAsync(kept, closing!) : null;
+
+            if (cancelSession is not null)
+                await CancelQuietlyAsync(cancelSession, ct);
+
+            if (keptClosingTask is not null)
             {
-                kept = retained;
-                _kept = null;
-                closing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                _lastTurn = closing.Task;
+                await keptClosingTask.WaitAsync(ct);
+                lock (_gate) _permanentShutdown = true;
+                return;
             }
-            else
-            {
-                drain = _lastTurn;
-            }
+
+            await drain.WaitAsync(ct);
+            lock (_gate) _permanentShutdown = true;
         }
-
-        if (cancelSession is not null)
-            await CancelQuietlyAsync(cancelSession, ct);
-
-        if (kept is not null)
+        finally
         {
-            var closingTask = FinishKeptForDeleteAsync(kept, closing!);
-            await closingTask.WaitAsync(ct);
-            return;
+            lock (_gate) _closeForDeleteWaiters--;
+            ClearTemporaryShutdownIfIdle();
         }
-
-        await drain.WaitAsync(ct);
     }
 
     private async Task FinishKeptForDeleteAsync(KeptSession kept, TaskCompletionSource done)
@@ -78,7 +109,12 @@ public sealed partial class SessionHost
         {
             _log.WriteLine($"session {_sessionId}: kept session close on delete failed: {error.Message}");
         }
-        finally { done.TrySetResult(); }
+        finally
+        {
+            lock (_gate) _keptClosing = false;
+            done.TrySetResult();
+            ClearTemporaryShutdownIfIdle();
+        }
     }
 
     /// <summary>Closes a session that was kept for background work, once that work and any run on it are done.</summary>
