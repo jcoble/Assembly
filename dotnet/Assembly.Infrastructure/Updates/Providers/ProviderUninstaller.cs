@@ -52,7 +52,7 @@ internal sealed class ProviderUninstaller(
                     ownership, detected.CliStatus, detected.CliPath, detected.Manager) == true;
                 canRemoveCli = detected.Manager switch
                 {
-                    "homebrew" or "npm" or "pnpm" => removePreexistingCli,
+                    "homebrew" => removePreexistingCli,
                     _ => ownedByAssembly || removePreexistingCli
                 };
                 if (canRemoveCli)

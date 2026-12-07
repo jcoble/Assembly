@@ -215,6 +215,64 @@ public sealed class ProviderReviewFixesTests : IDisposable
     }
 
     [Fact]
+    public async Task Uninstaller_removes_assembly_owned_npm_cli_without_preexisting_opt_in_but_protects_external_npm_cli()
+    {
+        var home = Directory.CreateDirectory(Path.Combine(_root, "home-npm-own")).FullName;
+        var owningHome = Directory.CreateDirectory(Path.Combine(_root, "user-npm-own")).FullName;
+        var npmGlobalBin = Directory.CreateDirectory(Path.Combine(owningHome, ".npm-global", "bin")).FullName;
+        var npmGlobalPkg = Directory.CreateDirectory(Path.Combine(owningHome, ".npm-global", "lib", "node_modules", "@openai", "codex", "bin")).FullName;
+
+        var npmLog = Path.Combine(home, "npm-uninstall.log");
+        var codexTarget = Path.Combine(npmGlobalPkg, "codex.js");
+        WriteExe(codexTarget, "#!/bin/sh\necho 'codex-cli 0.99.0'\n");
+        var codexBin = Path.Combine(npmGlobalBin, "codex");
+        File.CreateSymbolicLink(codexBin, codexTarget);
+        var fakeNpm = Path.Combine(npmGlobalBin, "npm");
+        WriteExe(fakeNpm, $$"""
+            #!/bin/sh
+            printf '%s\n' "$*" >> "{{npmLog}}"
+            if [ "$1" = "uninstall" ]; then rm -f "{{codexBin}}"; fi
+            exit 0
+            """);
+
+        var shell = Path.Combine(_root, "npm-own-shell.sh");
+        WriteExe(shell, $$"""
+            #!/bin/sh
+            export HOME="{{owningHome}}"
+            export PATH="{{npmGlobalBin}}:/usr/bin:/bin"
+            shift
+            exec /bin/sh -c "$1"
+            """);
+
+        var agentsPath = Path.Combine(home, "agents.json");
+        AgentsFile.EnsureEmptyFile(agentsPath);
+        var agents = new AgentsFile(agentsPath);
+        agents.BindOwner("local", new Topics());
+        var loginEnv = new LoginEnvironmentSnapshot(shell, owningHome, home);
+        await loginEnv.RefreshAsync(CancellationToken.None);
+        var uninstaller = new ProviderUninstaller(
+            loginEnv, agents, new AgentsOnlyLauncher(() => agents), home, owningHome, TimeProvider.System, () => []);
+
+        // 1. Pre-existing external npm CLI (not owned) stays untouched when removePreexistingCli=false.
+        var externalRes = await uninstaller.UninstallAsync(
+            BuiltinProviderCatalog.All["codex"], "local", "all",
+            cliInstalledByAssembly: false, removePreexistingCli: false, wipeConfigAndAuth: false, CancellationToken.None);
+        Assert.True(externalRes.Succeeded, externalRes.ErrorDetail);
+        Assert.True(File.Exists(codexBin));
+        Assert.False(File.Exists(npmLog));
+
+        // 2. Validated Assembly-owned npm CLI IS removed when removePreexistingCli=false.
+        var ownedRecord = new CliOwnershipRecord(InstalledByAssembly: true, Path: codexBin, Manager: "npm");
+        var ownedRes = await uninstaller.UninstallAsync(
+            BuiltinProviderCatalog.All["codex"], "local", "all",
+            cliInstalledByAssembly: true, removePreexistingCli: false, wipeConfigAndAuth: false,
+            CancellationToken.None, storedOwnership: ownedRecord);
+        Assert.True(ownedRes.Succeeded, ownedRes.ErrorDetail);
+        Assert.False(File.Exists(codexBin));
+        Assert.Contains("uninstall --global @openai/codex", File.ReadAllText(npmLog));
+    }
+
+    [Fact]
     public async Task AdapterOnly_update_preserves_custom_configured_cli_outside_path_unless_reset_requested()
     {
         var home = Directory.CreateDirectory(Path.Combine(_root, "home-custom-cli")).FullName;
