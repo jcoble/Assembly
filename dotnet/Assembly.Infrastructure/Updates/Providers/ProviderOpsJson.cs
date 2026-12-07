@@ -263,6 +263,11 @@ internal sealed record RemoteOpStatusReply(
     long? BytesTotal = null,
     RemoteLocalOpReply? Result = null);
 
+internal sealed record UninstallRemoteStatusReply(
+    string OpId,
+    bool Done,
+    UninstallRemoteReply? Result = null);
+
 internal sealed record CliOwnershipRecord(bool InstalledByAssembly, string? Path, string? Manager);
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
@@ -288,6 +293,7 @@ internal sealed record CliOwnershipRecord(bool InstalledByAssembly, string? Path
 [JsonSerializable(typeof(ProviderUninstallReply))]
 [JsonSerializable(typeof(UninstallRemoteArgs))]
 [JsonSerializable(typeof(UninstallRemoteReply))]
+[JsonSerializable(typeof(UninstallRemoteStatusReply))]
 [JsonSerializable(typeof(ProviderProvisionOpDto))]
 [JsonSerializable(typeof(RemoteLocalInstallArgs))]
 [JsonSerializable(typeof(RemoteLocalUninstallArgs))]

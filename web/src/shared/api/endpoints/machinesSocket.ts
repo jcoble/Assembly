@@ -142,11 +142,40 @@ export interface UninstallRemoteReplyDto {
   errorDetail?: string | null;
 }
 
+interface RemoteOpStartedDto {
+  opId: string;
+}
+
+interface UninstallRemoteStatusDto {
+  opId: string;
+  done: boolean;
+  result?: UninstallRemoteReplyDto | null;
+}
+
 export async function uninstallRemoteMachine(
   args: UninstallRemoteArgsDto,
   options: { signal?: AbortSignal } = {}
 ): Promise<UninstallRemoteReplyDto> {
-  return await socketClient.call<UninstallRemoteReplyDto>('machines', 'uninstallRemote', { ...args }, options);
+  const started = await socketClient.call<RemoteOpStartedDto>(
+    'machines',
+    'startUninstallRemote',
+    { ...args },
+    options
+  );
+  while (true) {
+    if (options.signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    const status = await socketClient.call<UninstallRemoteStatusDto>(
+      'machines',
+      'waitUninstallRemote',
+      { opId: started.opId, waitMs: 20_000 },
+      options
+    );
+    if (status.done && status.result) {
+      return status.result;
+    }
+  }
 }
 
 /** Lists available ACP agents on a machine via .NET `machines/agents`. */

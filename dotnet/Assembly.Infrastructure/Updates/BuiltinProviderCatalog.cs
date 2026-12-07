@@ -287,8 +287,9 @@ internal static class BuiltinProviderCatalog
                 StandalonePathMarkers: ["/.local/share/antigravity/", "/.local/bin/agy", "/usr/local/bin/agy", "/.antigravity/"],
                 NativeManagerName: "standalone",
                 SafeUninstallBinaries: ["~/.local/bin/agy"],
-                // NEVER include ~/.gemini root; only Antigravity-specific subpaths and explicit auth files.
-                SafeUninstallDirs: ["~/.antigravity", "~/.gemini/antigravity-cli", "~/.antigravity_tools", "~/.local/share/antigravity"],
+                // NEVER include ~/.gemini root or credential-bearing directories (~/.antigravity, ~/.gemini/antigravity-cli);
+                // only remove runtime/tool dirs unconditionally and leave credential files strictly to SafeOptionalWipeFiles.
+                SafeUninstallDirs: ["~/.antigravity_tools", "~/.local/share/antigravity"],
                 SafeOptionalWipeFiles:
                 [
                     "~/.gemini/antigravity-cli/antigravity-oauth-token",

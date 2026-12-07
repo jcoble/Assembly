@@ -273,7 +273,8 @@ public sealed partial class DesktopBackend
         var remoteHostUninstall = new RemoteHostUninstallService(
             db, profiles, connections, remoteReleaseInstall, safety, policyStore, TimeProvider.System,
             (machineName, sids, ct) => StopSessionsAsync(machineName, sids, ct),
-            clearUsProxyAsync);
+            clearUsProxyAsync,
+            work);
 
         var provisioning = new ProviderProvisioningService(
             policyStore,

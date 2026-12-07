@@ -58,9 +58,14 @@ internal sealed class ProviderOpsFeature(
                 ? provisioning.UninstallAsync(args, call.Cancellation)
                 : throw new CallFailed("Owner access is required.", "forbidden"));
 
-        calls.Read("machines", "uninstallRemote", ProviderOpsJson.Default.UninstallRemoteArgs, ProviderOpsJson.Default.UninstallRemoteReply,
+        calls.Read("machines", "startUninstallRemote", ProviderOpsJson.Default.UninstallRemoteArgs, ProviderOpsJson.Default.RemoteOpStartedReply,
             (args, call) => call.Peer is OwnerPeer
-                ? remoteHostUninstall.UninstallAsync(args, call.Cancellation)
+                ? remoteHostUninstall.StartUninstallAsync(args, call.Cancellation)
+                : throw new CallFailed("Owner access is required.", "forbidden"));
+
+        calls.Read("machines", "waitUninstallRemote", ProviderOpsJson.Default.RemoteOpWaitArgs, ProviderOpsJson.Default.UninstallRemoteStatusReply,
+            (args, call) => call.Peer is OwnerPeer
+                ? remoteHostUninstall.WaitUninstallAsync(args.OpId, args.WaitMs, call.Cancellation)
                 : throw new CallFailed("Owner access is required.", "forbidden"));
     }
 }

@@ -82,7 +82,7 @@ internal sealed partial class ProviderProvisioningService
                     blockers.AddRange(remoteReply.BlockingSessions.Where(b => blockers.All(x => x.SessionId != b.SessionId)));
                     foreach (var m in remoteReply.AffectedMachines)
                     {
-                        var mapped = m with { Machine = machine, Label = machine };
+                        var mapped = EnrichRemoteImpactOwnership(machine, providerId, m);
                         affected.Add(mapped);
                         anyOwned |= mapped.CliInstalledByAssembly;
                         cliManager ??= mapped.CliManager;
@@ -95,9 +95,14 @@ internal sealed partial class ProviderProvisioningService
             catch (CallFailed error) when (error.Reason == "not_found")
             {
                 var detected = (await DetectRemoteAsync(machine, remote, null, providerId, ct)).FirstOrDefault();
-                affected.Add(new(machine, machine, true, detected?.CliStatus != "missing",
+                var rawImpact = new ProviderUninstallMachineImpactDto(machine, machine, true, detected?.CliStatus != "missing",
                     detected?.AdapterStatus is "installed" or "outdated", detected?.CliInstalledByAssembly ?? false,
-                    detected?.Manager, detected?.CliPath, false));
+                    detected?.Manager, detected?.CliPath, false);
+                var mapped = EnrichRemoteImpactOwnership(machine, providerId, rawImpact);
+                affected.Add(mapped);
+                anyOwned |= mapped.CliInstalledByAssembly;
+                cliManager ??= mapped.CliManager;
+                cliPath ??= mapped.CliPath;
             }
             catch (CallFailed)
             {
@@ -208,6 +213,7 @@ internal sealed partial class ProviderProvisioningService
                     {
                         await sem.WaitAsync(opCt);
                         lockAcquired = true;
+                        opCt.ThrowIfCancellationRequested();
                         opsStore.Update(op.OpId, cur => cur with { State = "running", Percent = 50 });
 
                         var storedOwnership = policyStore.GetCliOwnership(machine, recipe.Id);
@@ -331,6 +337,20 @@ internal sealed partial class ProviderProvisioningService
         {
             policyStore.SetHold(holdMachine, providerId, false);
         }
+    }
+
+    internal ProviderUninstallMachineImpactDto EnrichRemoteImpactOwnership(
+        string machine,
+        string providerId,
+        ProviderUninstallMachineImpactDto remoteImpact)
+    {
+        var stored = policyStore.GetCliOwnership(machine, providerId);
+        var owned = LocalProviderDetector.EvaluateCliOwnership(
+            stored,
+            remoteImpact.CliInstalled ? "installed" : "missing",
+            remoteImpact.CliPath,
+            remoteImpact.CliManager) == true;
+        return remoteImpact with { Machine = machine, Label = machine, CliInstalledByAssembly = owned };
     }
 
     private string[] ResolveUninstallMachines(string scope, string? machine, CancellationToken ct) => scope switch

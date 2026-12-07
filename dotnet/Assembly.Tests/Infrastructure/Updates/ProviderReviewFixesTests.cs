@@ -273,6 +273,44 @@ public sealed class ProviderReviewFixesTests : IDisposable
     }
 
     [Fact]
+    public async Task Antigravity_uninstall_without_wipeConfigAndAuth_preserves_credential_directories_and_removes_runtime_dir()
+    {
+        var home = Directory.CreateDirectory(Path.Combine(_root, "home-agy-keep-auth")).FullName;
+        var owningHome = Directory.CreateDirectory(Path.Combine(_root, "user-agy-keep-auth")).FullName;
+        var localBin = Directory.CreateDirectory(Path.Combine(owningHome, ".local", "bin")).FullName;
+        var agyBin = Path.Combine(localBin, "agy");
+        WriteExe(agyBin, "#!/bin/sh\necho '1.5.0'\n");
+
+        var agyAuth = Path.Combine(Directory.CreateDirectory(Path.Combine(owningHome, ".antigravity")).FullName, "auth.json");
+        var geminiCred = Path.Combine(Directory.CreateDirectory(Path.Combine(owningHome, ".gemini", "antigravity-cli")).FullName, "credentials.json");
+        var runtimeDir = Directory.CreateDirectory(Path.Combine(owningHome, ".local", "share", "antigravity")).FullName;
+        File.WriteAllText(agyAuth, "{\"token\":\"keep-agy\"}");
+        File.WriteAllText(geminiCred, "{\"token\":\"keep-gemini\"}");
+        File.WriteAllText(Path.Combine(runtimeDir, "runtime.bin"), "bin");
+
+        var shell = Path.Combine(_root, "agy-keep-auth-shell.sh");
+        WriteExe(shell, $"#!/bin/sh\nexport HOME=\"{owningHome}\"\nexport PATH=\"{localBin}:/usr/bin:/bin\"\nshift\nexec /bin/sh -c \"$1\"\n");
+
+        var agentsPath = Path.Combine(home, "agents.json");
+        AgentsFile.EnsureEmptyFile(agentsPath);
+        var agents = new AgentsFile(agentsPath);
+        agents.BindOwner("local", new Topics());
+        var loginEnv = new LoginEnvironmentSnapshot(shell, owningHome, home);
+        await loginEnv.RefreshAsync(CancellationToken.None);
+        var uninstaller = new ProviderUninstaller(loginEnv, agents, new AgentsOnlyLauncher(() => agents), home, owningHome, TimeProvider.System, () => []);
+
+        var res = await uninstaller.UninstallAsync(
+            BuiltinProviderCatalog.All["antigravity"], "local", "all",
+            cliInstalledByAssembly: true, removePreexistingCli: false, wipeConfigAndAuth: false, CancellationToken.None);
+
+        Assert.True(res.Succeeded, res.ErrorDetail);
+        Assert.False(File.Exists(agyBin));
+        Assert.False(Directory.Exists(runtimeDir));
+        Assert.True(File.Exists(agyAuth), "~/.antigravity/auth.json must survive uninstall when wipeConfigAndAuth=false.");
+        Assert.True(File.Exists(geminiCred), "~/.gemini/antigravity-cli/credentials.json must survive uninstall when wipeConfigAndAuth=false.");
+    }
+
+    [Fact]
     public async Task AdapterOnly_update_preserves_custom_configured_cli_outside_path_unless_reset_requested()
     {
         var home = Directory.CreateDirectory(Path.Combine(_root, "home-custom-cli")).FullName;

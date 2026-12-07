@@ -385,6 +385,41 @@ public sealed class ProviderUninstallAndTrack1FixesTests : IDisposable
         Assert.NotNull(policyStore.GetCliOwnership("workbox-keep", "claude"));
         Assert.Empty(coordinator.ReadSavedProvidersForMachineLocked("engine-retire"));
         Assert.Single(coordinator.ReadSavedProvidersForMachineLocked("engine-keep"));
+
+        // Also verify remote uninstall inspection enriches remote impact with validated desktop CLI ownership:
+        var remoteImpactMatching = new ProviderUninstallMachineImpactDto(
+            "local", "local", true, true, true, CliInstalledByAssembly: false, "native", "/home/u/.local/bin/claude", false);
+        var serviceForInspect = new ProviderProvisioningService(
+            policyStore, new ProviderOpsStore(topics, TimeProvider.System), safety,
+            new LoginEnvironmentSnapshot("/bin/sh", _root, _root), null, new FakeLauncher(), profiles, connections,
+            new StubUpdateSource(), new RemoteReleaseFeed(new HttpClient(new NotFoundHandler())), work, TimeProvider.System,
+            new HttpClient(new NotFoundHandler()), TextWriter.Null, _root, _root, () => [],
+            (_, _, _) => Task.CompletedTask, (_, _, _) => Task.CompletedTask);
+        var enrichedOwned = serviceForInspect.EnrichRemoteImpactOwnership("workbox-keep", "claude", remoteImpactMatching);
+        Assert.True(enrichedOwned.CliInstalledByAssembly);
+        var remoteImpactDrifted = remoteImpactMatching with { CliPath = "/home/u/other/claude" };
+        var enrichedDrifted = serviceForInspect.EnrichRemoteImpactOwnership("workbox-keep", "claude", remoteImpactDrifted);
+        Assert.False(enrichedDrifted.CliInstalledByAssembly);
+
+        // And verify RemoteHostUninstallService StartUninstallAsync + WaitUninstallAsync runs detached from request deadline:
+        var slowGate = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var detachedSvc = new RemoteHostUninstallService(
+            db, profiles, connections,
+            new RemoteReleaseInstall(releaseFeed, new GatedRemoteShell(slowGate.Task), TimeProvider.System),
+            safety, policyStore, TimeProvider.System,
+            clearUsProxyAsync: coordinator.ClearMachineAsync,
+            work: work);
+        using var expiredRpc = new CancellationTokenSource();
+        var started = await detachedSvc.StartUninstallAsync(
+            new UninstallRemoteArgs("workbox-keep", DeleteRemoteData: false, PurgeLocalCache: false), expiredRpc.Token);
+        expiredRpc.Cancel();
+        var pending = await detachedSvc.WaitUninstallAsync(started.OpId, 10, CancellationToken.None);
+        Assert.False(pending.Done);
+        slowGate.TrySetResult("");
+        var done = await detachedSvc.WaitUninstallAsync(started.OpId, 5_000, CancellationToken.None);
+        Assert.True(done.Done);
+        Assert.True(done.Result?.Uninstalled);
+        Assert.Null(profiles.Get("workbox-keep", CancellationToken.None));
     }
 
     // Bug 4F
@@ -513,6 +548,11 @@ public sealed class ProviderUninstallAndTrack1FixesTests : IDisposable
     {
         internal override Task<string> RunAsync(string target, string command, Action<string>? line, CancellationToken ct) =>
             Task.FromResult("");
+    }
+
+    private sealed class GatedRemoteShell(Task<string> gate) : RemoteReleaseShell
+    {
+        internal override Task<string> RunAsync(string target, string command, Action<string>? line, CancellationToken ct) => gate;
     }
 
     private sealed class StubUpdateSource : IUpdateSource

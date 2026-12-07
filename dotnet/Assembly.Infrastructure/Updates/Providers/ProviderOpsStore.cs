@@ -113,6 +113,7 @@ internal sealed class ProviderOpsStore(ITopics topics, TimeProvider time) : IDis
         lock (_gate)
         {
             if (!_ops.TryGetValue(opId, out var entry)) return;
+            if (IsTerminal(entry.Dto.State)) return;
             var next = mutate(entry.Dto) with { UpdatedMs = time.GetUtcNow().ToUnixTimeMilliseconds() };
             entry.Dto = next;
             updated = next;

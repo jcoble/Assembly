@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Assembly.Application.Common;
 using Assembly.Application.Common.Calls;
 using Assembly.Application.Common.Database;
 using Assembly.Application.Common.Machines;
@@ -25,8 +26,98 @@ internal sealed class RemoteHostUninstallService(
     ProviderPolicyStore policyStore,
     TimeProvider time,
     Func<string, IReadOnlyList<string>, CancellationToken, Task>? stopRemoteSessionsAsync = null,
-    Func<string, string?, CancellationToken, Task>? clearUsProxyAsync = null)
+    Func<string, string?, CancellationToken, Task>? clearUsProxyAsync = null,
+    BackgroundWork? work = null)
 {
+    private const int MaxWaitMs = 20_000;
+    private const long CompletedRetentionMs = 15 * 60 * 1000;
+
+    private sealed class HostUninstallJob(string opId, long nowMs)
+    {
+        internal readonly string OpId = opId;
+        internal readonly TaskCompletionSource<UninstallRemoteReply> Done = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal long UpdatedMs = nowMs;
+    }
+
+    private readonly Lock _jobsGate = new();
+    private readonly Dictionary<string, HostUninstallJob> _jobs = new(StringComparer.Ordinal);
+
+    internal async Task<RemoteOpStartedReply> StartUninstallAsync(UninstallRemoteArgs args, CancellationToken ct)
+    {
+        if (profiles.Get(args.Name, ct) is null)
+            throw new CallFailed("Unknown remote machine.", "unknown_machine");
+        var blockers = await safety.FindMachineBlockersAsync(args.Name, includeTerminals: true, ct);
+        if (blockers.Count > 0 && !args.StopActiveSessions)
+            throw new CallFailed($"Active sessions or terminals are running on {args.Name}.", "active_sessions_running");
+
+        var opId = $"rmhost_{Guid.NewGuid():N}"[..16];
+        var now = time.GetUtcNow().ToUnixTimeMilliseconds();
+        var job = new HostUninstallJob(opId, now);
+        lock (_jobsGate)
+        {
+            foreach (var key in _jobs.Where(kv => kv.Value.Done.Task.IsCompleted && now - kv.Value.UpdatedMs > CompletedRetentionMs).Select(kv => kv.Key).ToArray())
+                _jobs.Remove(key);
+            _jobs[opId] = job;
+        }
+
+        async Task RunDetachedAsync(CancellationToken hostStop)
+        {
+            try
+            {
+                var reply = await UninstallAsync(args, hostStop);
+                job.UpdatedMs = time.GetUtcNow().ToUnixTimeMilliseconds();
+                job.Done.TrySetResult(reply);
+            }
+            catch (OperationCanceledException)
+            {
+                job.UpdatedMs = time.GetUtcNow().ToUnixTimeMilliseconds();
+                job.Done.TrySetResult(new UninstallRemoteReply(false, null, 0, ErrorCode: "cancelled", ErrorDetail: "Cancelled"));
+            }
+            catch (CallFailed error)
+            {
+                job.UpdatedMs = time.GetUtcNow().ToUnixTimeMilliseconds();
+                job.Done.TrySetResult(new UninstallRemoteReply(false, null, 0,
+                    SshUnreachable: error.Reason == "ssh_unreachable",
+                    ErrorCode: error.Reason ?? "uninstall_failed",
+                    ErrorDetail: error.Message));
+            }
+            catch (Exception ex)
+            {
+                job.UpdatedMs = time.GetUtcNow().ToUnixTimeMilliseconds();
+                job.Done.TrySetResult(new UninstallRemoteReply(false, null, 0,
+                    ErrorCode: "uninstall_failed",
+                    ErrorDetail: CliErrorSanitizer.SummarizeMessage(ex.Message, $"Couldn't uninstall Assembly from {args.Name}.")));
+            }
+        }
+
+        if (work is not null)
+            work.Start($"remote host uninstall {args.Name}", RunDetachedAsync);
+        else
+            await RunDetachedAsync(CancellationToken.None);
+
+        return new RemoteOpStartedReply(opId);
+    }
+
+    internal async Task<UninstallRemoteStatusReply> WaitUninstallAsync(string opId, int waitMs, CancellationToken ct)
+    {
+        HostUninstallJob job;
+        lock (_jobsGate)
+        {
+            if (!_jobs.TryGetValue(opId, out job!))
+                throw new CallFailed("Remote uninstall operation was not found.", "not_found");
+        }
+
+        var clamped = Math.Clamp(waitMs, 0, MaxWaitMs);
+        if (!job.Done.Task.IsCompleted && clamped > 0)
+        {
+            try { await job.Done.Task.WaitAsync(TimeSpan.FromMilliseconds(clamped), time, ct); }
+            catch (TimeoutException) { }
+        }
+
+        return job.Done.Task.IsCompletedSuccessfully
+            ? new UninstallRemoteStatusReply(opId, Done: true, Result: job.Done.Task.Result)
+            : new UninstallRemoteStatusReply(opId, Done: false);
+    }
     internal async Task<ProviderInspectUninstallReply> InspectAsync(string machineName, CancellationToken ct)
     {
         var profile = profiles.Get(machineName, ct) ?? throw new CallFailed("Unknown remote machine.", "unknown_machine");
