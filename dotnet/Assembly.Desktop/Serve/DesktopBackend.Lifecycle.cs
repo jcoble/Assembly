@@ -254,18 +254,34 @@ public sealed partial class DesktopBackend
 
         async Task StopSessionsAsync(string? machineName, IReadOnlyList<string> sessionIds, CancellationToken ct)
         {
+            if (sessionIds.Count == 0) return;
             if (machineName is null)
             {
                 await registry.CloseSessionsForDeleteAsync(sessionIds, ct);
                 return;
             }
+            if (connections.ByName(machineName) is { } remoteConn)
+            {
+                try
+                {
+                    await RemoteProviderOpClient.StopRemoteSessionsAsync(remoteConn, sessionIds, ct);
+                    return;
+                }
+                catch (CallFailed error) when (error.Reason == "not_found")
+                {
+                    // Older remote host without providers/stopLocalSessions: stop foreground runs below and refuse uncloseable helpers.
+                }
+            }
             if (machines.Named(machineName) is { } remoteMachine)
             {
+                var summarySnapshot = summaries.Snapshot();
                 foreach (var sid in sessionIds)
                 {
                     if (sessionStore.Get(sid) is not { } info) continue;
                     if (remoteMachine.ActiveRun(info) is { } runId)
                         await remoteMachine.StopAsync(info, runId, ct);
+                    if (summarySnapshot.TryGetValue(sid, out var summary) && summary.Background > 0)
+                        throw new CallFailed($"Cannot drain background helper work on older remote host {machineName}. Wait for it to finish or update {machineName} first.", "active_sessions_running");
                 }
             }
         }

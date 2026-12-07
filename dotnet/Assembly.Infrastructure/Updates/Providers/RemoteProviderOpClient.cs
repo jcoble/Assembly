@@ -36,6 +36,24 @@ internal static class RemoteProviderOpClient
             onProgress: null,
             ct);
 
+    internal static Task StopRemoteSessionsAsync(
+        RemoteMachine remote,
+        IReadOnlyList<string> sessionIds,
+        CancellationToken ct) =>
+        StopRemoteSessionsAsync(remote.CallFeatureAsync, sessionIds, ct);
+
+    internal static async Task StopRemoteSessionsAsync(
+        Func<string, string, JsonElement, CancellationToken, Task<JsonElement>> callFeatureAsync,
+        IReadOnlyList<string> sessionIds,
+        CancellationToken ct)
+    {
+        if (sessionIds.Count == 0) return;
+        var payload = JsonSerializer.SerializeToElement(
+            new RemoteStopSessionsArgs([.. sessionIds]),
+            ProviderOpsJson.Default.RemoteStopSessionsArgs);
+        await callFeatureAsync("providers", "stopLocalSessions", payload, ct);
+    }
+
     internal static async Task<RemoteLocalOpReply> RunAsync(
         Func<string, string, JsonElement, CancellationToken, Task<JsonElement>> callFeatureAsync,
         string startMethod,

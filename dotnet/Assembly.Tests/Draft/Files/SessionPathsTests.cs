@@ -45,6 +45,21 @@ public sealed class SessionPathsTests : IDisposable
         var fileErr = Assert.Throws<CallFailed>(() => owners.Resolve(materialized.SessionId, default));
         Assert.Equal("checkout_unavailable", fileErr.Reason);
         Assert.Contains("missing on disk", fileErr.Message);
+
+        // 3. Brand-new project session before its first message (WorkingFolder == null, AcpSessionId == null)
+        //    must report "made on its first message" even after engine_session transitions to Ready == true,
+        //    while once AcpSessionId is set it reports checkout_unavailable.
+        var unmessaged = new Assembly.Domain.Sessions.SessionInfo(
+            "unmessaged-1", "stub", "/tmp/repo", null, null, 0, CheckoutRoot: "/tmp/repo");
+        var readyLocation = new Assembly.Application.Common.Engine.SessionLocation("/tmp/repo", ManagedCheckout: false, Ready: true);
+        var unmessagedErr = SessionPaths.MissingFolderError(unmessaged, readyLocation, "/tmp/repo");
+        Assert.Contains("made on its first message", unmessagedErr.Message);
+        Assert.Null(unmessagedErr.Reason);
+
+        var chatted = unmessaged with { AcpSessionId = "acp-1" };
+        var chattedErr = SessionPaths.MissingFolderError(chatted, readyLocation, "/tmp/repo");
+        Assert.Equal("checkout_unavailable", chattedErr.Reason);
+        Assert.Contains("missing on disk", chattedErr.Message);
     }
 
     // Pins: files#10

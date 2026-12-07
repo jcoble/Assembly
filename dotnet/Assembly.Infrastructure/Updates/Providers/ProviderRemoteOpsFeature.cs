@@ -27,7 +27,8 @@ internal sealed class ProviderRemoteOpsFeature(
     Func<IReadOnlyList<string>> pinnedBundles,
     Func<Task>? reloadCaptureAsync = null,
     string? agentsScriptPath = null,
-    string? nodeDistBaseUrl = null) : IFeature
+    string? nodeDistBaseUrl = null,
+    Func<IReadOnlyList<string>, CancellationToken, Task>? closeSessionsAsync = null) : IFeature
 {
     private const int MaxWaitMs = 20_000;
     private const long CompletedRetentionMs = 15 * 60 * 1000;
@@ -251,6 +252,16 @@ internal sealed class ProviderRemoteOpsFeature(
             {
                 if (call.Peer is not OwnerPeer) throw new CallFailed("Owner access is required.", "forbidden");
                 return Task.FromResult(new ProviderCancelOpReply(opsStore.Cancel(args.OpId)));
+            });
+
+        calls.Read("providers", "stopLocalSessions", ProviderOpsJson.Default.RemoteStopSessionsArgs, ProviderOpsJson.Default.ProviderCancelOpReply,
+            async (args, call) =>
+            {
+                if (call.Peer is not OwnerPeer) throw new CallFailed("Owner access is required.", "forbidden");
+                if (closeSessionsAsync is null) throw new CallFailed("Session closing is unavailable.", "unavailable");
+                if (args.SessionIds is { Length: > 0 })
+                    await closeSessionsAsync(args.SessionIds, call.Cancellation);
+                return new ProviderCancelOpReply(true);
             });
 
         calls.Read("providers", "inspectLocalUninstall", ProviderOpsJson.Default.ProviderInspectUninstallArgs, ProviderOpsJson.Default.ProviderInspectUninstallReply,

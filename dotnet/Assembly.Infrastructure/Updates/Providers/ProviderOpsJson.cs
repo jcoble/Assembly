@@ -250,6 +250,9 @@ internal sealed record RemoteOpWaitArgs(
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 internal sealed record RemoteOpCancelArgs([property: JsonRequired] string OpId);
 
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+internal sealed record RemoteStopSessionsArgs([property: JsonRequired] string[] SessionIds);
+
 internal sealed record RemoteOpStatusReply(
     string OpId,
     int Seq,
@@ -301,6 +304,7 @@ internal sealed record CliOwnershipRecord(bool InstalledByAssembly, string? Path
 [JsonSerializable(typeof(RemoteOpStartedReply))]
 [JsonSerializable(typeof(RemoteOpWaitArgs))]
 [JsonSerializable(typeof(RemoteOpCancelArgs))]
+[JsonSerializable(typeof(RemoteStopSessionsArgs))]
 [JsonSerializable(typeof(RemoteOpStatusReply))]
 [JsonSerializable(typeof(IReadOnlyList<ProviderDetectionDto>))]
 [JsonSerializable(typeof(List<string>))]

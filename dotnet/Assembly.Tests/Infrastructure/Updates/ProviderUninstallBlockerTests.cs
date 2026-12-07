@@ -106,6 +106,78 @@ public sealed class ProviderUninstallBlockerTests : IDisposable
         Assert.Empty(opsStore.ActiveOpsFor("local", "claude"));
     }
 
+    [Fact]
+    public async Task RemoteProviderOpClient_StopRemoteSessionsAsync_drains_remote_helper_sessions_before_returning()
+    {
+        var home = Directory.CreateDirectory(Path.Combine(_root, "remote-stop-home")).FullName;
+        var owningHome = Directory.CreateDirectory(Path.Combine(_root, "remote-stop-user")).FullName;
+        var agentsPath = Path.Combine(home, "agents.json");
+        AgentsFile.EnsureEmptyFile(agentsPath);
+
+        var topics = new Topics();
+        var agents = new AgentsFile(agentsPath);
+        agents.BindOwner("local", topics);
+        using var db = AppDatabase.Open(Path.Combine(home, "assembly.db"), TimeProvider.System, topics);
+        var store = RowStore.Open(db);
+        var summaries = SessionSummaries.Load(store);
+        var sessions = SessionStore.Open(db, TimeProvider.System, Path.Combine(_root, "checkouts-remote-stop"), summaries);
+        using var hub = new LiveHub(store, topics: topics, summaries: summaries);
+        await using var work = new BackgroundWork(TimeProvider.System, TextWriter.Null);
+        var launcher = new AgentsOnlyLauncher(() => agents);
+        await using var registry = new SessionRegistry(hub, sessions, launcher, TimeProvider.System, TextWriter.Null, work);
+        using var opsStore = new ProviderOpsStore(topics, TimeProvider.System);
+        var safety = new ProviderSafetyService(db, sessions, summaries, registry, null, null, null, opsStore.ActiveOpsFor);
+        var loginEnv = new LoginEnvironmentSnapshot("/bin/sh", owningHome, home);
+
+        var drained = new List<string>();
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var feature = new ProviderRemoteOpsFeature(
+            loginEnv, agents, launcher, opsStore, safety, work, home, owningHome,
+            new HttpClient(new NotFoundHandler()), TimeProvider.System, () => [],
+            closeSessionsAsync: async (ids, ct) =>
+            {
+                await gate.Task.WaitAsync(ct);
+                drained.AddRange(ids);
+            });
+
+        var calls = new SimpleCallRegistry();
+        feature.Register(calls);
+
+        var stopTask = RemoteProviderOpClient.StopRemoteSessionsAsync(
+            calls.InvokeOwnerAsync, ["helper-session-1", "turn-session-2"], CancellationToken.None);
+        Assert.False(stopTask.IsCompleted, "StopRemoteSessionsAsync must wait until remote close/drain finishes.");
+        gate.TrySetResult();
+        await stopTask.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(["helper-session-1", "turn-session-2"], drained);
+    }
+
+    private sealed class SimpleCallRegistry : ICallRegistry
+    {
+        private readonly Dictionary<string, Func<JsonElement, CallContext, Task<JsonElement>>> _reads = new(StringComparer.Ordinal);
+
+        public void Read<TArgs, TResult>(string feature, string method, System.Text.Json.Serialization.Metadata.JsonTypeInfo<TArgs> args,
+            System.Text.Json.Serialization.Metadata.JsonTypeInfo<TResult> result, Func<TArgs, CallContext, Task<TResult>> handler, bool bulk = false)
+        {
+            _reads[$"{feature}/{method}"] = async (json, call) =>
+            {
+                var parsed = json.Deserialize(args)!;
+                var value = await handler(parsed, call);
+                return JsonSerializer.SerializeToElement(value, result);
+            };
+        }
+
+        internal Task<JsonElement> InvokeOwnerAsync(string feature, string method, JsonElement args, CancellationToken ct) =>
+            _reads[$"{feature}/{method}"](args, new CallContext(ct, "owner-conn", Peer: new OwnerPeer()));
+
+        public void Write<TArgs, TResult>(string feature, string method, System.Text.Json.Serialization.Metadata.JsonTypeInfo<TArgs> args,
+            System.Text.Json.Serialization.Metadata.JsonTypeInfo<TResult> result, Func<TArgs, CallContext, Task<Func<IWriteScope, TResult>>> handler,
+            Func<TArgs, string?>? order = null, Action<TArgs, CallContext>? failed = null, bool bulk = false) => throw new NotSupportedException();
+        public void Save<TValue>(string feature, System.Text.Json.Serialization.Metadata.JsonTypeInfo<TValue> value, Action<string, TValue, IWriteScope> save) => throw new NotSupportedException();
+        public void Closed(Action<string> connection) => throw new NotSupportedException();
+        public void Topic<TItem>(string topic, System.Text.Json.Serialization.Metadata.JsonTypeInfo<TItem> item, Func<TItem, string> key, Func<string?, CallContext, IReadOnlyList<TItem>> state, bool terminal = false) => throw new NotSupportedException();
+        public void Rows(string topic, Func<string, long?, CallContext, (long Seq, IReadOnlyList<string> Rows)> state, Action<string, CallContext>? opened = null) => throw new NotSupportedException();
+    }
+
     private sealed class StubUpdateSource : IUpdateSource
     {
         public Task<UpdateWanted> WantedAsync(CancellationToken ct, bool fresh = false) =>
