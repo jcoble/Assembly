@@ -214,3 +214,92 @@ fn consecutive_thoughts_in_the_same_run_group_into_one_entry_keyed_by_the_first(
     assert!(entries[0].contains_item(1));
     assert!(entries[0].contains_item(2));
 }
+
+#[test]
+fn steering_during_an_active_run_flushes_prior_thinking_and_replies_before_the_steered_user() {
+    let user = |key: &str, run: Option<&str>| Item {
+        run_id: run.map(str::to_string),
+        ..item(
+            key,
+            ItemKind::User {
+                text: key.into(),
+                at: 1,
+                from: None,
+                from_machine: None,
+                sender_label: None,
+            },
+        )
+    };
+    let thinking = |key: &str| {
+        item(
+            key,
+            ItemKind::Thinking {
+                text: key.into(),
+                done: false,
+            },
+        )
+    };
+    let tool = |key: &str| {
+        item(
+            key,
+            ItemKind::Tool {
+                item_id: key.into(),
+                tool: serde_json::from_value(
+                    serde_json::json!({ "name": "Bash", "state": "completed", "hasDetail": false }),
+                )
+                .unwrap(),
+            },
+        )
+    };
+
+    let items = vec![
+        user("User1", Some("r1")),
+        thinking("Thinking1"),
+        tool("Tool1"),
+        user("SteerUser2", Some("r1")),
+        thinking("Thinking2"),
+    ];
+    let entries = Entry::all(&items, &HashMap::new(), &HashSet::new(), false, Some("r1"));
+    assert_eq!(
+        keys(&items, &entries),
+        [
+            "User1",
+            "Thinking1",
+            "SteerUser2",
+            "line:working",
+            "Thinking2"
+        ]
+    );
+
+    // Also verify an optimistic pending steer prompt (run_id: None) and pre-steer tail reply stay chronological.
+    let items_with_reply = vec![
+        user("User1", Some("r1")),
+        thinking("Thinking1"),
+        item(
+            "Reply1",
+            ItemKind::Message {
+                blocks: vec![],
+                done: true,
+                at: 1,
+            },
+        ),
+        user("pending:steer", None),
+    ];
+    let entries_with_reply = Entry::all(
+        &items_with_reply,
+        &HashMap::new(),
+        &HashSet::new(),
+        false,
+        Some("r1"),
+    );
+    assert_eq!(
+        keys(&items_with_reply, &entries_with_reply),
+        [
+            "User1",
+            "Thinking1",
+            "Reply1",
+            "pending:steer",
+            "line:working"
+        ]
+    );
+}

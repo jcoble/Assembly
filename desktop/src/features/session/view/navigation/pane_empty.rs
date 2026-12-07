@@ -215,25 +215,33 @@ impl SessionPane {
                     let Some(call) = call else {
                         return;
                     };
-                    if let Ok(value) = call.await
-                        && let Ok(list) = serde_json::from_value::<AgentList>(value)
-                    {
-                        results.push((Some(remote), list.agents));
+                    match call.await {
+                        Ok(value) => {
+                            if let Ok(list) = serde_json::from_value::<AgentList>(value) {
+                                results.push((Some(remote), list.agents));
+                            }
+                        }
+                        Err(CallError::Aborted) => return,
+                        Err(_) => {}
                     }
                 }
             }
 
-            if results.is_empty() {
-                return;
-            }
             _ = pane.update(cx, |pane, cx| {
                 if pane.empty.generation != generation {
                     return;
                 }
-                for (machine, agents) in results {
-                    pane.empty.cached_agents.insert(machine, agents);
+                if results.is_empty() {
+                    // When every non-aborted machines/agents query fails, leave the blank loading placeholder
+                    // and fall back to the welcome/setup view instead of stalling permanently on `None`.
+                    pane.empty.cached_agents.clear();
+                    pane.empty.providers_ready = Some(false);
+                } else {
+                    for (machine, agents) in results {
+                        pane.empty.cached_agents.insert(machine, agents);
+                    }
+                    pane.empty.providers_ready = Some(pane.empty.compute_ready(cx));
                 }
-                pane.empty.providers_ready = Some(pane.empty.compute_ready(cx));
                 cx.notify();
             });
         }));
@@ -396,6 +404,11 @@ impl SessionPane {
     #[cfg(test)]
     pub(crate) fn has_draft_for_test(&self) -> bool {
         self.draft.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn providers_ready_for_test(&self) -> Option<bool> {
+        self.empty.providers_ready
     }
 }
 

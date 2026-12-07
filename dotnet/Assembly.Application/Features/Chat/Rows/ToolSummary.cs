@@ -6,11 +6,16 @@ namespace Assembly.Application.Features.Chat.Rows;
 /// <summary>What a tool call acted on, for its one line: the first of these input fields that it has.</summary>
 internal static class ToolSummary
 {
-    // Assembly's order (normalization/tools.rs).
-    private static readonly string[] Keys = ["command", "cmd", "description", "query", "pattern", "file_path", "path", "id"];
+    // File calls name a path before any prose description; shell/search calls keep command/description/query first.
+    private static readonly string[] PathKeys = ["file_path", "path", "TargetFile", "target_file", "filePath", "AbsolutePath"];
+    private static readonly string[] Keys = ["command", "cmd", "description", "query", "pattern", .. PathKeys, "id"];
+    private static readonly string[] FileKeys = [.. PathKeys, "command", "cmd", "description", "query", "pattern", "id"];
 
-    public static string? Of(JsonElement? input) =>
-        FirstOf(input, Keys, parts => string.Join(' ', parts));
+    public static string? Of(JsonElement? input, string? kind = null, bool hasDiff = false) =>
+        FirstOf(input, IsFileKind(kind, hasDiff) ? FileKeys : Keys, parts => string.Join(' ', parts));
+
+    private static bool IsFileKind(string? kind, bool hasDiff) =>
+        kind is "read" or "edit" or "delete" or "move" || (hasDiff && kind is "other" or null);
 
     /// <summary>A shell call's command, an argv's parts quoted so a shell reads them back as they were; null when the input has none.</summary>
     public static string? Command(JsonElement? input) =>
@@ -42,9 +47,10 @@ internal static class ToolSummary
     {
         if (input is not { ValueKind: JsonValueKind.Object } fields)
             return null;
-        foreach (var key in (string[])["file_path", "path"])
-            if (fields.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String)
-                return InFolder(value.GetString(), input, sessionFolder);
+        foreach (var key in PathKeys)
+            if (fields.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String
+                && value.GetString() is { Length: > 0 } path)
+                return InFolder(path, input, sessionFolder);
         return null;
     }
 

@@ -244,9 +244,13 @@ fn a_tool_row_path_is_a_file_link_for_its_session(cx: &mut gpui::TestAppContext)
         );
         assert!(opens(&read_row("src/a.rs", "src/a.rs", None), cx).is_none());
         assert!(opens(&read_row("src/a.rs", "src/a.rs", Some("S")), cx).is_some());
-        // A line whose summary describes something other than the path isn't a link; a file call with no summary shows
+        // A file call with a descriptive summary still links its validated path; a file call with no summary shows
         // and links its path directly (e.g. Codex file edits).
-        assert!(opens(&read_row("/work/src/a.rs", "reads the file", Some("S")), cx).is_none());
+        assert!(
+            opens(&read_row("/work/src/a.rs", "reads the file", Some("S")), cx)
+                .expect("file call with descriptive summary still links its path")
+                .partial_eq(&opening("S", "/work/src/a.rs"))
+        );
         assert!(
             opens(&call_row("read", "/work/src/a.rs", None, Some("S")), cx)
                 .expect("file call with no custom summary links its path")
@@ -412,4 +416,170 @@ fn clicking_the_tool_path_does_not_toggle_the_row(cx: &mut gpui::TestAppContext)
     cx.run_until_parked();
     assert!(cx.update(|_, cx| expand.read(cx).is_open()));
     assert_eq!(opened.borrow().len(), 1);
+}
+
+#[gpui::test]
+fn descriptive_edit_titles_keep_open_file_and_diff_buttons_while_unsafe_or_non_file_calls_stay_unlinked(
+    cx: &mut gpui::TestAppContext,
+) {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use gpui_kit::{
+        AppContext as _, Context, Entity, IntoElement, Modifiers, ParentElement as _, Render,
+        Styled as _, Window,
+    };
+
+    use crate::core::intents::open_file::{OpenFile, OpenFileDiff};
+    use crate::core::ui::expand_row::ExpandRow;
+    use crate::features::session::model::kept::Kept;
+
+    let edit_row = |kind: Option<&str>,
+                    path: &str,
+                    summary: &str,
+                    added: Option<i64>,
+                    removed: Option<i64>| {
+        super::ToolRow {
+            key: "R".into(),
+            tool: serde_json::from_value(json!({
+                "name": "apply_patch",
+                "state": "completed",
+                "hasDetail": true,
+                "kind": kind,
+                "path": path,
+                "summary": summary,
+                "added": added,
+                "removed": removed,
+            }))
+            .unwrap(),
+            kept: Kept::default(),
+            took_ms: None,
+            denied: false,
+            on_action: Rc::new(|_, _, _| {}),
+            session: Some("S".into()),
+            expected_source: read_row("/x", "/x", None).expected_source,
+        }
+    };
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        for summary in ["Editing files", "Edit src/a.rs", "Update helper"] {
+            let row = edit_row(Some("edit"), "/work/src/a.rs", summary, Some(3), Some(1));
+            let line = row.line(None, cx);
+            assert!(
+                line.summary_action.is_some(),
+                "missing OpenFile for {summary}"
+            );
+            assert!(
+                line.diff_action.is_some(),
+                "missing OpenFileDiff for {summary}"
+            );
+            assert!(
+                !row.opens_inline(),
+                "edit row should not expand inline for {summary}"
+            );
+        }
+        for kind in [Some("other"), None] {
+            let row = edit_row(kind, "/work/src/a.rs", "Editing files", Some(3), Some(1));
+            let line = row.line(None, cx);
+            assert!(line.summary_action.is_some());
+            assert!(line.diff_action.is_some());
+            assert!(!row.opens_inline());
+        }
+        for unlinked in [
+            edit_row(
+                Some("edit"),
+                "//host/a.rs",
+                "Editing files",
+                Some(3),
+                Some(1),
+            ),
+            edit_row(
+                Some("edit"),
+                "/work/../a.rs",
+                "Editing files",
+                Some(3),
+                Some(1),
+            ),
+            edit_row(
+                Some("search"),
+                "/work/src/a.rs",
+                "pattern",
+                Some(3),
+                Some(1),
+            ),
+            edit_row(Some("other"), "/repo/src", "Folder", None, None),
+        ] {
+            let line = unlinked.line(None, cx);
+            assert!(line.summary_action.is_none());
+            assert!(line.diff_action.is_none());
+        }
+    });
+
+    struct Host(Entity<ExpandRow>);
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            gpui_kit::component::v_flex()
+                .size_full()
+                .child(self.0.clone())
+        }
+    }
+
+    let opened_files: Rc<RefCell<Vec<OpenFile>>> = Rc::default();
+    let opened_diffs: Rc<RefCell<Vec<OpenFileDiff>>> = Rc::default();
+    let files_sink = opened_files.clone();
+    let diffs_sink = opened_diffs.clone();
+    cx.update(|cx| {
+        cx.on_action(move |intent: &OpenFile, _| files_sink.borrow_mut().push(intent.clone()));
+        cx.on_action(move |intent: &OpenFileDiff, _| diffs_sink.borrow_mut().push(intent.clone()));
+    });
+
+    let row = edit_row(
+        Some("edit"),
+        "/work/src/a.rs",
+        "Editing files",
+        Some(3),
+        Some(1),
+    );
+    let (host, cx) = cx.add_window_view(move |_, cx| {
+        let expand = cx.new(|_| {
+            ExpandRow::new(
+                false,
+                move |grown, _, cx| row.line(Some(grown), cx).into_any_element(),
+                |_, _| gpui_kit::div().into_any_element(),
+            )
+        });
+        Host(expand)
+    });
+    cx.run_until_parked();
+    let expand = cx.update(|_, cx| host.read(cx).0.clone());
+
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let file_btn = cx
+        .debug_bounds("R:line:summary")
+        .expect("OpenFile button drawn");
+    let diff_btn = cx
+        .debug_bounds("R:line:diff")
+        .expect("OpenFileDiff button drawn");
+    cx.simulate_click(file_btn.center(), Modifiers::none());
+    cx.simulate_click(diff_btn.center(), Modifiers::none());
+    cx.run_until_parked();
+
+    assert!(!cx.update(|_, cx| expand.read(cx).is_open()));
+    assert_eq!(
+        opened_files
+            .borrow()
+            .iter()
+            .map(|o| o.path.as_str())
+            .collect::<Vec<_>>(),
+        vec!["/work/src/a.rs"]
+    );
+    assert_eq!(
+        opened_diffs
+            .borrow()
+            .iter()
+            .map(|o| o.path.as_str())
+            .collect::<Vec<_>>(),
+        vec!["/work/src/a.rs"]
+    );
 }

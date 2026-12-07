@@ -172,4 +172,84 @@ public sealed class ToolSummaryTests
         Assert.Null(ToolSummary.Path(Input("""{"file_path":"../../a.rs"}"""), "/w"));
         Assert.Equal("src/a.rs", ToolSummary.Path(Input("""{"file_path":"src/a.rs"}"""), "relative/folder"));
     }
+
+    [Theory]
+    [InlineData("file_path")]
+    [InlineData("path")]
+    [InlineData("TargetFile")]
+    [InlineData("target_file")]
+    [InlineData("filePath")]
+    [InlineData("AbsolutePath")]
+    public void All_supported_path_keys_resolve_against_the_session_folder(string key)
+    {
+        var input = Input($$"""{"{{key}}":"src/a.rs","description":"Edit file"}""");
+        Assert.Equal("src/a.rs", ToolSummary.Path(input, "/w/app"));
+        Assert.Equal("/elsewhere/b.rs", ToolSummary.Path(Input($$"""{"{{key}}":"/elsewhere/b.rs"}"""), "/w/app"));
+    }
+
+    [Fact]
+    public void Antigravity_codex_and_claude_edit_payloads_keep_their_path_and_never_let_description_shadow_it()
+    {
+        var antigravity = new OpenTool("t-agy", sessionFolder: "/work");
+        antigravity.Apply(new ToolCallFields(
+            Name: "create_file",
+            Kind: "edit",
+            Title: "Run create_file?",
+            Status: "completed",
+            Input: Input("""{"CodeContent":"hi\n","Description":"Create note.txt","Overwrite":true,"TargetFile":"/work/note.txt"}"""),
+            Diffs: [new FileDiff(["/work/note.txt"], "--- /dev/null\n+++ /work/note.txt\n@@ -0,0 +1,1 @@\n+hi\n")]));
+        var agyLine = antigravity.TakeChanges().Line!;
+        Assert.Equal("/work/note.txt", agyLine.Path);
+        Assert.Equal("/work/note.txt", agyLine.Summary);
+        Assert.Equal(1, agyLine.Added);
+
+        var codex = new OpenTool("t-codex", sessionFolder: "/work");
+        codex.Apply(new ToolCallFields(
+            Name: "apply_patch",
+            Kind: "edit",
+            Title: "Editing files",
+            Status: "completed",
+            Diffs: [new FileDiff(["src/a.rs"], "--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,1 +1,2 @@\n-old\n+new\n+more\n")]));
+        var codexLine = codex.TakeChanges().Line!;
+        Assert.Equal("src/a.rs", codexLine.Path);
+        Assert.Equal("Editing files", codexLine.Summary);
+        Assert.Equal(2, codexLine.Added);
+        Assert.Equal(1, codexLine.Removed);
+
+        var otherDiff = new OpenTool("t-other-diff", sessionFolder: "/work");
+        otherDiff.Apply(new ToolCallFields(
+            Name: "apply_patch",
+            Kind: "other",
+            Title: "Editing files",
+            Status: "completed",
+            Input: Input("""{"description":"Patch helper","filePath":"src/a.rs"}"""),
+            Diffs: [new FileDiff(["src/a.rs"], "--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,1 +1,1 @@\n-old\n+new\n")]));
+        var otherDiffLine = otherDiff.TakeChanges().Line!;
+        Assert.Equal("src/a.rs", otherDiffLine.Path);
+        Assert.Equal("src/a.rs", otherDiffLine.Summary);
+
+        var claude = new OpenTool("t-claude", sessionFolder: "/work");
+        claude.Apply(new ToolCallFields(
+            Name: "Edit",
+            Kind: "edit",
+            Status: "completed",
+            Input: Input("""{"description":"Update helper","file_path":"/work/src/helper.rs"}""")));
+        var claudeLine = claude.TakeChanges().Line!;
+        Assert.Equal("/work/src/helper.rs", claudeLine.Path);
+        Assert.Equal("/work/src/helper.rs", claudeLine.Summary);
+
+        Assert.Equal("/work/src/helper.rs", ToolSummary.Of(Input("""{"description":"Update helper","target_file":"/work/src/helper.rs"}"""), "read"));
+        Assert.Equal("/work/src/helper.rs", ToolSummary.Of(Input("""{"description":"Delete helper","AbsolutePath":"/work/src/helper.rs"}"""), "delete"));
+        Assert.Equal("/work/src/helper.rs", ToolSummary.Of(Input("""{"description":"Move helper","filePath":"/work/src/helper.rs"}"""), "move"));
+    }
+
+    [Fact]
+    public void Execute_and_search_calls_still_prioritize_command_description_and_query_over_paths()
+    {
+        Assert.Equal("cat a.rs", ToolSummary.Of(Input("""{"command":"cat a.rs","description":"Read a.rs","file_path":"/repo/a.rs"}"""), "execute"));
+        Assert.Equal("List files", ToolSummary.Of(Input("""{"description":"List files","path":"/repo"}"""), "execute"));
+        Assert.Equal("Find helper", ToolSummary.Of(Input("""{"description":"Find helper","query":"helper","path":"/repo"}"""), "search"));
+        Assert.Equal("helper", ToolSummary.Of(Input("""{"query":"helper","path":"/repo"}"""), "search"));
+        Assert.Equal("*.rs", ToolSummary.Of(Input("""{"pattern":"*.rs","file_path":"/repo/a.rs"}"""), "search"));
+    }
 }

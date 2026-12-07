@@ -17,6 +17,7 @@ use crate::core::socket::test_wait::until;
 use crate::core::state::machines::Machines;
 use crate::core::state::preferences::Preferences;
 use crate::features::session::client::fake_client::FakeClient;
+use crate::features::session::client::session_client::CallError;
 use crate::features::session::client::socket_session_client::SocketSessionClient;
 
 fn open_pane(cx: &mut TestAppContext) -> (Entity<SessionPane>, FakeClient, &mut VisualTestContext) {
@@ -191,4 +192,34 @@ async fn empty_session_pane_discovers_providers_on_socket_connect_and_reachable_
         "remote provider on reachable workbox-test should render Start a new thread"
     );
     assert!(cx.debug_bounds("empty-welcome-card").is_none());
+}
+
+#[gpui::test]
+fn empty_session_pane_resolves_welcome_card_when_agents_rpc_fails_and_keeps_none_when_aborted(
+    cx: &mut TestAppContext,
+) {
+    let (pane, client, cx) = open_pane(cx);
+
+    // An aborted RPC leaves providers_ready as None (loading/blank) rather than flashing onboarding.
+    client.queue_answer(Err(CallError::Aborted));
+    pane.update(cx, |pane, cx| pane.refresh_empty_providers(cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(
+        cx.update(|_, cx| pane.read(cx).providers_ready_for_test()),
+        None
+    );
+    assert!(cx.debug_bounds("empty-welcome-card").is_none());
+
+    // A non-aborted RPC failure with no succeeding remotes resolves providers_ready to Some(false).
+    client.queue_answer(Err(CallError::Failed("agents lookup failed".into())));
+    pane.update(cx, |pane, cx| pane.refresh_empty_providers(cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(
+        cx.update(|_, cx| pane.read(cx).providers_ready_for_test()),
+        Some(false)
+    );
+    assert!(cx.debug_bounds("empty-welcome-card").is_some());
+    assert!(cx.debug_bounds("empty-ready-state").is_none());
 }
