@@ -1,7 +1,9 @@
+using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Xml;
 using Assembly.Application.Common.Calls;
 using Assembly.Infrastructure.Socket;
 
@@ -27,13 +29,20 @@ internal sealed partial class RemoteReleaseFeed(HttpClient http, string publicKe
     private readonly TimeProvider _time = time ?? TimeProvider.System;
     private readonly SemaphoreSlim _listingGate = new(1, 1);
     private readonly Lock _publishedFlightGate = new();
+    private readonly Lock _adapterCacheGate = new();
+    private readonly Dictionary<string, (VerifiedAdapters Verified, byte[] Manifest, DateTimeOffset At)> _adapterCache = new(StringComparer.Ordinal);
     private Task<PublishedVersions>? _inFlightPublished;
     private DateTimeOffset? _rateLimitedUntil;
+    private volatile string? _listingEtag;
     internal const string Target = "x86_64-unknown-linux-gnu";
     internal const long MaxArchive = 512L * 1024 * 1024;
     private const long MaxApp = 1024L * 1024 * 1024;
     private const string AppPlatform = "darwin-aarch64-app";
     private const string Endpoint = "https://api.github.com/repos/jcoble/Assembly/releases?per_page=100";
+    private const string ReleasesAtomUrl = "https://github.com/jcoble/Assembly/releases.atom";
+    private const string DownloadBaseUrl = "https://github.com/jcoble/Assembly/releases/download/";
+    private const string ReleaseTagUrlPrefix = "https://github.com/jcoble/Assembly/releases/tag/";
+    private static readonly TimeSpan AdapterCacheTtl = TimeSpan.FromMinutes(10);
     private const string TagPrefix = "assembly-v";
     private const string RemoteAdapters = "linux-x64", AppFeed = "latest.json";
     private const string AssetPrefix = "/jcoble/Assembly/releases/download/";
@@ -136,8 +145,125 @@ internal sealed partial class RemoteReleaseFeed(HttpClient http, string publicKe
     /// <summary>The newest signed adapters for one platform, for this machine's own install.</summary>
     internal async Task<VerifiedAdapters> AdaptersForAsync(string target, CancellationToken ct)
     {
+        var now = _time.GetUtcNow();
+        lock (_adapterCacheGate)
+        {
+            if (_adapterCache.TryGetValue(target, out var cached) && now - cached.At < AdapterCacheTtl)
+                return cached.Verified;
+        }
+
+        // Prefer github.com/releases.atom + direct release CDN (zero api.github.com quota) and verify the same Ed25519 signature.
+        if (await TryAdaptersFromAtomAsync(target, ct) is { } fromAtom)
+        {
+            CacheAdapter(target, fromAtom.Verified, fromAtom.Manifest);
+            return fromAtom.Verified;
+        }
+
         using var listing = await ListingAsync(ct);
-        return (await AdaptersAsync(listing.RootElement, target, ct)).Verified;
+        var resolved = await AdaptersAsync(listing.RootElement, target, ct);
+        CacheAdapter(target, resolved.Verified, resolved.Manifest);
+        return resolved.Verified;
+    }
+
+    private void CacheAdapter(string target, VerifiedAdapters verified, byte[] manifest)
+    {
+        lock (_adapterCacheGate)
+            _adapterCache[target] = (verified, manifest, _time.GetUtcNow());
+    }
+
+    private async Task<(VerifiedAdapters Verified, byte[] Manifest)?> TryAdaptersFromAtomAsync(string target, CancellationToken ct)
+    {
+        byte[] atomBytes;
+        try
+        {
+            atomBytes = await GetAsync(ReleasesAtomUrl, MaxListing, "Could not check public adapter releases", ct);
+        }
+        catch (CallFailed error) when (error.Reason == "rate_limited")
+        {
+            throw;
+        }
+        catch (CallFailed)
+        {
+            return null;
+        }
+
+        var tags = ParseAdapterTagsFromAtom(atomBytes);
+        if (tags.Count == 0) return null;
+
+        var manifestFile = $"assembly-adapters-{target}.json";
+        var archiveFile = $"assembly-adapters-{target}.tar.gz";
+        foreach (var tag in tags.Take(5))
+        {
+            var manifestUrl = $"{DownloadBaseUrl}{tag}/{manifestFile}";
+            var signatureUrl = manifestUrl + ".sig";
+            RequirePublicUrl(manifestUrl);
+            RequirePublicUrl(signatureUrl);
+            byte[] manifest;
+            byte[] signature;
+            try
+            {
+                manifest = await GetAsync(manifestUrl, MaxSmallAsset, $"Could not download {manifestFile}", ct);
+                signature = await GetAsync(signatureUrl, MaxSmallAsset, $"Could not download {manifestFile}.sig", ct);
+            }
+            catch (CallFailed error) when (error.Reason is "release_unavailable")
+            {
+                continue;
+            }
+            RemoteReleaseTrust.Verify(manifest, signature, publicKey);
+            ValidateAdapterManifestForTarget(manifest, target, archiveFile);
+            return (new(tag, Convert.ToHexStringLower(SHA256.HashData(manifest))), manifest);
+        }
+        return null;
+    }
+
+    private static List<string> ParseAdapterTagsFromAtom(byte[] atomBytes)
+    {
+        var tags = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        try
+        {
+            using var stream = new MemoryStream(atomBytes, writable: false);
+            var settings = new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, IgnoreComments = true, IgnoreWhitespace = true };
+            using var reader = XmlReader.Create(stream, settings);
+            while (reader.Read())
+            {
+                if (reader.NodeType != XmlNodeType.Element) continue;
+                string? candidate = null;
+                if (reader.LocalName == "link" && reader.GetAttribute("href") is { } href &&
+                    href.StartsWith(ReleaseTagUrlPrefix, StringComparison.Ordinal))
+                {
+                    candidate = href[ReleaseTagUrlPrefix.Length..];
+                }
+                else if (reader.LocalName == "id")
+                {
+                    var text = reader.ReadElementContentAsString();
+                    var slash = text.LastIndexOf('/');
+                    if (slash >= 0 && slash + 1 < text.Length)
+                        candidate = text[(slash + 1)..];
+                }
+                if (candidate is not null && AdapterTag().IsMatch(candidate) && seen.Add(candidate))
+                    tags.Add(candidate);
+            }
+        }
+        catch (XmlException) { }
+        return tags;
+    }
+
+    private static void ValidateAdapterManifestForTarget(byte[] manifest, string target, string archiveFile)
+    {
+        try
+        {
+            using var json = JsonDocument.Parse(manifest);
+            if (json.RootElement.TryGetProperty("target", out var targetProp) && targetProp.GetString() != target)
+                throw Failure($"Signed adapter manifest target does not match {target}.", "release_invalid");
+            if (json.RootElement.TryGetProperty("archive", out var archiveProp) &&
+                archiveProp.TryGetProperty("file", out var fileProp) && fileProp.GetString() != archiveFile)
+                throw Failure($"Signed adapter manifest archive does not match {archiveFile}.", "release_invalid");
+        }
+        catch (JsonException)
+        {
+            throw Failure("Signed adapter manifest is invalid.", "release_invalid");
+        }
     }
 
     /// <summary>The app's wanted version from the newest release's latest.json, and the newest signed adapters' versions and packaging.</summary>
@@ -160,7 +286,7 @@ internal sealed partial class RemoteReleaseFeed(HttpClient http, string publicKe
         try
         {
             if (_rateLimitedUntil is { } until && _time.GetUtcNow() < until)
-                return _lastPublished ?? new(null, null, null);
+                return await FallbackPublishedFromAtomAsync();
             var read = await GetAsync(Endpoint, MaxListing, "Could not check public backend releases", CancellationToken.None);
             using var listing = JsonDocument.Parse(read);
             _checked = read;
@@ -169,6 +295,10 @@ internal sealed partial class RemoteReleaseFeed(HttpClient http, string publicKe
             var published = new PublishedVersions(app, adapters?.Versions, adapters?.Packaging);
             if (published.App is not null || published.Adapters is not null) _lastPublished = published;
             return published;
+        }
+        catch (CallFailed error) when (error.Reason == "rate_limited")
+        {
+            return await FallbackPublishedFromAtomAsync();
         }
         catch (Exception error) when (error is CallFailed or JsonException or InvalidOperationException or KeyNotFoundException)
         {
@@ -188,6 +318,25 @@ internal sealed partial class RemoteReleaseFeed(HttpClient http, string publicKe
     }
 
     private PublishedVersions? _lastPublished;
+
+    private async Task<PublishedVersions> FallbackPublishedFromAtomAsync()
+    {
+        try
+        {
+            if (await TryAdaptersFromAtomAsync(RemoteAdapters, CancellationToken.None) is { } atom)
+            {
+                CacheAdapter(RemoteAdapters, atom.Verified, atom.Manifest);
+                var facts = AdapterFacts(atom.Manifest);
+                var merged = new PublishedVersions(_lastPublished?.App, facts.Versions, facts.Packaging);
+                _lastPublished = merged;
+                return merged;
+            }
+        }
+        catch (Exception error) when (error is CallFailed or JsonException or InvalidOperationException or KeyNotFoundException)
+        {
+        }
+        return _lastPublished ?? new(null, null, null);
+    }
 
     private async Task<string?> AppVersionAsync(JsonElement releases, CancellationToken ct)
     {
@@ -283,10 +432,14 @@ internal sealed partial class RemoteReleaseFeed(HttpClient http, string publicKe
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, url);
             request.Headers.UserAgent.ParseAdd("Assembly-backend-installer");
+            if (url == Endpoint && _listingEtag is { Length: > 0 } etag && _checked is not null)
+                request.Headers.IfNoneMatch.TryParseAdd(etag);
             using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
+            if (url == Endpoint && response.StatusCode == HttpStatusCode.NotModified && _checked is { } cached)
+                return cached;
             if ((int)response.StatusCode is 403 or 429)
             {
-                RecordRateLimit(response);
+                if (url == Endpoint) RecordRateLimit(response);
                 throw Failure($"{label}: HTTP {(int)response.StatusCode}.", "rate_limited");
             }
             if (!response.IsSuccessStatusCode) throw Failure($"{label}: HTTP {(int)response.StatusCode}.", "release_unavailable");
@@ -299,7 +452,14 @@ internal sealed partial class RemoteReleaseFeed(HttpClient http, string publicKe
                 if (output.Length + count > limit) throw Failure($"{label}: the response is too large.", "release_invalid");
                 output.Write(buffer, 0, count);
             }
-            return output.ToArray();
+            var result = output.ToArray();
+            if (url == Endpoint)
+            {
+                _checked = result;
+                if (response.Headers.ETag?.Tag is { Length: > 0 } newEtag)
+                    _listingEtag = newEtag;
+            }
+            return result;
         }
         catch (HttpRequestException error) { throw Failure($"{label}: {error.Message}", "release_unavailable"); }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw Failure($"{label}: timed out.", "release_unavailable"); }
