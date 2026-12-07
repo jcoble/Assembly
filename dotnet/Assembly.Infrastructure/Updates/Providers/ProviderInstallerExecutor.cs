@@ -83,14 +83,14 @@ internal sealed partial class ProviderInstallerExecutor(
         var needCli = component is "all" or "cli" or "missing" &&
                       (preCheck.CliStatus == "missing" || forceRepair || (updateOutdated && preCheck.CliStatus == "outdated"));
         var needAdapter = component is "all" or "adapter" or "missing" &&
-                          (preCheck.AdapterStatus is "missing" || forceRepair || (updateOutdated && preCheck.AdapterStatus == "outdated"));
+                          (preCheck.AdapterStatus is "missing" || forceRepair ||
+                           (updateOutdated && (component == "adapter" || preCheck.AdapterStatus == "outdated" || !string.IsNullOrEmpty(adapterTagOverride))));
         var existingDesc = agentsFile.FirstOrDefault(a => a.Id == recipe.Id && !a.IsCustom);
         var configuredCli = existingDesc is null ? null : (recipe.HasExternalAdapter ? existingDesc.Cli : existingDesc.Command);
-        var preservedCli = !resetCustomPath && !needCli && preCheck.CustomPathMissing != true &&
+        var preservedCli = !resetCustomPath && preCheck.CustomPathMissing != true &&
                            !string.IsNullOrWhiteSpace(configuredCli) && Path.IsPathFullyQualified(configuredCli) &&
                            ConfigTargetIdentity.EnvironmentComparer.Equals(preCheck.CliPath, configuredCli)
-            ? configuredCli
-            : null;
+            ? configuredCli : null;
 
         if (CheckPrerequisites(recipe, needNode, needCli, needAdapter, forceRepair, preCheck, adapterTagOverride) is { } prereqFailure)
             return prereqFailure;
@@ -135,6 +135,7 @@ internal sealed partial class ProviderInstallerExecutor(
                     await InstallCliFromScriptAsync(recipe, line =>
                         report(new("running", "cli", stepIndex, stepCount, TrimStep(line, $"Installing {recipe.Name} CLI…"), 55, Cancellable: true)), ct);
                     cliInstalledByAssembly = true;
+                    preservedCli = null;
                 }
                 await loginEnv.RefreshAsync(ct);
                 stepIndex++;
@@ -144,19 +145,16 @@ internal sealed partial class ProviderInstallerExecutor(
             {
                 report(new("running", "adapter", stepIndex, stepCount, $"Installing {recipe.Name} ACP adapter…", 75, Cancellable: true));
                 var updatedEnv = loginEnv.EnvironmentOverlay();
-                var freshCli = preservedCli ?? FindResolvedCli(recipe, updatedEnv) ?? recipe.CliBinaryName;
+                var keepCli = preservedCli is not null && File.Exists(preservedCli) ? preservedCli : null;
+                var freshCli = keepCli ?? FindResolvedCli(recipe, updatedEnv) ?? recipe.CliBinaryName;
 
                 if (!recipe.HasExternalAdapter)
                 {
                     report(new("verifying", "finalize", stepIndex, stepCount, $"Registering {recipe.Name}…", 90, Cancellable: false));
                     var descriptor = new AgentDescriptor(
-                        recipe.Id,
-                        recipe.Name,
-                        freshCli,
-                        recipe.LaunchArgs,
+                        recipe.Id, recipe.Name, freshCli, recipe.LaunchArgs,
                         BuiltinProviderCatalog.DefaultInstallerEnv(recipe, owningHome, updatedEnv),
-                        Cli: freshCli,
-                        VendorFamily: recipe.Id);
+                        Cli: freshCli, VendorFamily: recipe.Id);
                     var installerEnvKeys = BuiltinProviderCatalog.DefaultInstallerEnv(recipe, owningHome, updatedEnv).Keys.ToHashSet(StringComparer.Ordinal);
                     agentsFile.UpsertBuiltin(descriptor, installerEnvKeys, preserveExistingCli: false, CancellationToken.None);
                 }
@@ -165,13 +163,13 @@ internal sealed partial class ProviderInstallerExecutor(
                     await RunAgentsScriptAsync(recipe, adapterTagOverride, adapterManifestShaOverride, wantProvidersOverride, ct);
                     report(new("verifying", "finalize", stepIndex, stepCount, $"Finalizing {recipe.Name} configuration…", 92, Cancellable: false));
                     agentsFile.Reload();
-                    if ((preservedCli ?? FindResolvedCli(recipe, loginEnv.EnvironmentOverlay())) is { } pathOnDisk)
+                    if ((keepCli ?? FindResolvedCli(recipe, loginEnv.EnvironmentOverlay())) is { } pathOnDisk)
                         agentsFile.SetBuiltinCli(recipe.Id, pathOnDisk, CancellationToken.None);
                 }
                 await loginEnv.RefreshAsync(CancellationToken.None);
                 stepIndex++;
             }
-            else if ((preservedCli ?? FindResolvedCli(recipe, loginEnv.EnvironmentOverlay())) is { } cliPath &&
+            else if (((preservedCli is not null && File.Exists(preservedCli) ? preservedCli : null) ?? FindResolvedCli(recipe, loginEnv.EnvironmentOverlay())) is { } cliPath &&
                      agentsFile.Any(a => a.Id == recipe.Id && !a.IsCustom))
             {
                 agentsFile.SetBuiltinCli(recipe.Id, cliPath, ct);

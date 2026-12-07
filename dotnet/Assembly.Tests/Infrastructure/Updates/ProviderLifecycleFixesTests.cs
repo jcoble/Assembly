@@ -415,6 +415,86 @@ public sealed class ProviderLifecycleFixesTests : IDisposable
         Assert.Equal("native", CliCommand.DetectManager(claudeRecipe, nativeClaude, env));
     }
 
+    [Fact]
+    public async Task Executor_runs_explicit_adapter_update_without_wantedAdapters_and_preserves_custom_cli_during_inplace_cli_update()
+    {
+        var home = Directory.CreateDirectory(Path.Combine(_root, "home-upd-preserve")).FullName;
+        var owningHome = Directory.CreateDirectory(Path.Combine(_root, "user-upd-preserve")).FullName;
+        var pathBin = Directory.CreateDirectory(Path.Combine(_root, "upd-path-bin")).FullName;
+        var customDir = Directory.CreateDirectory(Path.Combine(owningHome, ".local", "share", "claude", "versions")).FullName;
+
+        var adapterLog = Path.Combine(home, "adapter-ran.log");
+        var customVersionFlag = Path.Combine(home, "custom-updated.flag");
+        var pathClaude = Path.Combine(pathBin, "claude");
+        var customClaude = Path.Combine(customDir, "claude");
+        var fakeNode = Path.Combine(pathBin, "node");
+        var fakeEntry = Path.Combine(home, "adapters", "bundles", "b1", "claude-acp.js");
+        Directory.CreateDirectory(Path.GetDirectoryName(fakeEntry)!);
+        File.WriteAllText(fakeEntry, "// stub");
+
+        WriteExe(fakeNode, "#!/bin/sh\necho 'v22.14.0'\n");
+        WriteExe(pathClaude, "#!/bin/sh\necho '2.1.0 (Claude Code)'\n");
+        WriteExe(customClaude, $$"""
+            #!/bin/sh
+            if [ "$1" = "update" ]; then : > "{{customVersionFlag}}"; exit 0; fi
+            if [ -f "{{customVersionFlag}}" ]; then echo "2.2.0 (Claude Code)"; else echo "2.0.0 (Claude Code)"; fi
+            """);
+
+        var fakeAgentsScript = Path.Combine(_root, "upd-agents-file.sh");
+        WriteExe(fakeAgentsScript, $$"""
+            #!/bin/sh
+            echo ran >> "{{adapterLog}}"
+            cat > "{{home}}/agents.json" <<'JSON'
+            [
+              {
+                "id": "claude",
+                "name": "Claude",
+                "vendorFamily": "claude",
+                "command": "{{fakeNode}}",
+                "args": ["{{fakeEntry}}"],
+                "env": {}
+              }
+            ]
+            JSON
+            """);
+
+        var shell = WritePathShell(Path.Combine(_root, "upd-shell.sh"), owningHome, $"{pathBin}:/usr/bin:/bin");
+        var agentsPath = Path.Combine(home, "agents.json");
+        AgentsFile.EnsureEmptyFile(agentsPath);
+        var agents = new AgentsFile(agentsPath);
+        agents.BindOwner("local", new Topics());
+        agents.UpsertBuiltin(new AgentDescriptor("claude", "Claude", fakeNode, [fakeEntry],
+            new Dictionary<string, string>(), Cli: customClaude, VendorFamily: "claude"));
+
+        var loginEnv = new LoginEnvironmentSnapshot(shell, owningHome, home);
+        await loginEnv.RefreshAsync(CancellationToken.None);
+        var executor = new ProviderInstallerExecutor(
+            loginEnv, agents, new AgentsOnlyLauncher(() => agents), home, owningHome,
+            new HttpClient(new NotFoundHandler()), TimeProvider.System, () => [], () => "claude",
+            agentsScriptPath: fakeAgentsScript);
+
+        // 1. Explicit adapter update (forceRepair=false, updateOutdated=true) runs agents-file.sh even when already installed!
+        var adapterOutcome = await executor.InstallAsync(
+            BuiltinProviderCatalog.All["claude"], "local", "adapter",
+            forceRepair: false, updateOutdated: true, resetCustomPath: false,
+            adapterTagOverride: null, adapterManifestShaOverride: null, targetVersionOverride: null, wantProvidersOverride: "claude",
+            _ => { }, CancellationToken.None);
+        Assert.True(adapterOutcome.Succeeded, adapterOutcome.ErrorDetail);
+        Assert.True(File.Exists(adapterLog), "Explicit adapter update must invoke agents-file.sh.");
+        Assert.Equal(customClaude, agents.Single(a => a.Id == "claude").Cli);
+
+        // 2. In-place CLI update on explicitly configured customClaude (2.0.0 -> 2.2.0) preserves customClaude instead of switching to pathClaude!
+        var cliOutcome = await executor.InstallAsync(
+            BuiltinProviderCatalog.All["claude"], "local", "cli",
+            forceRepair: false, updateOutdated: true, resetCustomPath: false,
+            adapterTagOverride: null, adapterManifestShaOverride: null, targetVersionOverride: "2.2.0", wantProvidersOverride: "claude",
+            _ => { }, CancellationToken.None);
+        Assert.True(cliOutcome.Succeeded, cliOutcome.ErrorDetail);
+        Assert.True(File.Exists(customVersionFlag), "In-place update must run against configured customClaude.");
+        Assert.Equal(customClaude, cliOutcome.CliPath);
+        Assert.Equal(customClaude, agents.Single(a => a.Id == "claude").Cli);
+    }
+
     private static string CreateTarget(string path)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
