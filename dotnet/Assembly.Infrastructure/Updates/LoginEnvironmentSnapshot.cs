@@ -125,6 +125,8 @@ internal sealed class LoginEnvironmentSnapshot(string? loginShell, string? homeD
         if (!string.IsNullOrWhiteSpace(home) && Path.IsPathFullyQualified(home))
         {
             Add(Path.Combine(home, ".local", "bin"));
+            Add(Path.Combine(home, "Library", "pnpm"));
+            Add(Path.Combine(home, ".local", "share", "pnpm"));
             Add(Path.Combine(home, ".npm-global", "bin"));
             Add(Path.Combine(home, ".cargo", "bin"));
             Add(Path.Combine(home, ".volta", "bin"));

@@ -57,8 +57,8 @@ internal sealed class RemoteCliClient(HttpClient http, TimeProvider time,
             result.ProviderId != request.ProviderId || result.AccountContext != request.AccountContext ||
             result.ConfigurationTargetId != request.ConfigurationTargetId ||
             result.InstalledVersion is not null && !CliVersion.IsStable(result.InstalledVersion) ||
-            result.Manager is not ("npm" or "native" or "standalone" or "homebrew" or "custom" or "external_managed" or "unknown") ||
-            result.Source is not ("npm" or "native" or "standalone" or "homebrew" or "custom" or "unknown") ||
+            result.Manager is not ("npm" or "pnpm" or "native" or "standalone" or "homebrew" or "custom" or "external_managed" or "unknown") ||
+            result.Source is not ("npm" or "pnpm" or "native" or "standalone" or "homebrew" or "custom" or "unknown") ||
             result.Reason is not (null or "probe_failed" or "unsupported_provider" or "cli_missing" or "unrecognized_version" or
                 "installation_changed" or "selection_changed" or "timeout" or "start_failed" or "output_too_large" or "nonzero_exit" or
                 "external_managed" or "permission_denied" or "prereq_missing" or "active_sessions_running"))
@@ -69,7 +69,7 @@ internal sealed class RemoteCliClient(HttpClient http, TimeProvider time,
             : result.Manager == "homebrew" ? "external_managed"
             : !hasReleaseFeed && CliCommand.UpdatesItself(binding.VendorFamily) ? "self_managed"
             : candidate is null ? "unverified"
-            : result.Manager is not ("npm" or "native" or "standalone") ? "unsupported"
+            : result.Manager is not ("npm" or "pnpm" or "native" or "standalone") ? "unsupported"
             : CliVersion.Compare(result.InstalledVersion, candidate.Version);
         if (comparison == "unsupported") reason = "unsupported_installation";
         else if (comparison == "external_managed") reason = "external_managed";

@@ -70,7 +70,7 @@ internal sealed class UpdateCalls(IAgentLauncher launcher, string machine, HttpC
             : installed.Manager == "homebrew" ? "external_managed"
             : !hasReleaseFeed && CliCommand.UpdatesItself(family) ? "self_managed"
             : candidate is null ? "unverified"
-            : installed.Manager is not ("npm" or "native" or "standalone") ? "unsupported"
+            : installed.Manager is not ("npm" or "pnpm" or "native" or "standalone") ? "unsupported"
             : CliVersion.Compare(installed.Version, candidate.Version);
         if (comparison == "unsupported") reason = "unsupported_installation";
         else if (comparison == "external_managed") reason = "external_managed";
@@ -120,7 +120,7 @@ internal sealed class UpdateCalls(IAgentLauncher launcher, string machine, HttpC
                     throw RefuseUpdate("selection_changed");
                 var command = new CliCommand(time);
                 var preProbe = await command.ProbeAsync(launcher, captured.Descriptor, captured.Environment, stop.Token);
-                if (preProbe.Manager == "npm" && targetVersion is null && !CliCommand.UpdatesItself(captured.Descriptor.VendorFamily!))
+                if (preProbe.Manager is "npm" or "pnpm" && targetVersion is null && !CliCommand.UpdatesItself(captured.Descriptor.VendorFamily!))
                     throw new CallFailed("Verified release version is unavailable.", "release_unverified");
                 var outcome = await command.UpdateAsync(launcher, captured.Descriptor, captured.Environment, targetVersion, stop.Token);
                 stop.Token.ThrowIfCancellationRequested();

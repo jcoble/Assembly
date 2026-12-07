@@ -156,6 +156,13 @@ internal sealed class ProviderUninstaller(
             await ProviderInstallerExecutor.RunGroupCommandAsync(brew, ["uninstall", "--cask", recipe.HomebrewCask], owningHome, env, null, CliCommand.InstallTimeout, ct);
             return;
         }
+        if (manager == "pnpm" && !string.IsNullOrEmpty(recipe.NpmPackage))
+        {
+            var pnpm = CliCommand.Resolve("pnpm", "pnpm", env)
+                ?? throw new CallFailed("pnpm was not found on PATH.", "prereq_missing");
+            await ProviderInstallerExecutor.RunGroupCommandAsync(pnpm, ["remove", "--global", recipe.NpmPackage], owningHome, env, null, CliCommand.InstallTimeout, ct);
+            return;
+        }
         if (manager == "npm" && !string.IsNullOrEmpty(recipe.NpmPackage))
         {
             var npm = CliCommand.Resolve("npm", "npm", env)

@@ -214,3 +214,46 @@ test('rolled-back unprovisioned detected provider keeps Retry/Dismiss error stri
   assert.equal(claude.aggregateOp?.error, true);
   assert.equal(claude.aggregateOp?.errorDetail, 'Network unreachable');
 });
+
+test('failed host op uses crisp short chip label instead of long error sentence', () => {
+  const longDetail =
+    'Codex CLI at /Users/blackcolours/Library/pnpm/codex is managed outside Assembly; update it manually or reinstall it from Settings.';
+  const entries = buildUnifiedProviders({
+    localEngineMachine: 'local-engine',
+    machines: [{ name: '', local: true, kind: 'local', connected: true, reachable: true }],
+    records: [],
+    agentsByMachine: { local: [] },
+    localInstalledAdapters: {},
+    disabledIds: new Set(),
+    catalogLoaded: true,
+    catalogRecipes: RECIPES,
+    policiesByProvider: {
+      codex: { provider: 'codex', provisioned: true, enabled: true, autoSyncRemotes: true }
+    },
+    opsByKey: {
+      'local::codex': {
+        opId: 'op-ext',
+        machine: 'local',
+        provider: 'codex',
+        component: 'cli',
+        kind: 'update',
+        state: 'failed',
+        phase: 'cli',
+        stepIndex: 1,
+        stepCount: 2,
+        stepText: longDetail,
+        percent: null,
+        cancellable: false,
+        errorCode: 'external_managed',
+        errorDetail: longDetail,
+        recoveryAction: 'external_managed',
+        updatedMs: 300
+      }
+    }
+  });
+
+  const codex = entries.find((e) => e.id === 'codex')!;
+  assert.equal(codex.hosts[0].state, 'error');
+  assert.equal(codex.hosts[0].stateLabel, 'External CLI');
+  assert.equal(codex.aggregateOp?.errorDetail, longDetail);
+});
