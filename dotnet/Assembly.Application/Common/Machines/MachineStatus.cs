@@ -158,7 +158,7 @@ public sealed class MachineStatus(ITopics topics, IEnumerable<string> remotes, T
     /// <summary>Whether the one update is running, and what it's doing or why it failed.</summary>
     public void Updating(string? machine, bool updating, string? note, string? errorReason = null) => Change(machine, item => updating
         ? item with { Updating = true, UpdateNote = note, UpdateErrorReason = null }
-        : item with { Updating = false, UpdateNote = note, UpdateErrorReason = errorReason, UpdatePercent = null, UpdateCancellable = false });
+        : item with { Updating = false, UpdateNote = note, UpdateErrorReason = errorReason, UpdatePercent = null, UpdateCancellable = false, BytesDownloaded = null, BytesTotal = null });
 
     /// <summary>The run's one figure on a machine that's part of it.</summary>
     public void UpdateFigure(string? machine, int? percent, bool cancellable) => Change(machine, item => item with { UpdatePercent = percent, UpdateCancellable = cancellable });

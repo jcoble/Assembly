@@ -152,7 +152,7 @@ jobs:
           gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --draft --latest=false --target "$GITHUB_SHA" --title "Assembly v$VERSION" \
             --notes "Download the signed Assembly update for macOS and the signed remote backend package for Linux x86-64."
           gh release upload "$TAG" --clobber release-assets/*
-          URL=$(gh release view "$TAG" --json assets -q ".assets[] | select(.name == \"$(basename "$ARCHIVE")\") | .apiUrl")
+          URL=$(gh release view "$TAG" --json assets -q ".assets[] | select(.name == \"$(basename "$ARCHIVE")\") | .url")
           test -n "$URL"
           node scripts/desktop-release.ts latest-json "$VERSION" "$NOTES" "$ARCHIVE.sig" "$URL" release-assets/latest.json
           gh release upload "$TAG" --clobber release-assets/latest.json

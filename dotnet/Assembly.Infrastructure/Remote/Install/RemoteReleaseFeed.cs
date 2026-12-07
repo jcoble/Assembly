@@ -24,9 +24,10 @@ internal sealed record PublishedVersions(string? App, IReadOnlyDictionary<string
 /// Finds the latest published release and adapters and verifies their signed files here, on the desktop, which holds the
 /// pinned key. Only these small files come to the desktop: the remote downloads the archives itself.
 /// </summary>
-internal sealed partial class RemoteReleaseFeed(HttpClient http, string publicKey = RemoteReleaseTrust.SigningPublicKey, TimeProvider? time = null)
+internal sealed partial class RemoteReleaseFeed(HttpClient http, string publicKey = RemoteReleaseTrust.SigningPublicKey, TimeProvider? time = null, TimeSpan? chunkTimeout = null)
 {
     private readonly TimeProvider _time = time ?? TimeProvider.System;
+    private readonly TimeSpan _chunkTimeout = chunkTimeout ?? TimeSpan.FromSeconds(30);
     private readonly SemaphoreSlim _listingGate = new(1, 1);
     private readonly Lock _publishedFlightGate = new();
     private readonly Lock _adapterCacheGate = new();
@@ -107,24 +108,25 @@ internal sealed partial class RemoteReleaseFeed(HttpClient http, string publicKe
     }
 
     /// <summary>Downloads the app's archive to a file and checks it against the pinned key.</summary>
-    internal async Task DownloadAppAsync(AppRelease app, string file, CancellationToken ct, Action<long>? received = null, Action<string, long>? timed = null)
+    internal async Task DownloadAppAsync(AppRelease app, string file, CancellationToken ct, Action<long>? received = null, Action<string, long>? timed = null, TimeSpan? chunkTimeout = null)
     {
+        var inactivity = chunkTimeout ?? _chunkTimeout;
         ReleaseDigest digest;
         var started = System.Diagnostics.Stopwatch.GetTimestamp();
         try
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, app.ArchiveUrl);
             request.Headers.UserAgent.ParseAdd("Assembly-backend-installer");
-            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+            using var response = await SendAsyncWithTimeout(request, inactivity, ct);
             if (!response.IsSuccessStatusCode) throw Failure($"Could not download Assembly {app.Version}: HTTP {(int)response.StatusCode}.", "release_unavailable");
             await using (var output = File.Create(file))
-            await using (var body = await response.Content.ReadAsStreamAsync(ct))
+            await using (var body = await ReadStreamWithTimeoutAsync(response, inactivity, ct))
             {
                 var buffer = new byte[81920];
                 long total = 0;
                 digest = new ReleaseDigest();
                 int count;
-                while ((count = await body.ReadAsync(buffer, ct)) > 0)
+                while ((count = await ReadChunkWithTimeoutAsync(body, buffer, inactivity, ct)) > 0)
                 {
                     total += count;
                     if (total > app.Bytes) throw Failure($"The download of Assembly {app.Version} is larger than its release says.", "release_invalid");
@@ -135,6 +137,10 @@ internal sealed partial class RemoteReleaseFeed(HttpClient http, string publicKe
             }
         }
         catch (HttpRequestException error) { throw Failure($"Could not download Assembly {app.Version}: {error.Message}", "release_unavailable"); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw Failure("Download timed out waiting for data from GitHub Releases.", "release_unavailable");
+        }
         if (new FileInfo(file).Length != app.Bytes) throw Failure($"The download of Assembly {app.Version} was incomplete.", "release_invalid");
         timed?.Invoke("download", started);
         var verifying = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -426,15 +432,13 @@ internal sealed partial class RemoteReleaseFeed(HttpClient http, string publicKe
     {
         if (url == Endpoint && _rateLimitedUntil is { } until && _time.GetUtcNow() < until)
             throw Failure($"{label}: rate limit backoff active.", "rate_limited");
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        deadline.CancelAfter(TimeSpan.FromSeconds(30));
         try
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, url);
             request.Headers.UserAgent.ParseAdd("Assembly-backend-installer");
             if (url == Endpoint && _listingEtag is { Length: > 0 } etag && _checked is not null)
                 request.Headers.IfNoneMatch.TryParseAdd(etag);
-            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
+            using var response = await SendAsyncWithTimeout(request, _chunkTimeout, ct);
             if (url == Endpoint && response.StatusCode == HttpStatusCode.NotModified && _checked is { } cached)
                 return cached;
             if ((int)response.StatusCode is 403 or 429)
@@ -443,11 +447,11 @@ internal sealed partial class RemoteReleaseFeed(HttpClient http, string publicKe
                 throw Failure($"{label}: HTTP {(int)response.StatusCode}.", "rate_limited");
             }
             if (!response.IsSuccessStatusCode) throw Failure($"{label}: HTTP {(int)response.StatusCode}.", "release_unavailable");
-            await using var body = await response.Content.ReadAsStreamAsync(deadline.Token);
+            await using var body = await ReadStreamWithTimeoutAsync(response, _chunkTimeout, ct);
             using var output = new MemoryStream();
             var buffer = new byte[8192];
             int count;
-            while ((count = await body.ReadAsync(buffer, deadline.Token)) > 0)
+            while ((count = await ReadChunkWithTimeoutAsync(body, buffer, _chunkTimeout, ct)) > 0)
             {
                 if (output.Length + count > limit) throw Failure($"{label}: the response is too large.", "release_invalid");
                 output.Write(buffer, 0, count);
@@ -463,6 +467,27 @@ internal sealed partial class RemoteReleaseFeed(HttpClient http, string publicKe
         }
         catch (HttpRequestException error) { throw Failure($"{label}: {error.Message}", "release_unavailable"); }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw Failure($"{label}: timed out.", "release_unavailable"); }
+    }
+
+    private async Task<HttpResponseMessage> SendAsyncWithTimeout(HttpRequestMessage request, TimeSpan timeout, CancellationToken ct)
+    {
+        using var deadline = new CancellationTokenSource(timeout, _time);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, deadline.Token);
+        return await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, linked.Token);
+    }
+
+    private async Task<Stream> ReadStreamWithTimeoutAsync(HttpResponseMessage response, TimeSpan timeout, CancellationToken ct)
+    {
+        using var deadline = new CancellationTokenSource(timeout, _time);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, deadline.Token);
+        return await response.Content.ReadAsStreamAsync(linked.Token);
+    }
+
+    private async Task<int> ReadChunkWithTimeoutAsync(Stream body, Memory<byte> buffer, TimeSpan timeout, CancellationToken ct)
+    {
+        using var deadline = new CancellationTokenSource(timeout, _time);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, deadline.Token);
+        return await body.ReadAsync(buffer, linked.Token);
     }
 
     private void RecordRateLimit(HttpResponseMessage response)

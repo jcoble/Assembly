@@ -48,6 +48,9 @@ internal sealed partial class TwoTrackUpdateCoordinator
     private bool _waitApplyActive;
     private string? _waitApplyScope;
     private bool _waitApplyAllowTerminals;
+    private long _waitGeneration;
+    private long _activitySeq;
+    private ActiveApply? _activeApply;
     private bool _track1Running;
     private int _applyInProgress;
 
@@ -152,6 +155,7 @@ internal sealed partial class TwoTrackUpdateCoordinator
                     _waitApplyActive = true;
                     _waitApplyScope = scope;
                     _waitApplyAllowTerminals = args.AllowCloseTerminals;
+                    _waitGeneration++;
                 }
                 foreach (var item in _status.Items)
                     if (item.ApplyWaitingIdle) _status.SetApplyWaiting(item.Name, false, 0);
@@ -199,35 +203,11 @@ internal sealed partial class TwoTrackUpdateCoordinator
         if (Interlocked.CompareExchange(ref _applyInProgress, 1, 0) != 0)
             return new ApplyAllReply(false, Reason: "apply_in_progress");
 
+        ActiveApply activeApply;
+        lock (_gate) activeApply = _activeApply = CreateActiveApply(scope, targetsToApply);
         var applied = targetsToApply.Select(t => t.Machine).ToArray();
-        _work.Start("apply staged updates", stop => ExecuteApplyAsync(targetsToApply, args.AllowCloseTerminals, scope, stop));
+        _work.Start("apply staged updates", stop => ExecuteApplyAsync(targetsToApply, args.AllowCloseTerminals, scope, activeApply, null, stop));
         return new ApplyAllReply(true, AppliedMachines: applied, DeferredMachines: mode == "idle_only" ? preview.BusyStagedMachines : []);
-    }
-
-    internal bool CancelApplyWait(string? machine)
-    {
-        bool clearAll;
-        var cancelled = false;
-        lock (_gate)
-        {
-            clearAll = machine is null || (_waitApplyActive && _waitApplyScope is null);
-            if (clearAll || string.Equals(_waitApplyScope, machine, StringComparison.Ordinal))
-            {
-                cancelled = _waitApplyActive || _waitApplyScope is not null;
-                _waitApplyActive = false;
-                _waitApplyScope = null;
-                _waitApplyAllowTerminals = false;
-            }
-        }
-        foreach (var item in _status.Items)
-        {
-            if (clearAll || (machine == "local" ? item.Name is null : item.Name == machine))
-            {
-                if (item.ApplyWaitingIdle) cancelled = true;
-                _status.SetApplyWaiting(item.Name, false, 0);
-            }
-        }
-        return cancelled;
     }
 
     internal bool CancelStage(string? machine)
@@ -240,8 +220,8 @@ internal sealed partial class TwoTrackUpdateCoordinator
             {
                 _cancelledStageKeys.Add($"{key}:{entry.Version}");
                 cts = entry.Cts;
+                if (machine is not null) _stagedRemotes.Remove(machine);
             }
-            if (machine is not null) _stagedRemotes.Remove(machine);
         }
         if (cts is not null) { cts.Cancel(); return true; }
         return false;
@@ -253,8 +233,11 @@ internal sealed partial class TwoTrackUpdateCoordinator
         lock (_gate)
         {
             list = [.. _activeStages.Values.Select(v => v.Cts)];
-            foreach (var (key, entry) in _activeStages) _cancelledStageKeys.Add($"{key}:{entry.Version}");
-            _stagedRemotes.Clear();
+            foreach (var (key, entry) in _activeStages)
+            {
+                _cancelledStageKeys.Add($"{key}:{entry.Version}");
+                if (key != "local") _stagedRemotes.Remove(key);
+            }
         }
         foreach (var cts in list) cts.Cancel();
         return list.Length > 0;
@@ -274,112 +257,26 @@ internal sealed partial class TwoTrackUpdateCoordinator
 
     internal void NotifyActivityChanged()
     {
+        Interlocked.Increment(ref _activitySeq);
         (string Machine, string Provider, string Version)[] deferred;
         bool waitActive;
         string? waitScope;
         bool allowTerms;
+        long waitGen;
         lock (_gate)
         {
             deferred = [.. _deferredClis.Select(pair => (pair.Key.Machine, pair.Key.Provider, pair.Value.TargetVersion))];
             waitActive = _waitApplyActive;
             waitScope = _waitApplyScope;
             allowTerms = _waitApplyAllowTerminals;
+            waitGen = _waitGeneration;
         }
 
         foreach (var (machine, provider, version) in deferred)
             _work.Start("resume deferred cli update", stop => TryRunCliUpdateAsync(machine == "local" ? null : machine, provider, version, stop));
 
         if (waitActive)
-            _work.Start("check apply waiting idle", stop => TryResumeWaitingApplyAsync(waitScope, allowTerms, stop));
-    }
-
-    private async Task TryResumeWaitingApplyAsync(string? scope, bool allowTerms, CancellationToken ct)
-    {
-        var staged = SnapshotStagedTargets();
-        if (staged.Count == 0) { CancelApplyWait(scope); return; }
-        var preview = await _safety.BuildApplyPreviewAsync(scope, staged, ct);
-        if (preview.ActiveAgentSessions.Count > 0) return;
-        if (preview.OpenTerminals.Count > 0 && !allowTerms) return;
-
-        bool shouldFire;
-        lock (_gate)
-        {
-            shouldFire = _waitApplyActive && _status.Items.Any(i => i.ApplyWaitingIdle) && Interlocked.CompareExchange(ref _applyInProgress, 1, 0) == 0;
-            if (shouldFire) { _waitApplyActive = false; _waitApplyScope = null; _waitApplyAllowTerminals = false; }
-        }
-        if (!shouldFire) return;
-        foreach (var item in _status.Items) _status.SetApplyWaiting(item.Name, false, 0);
-        var targets = scope is null ? staged : [.. staged.Where(s => s.Machine == scope)];
-        await ExecuteApplyAsync(targets, allowTerms, scope, ct);
-    }
-
-    private async Task ExecuteApplyAsync(
-        IReadOnlyList<(string Machine, string? StagedVersion)> targets,
-        bool allowCloseTerminals,
-        string? scope,
-        CancellationToken ct)
-    {
-        var guards = new List<IDisposable>();
-        try
-        {
-            // Re-run ApplyPreview synchronously immediately before swapping so no late session gets cut off.
-            var recheck = await _safety.BuildApplyPreviewAsync(scope, targets, ct);
-            if (recheck.ActiveAgentSessions.Count > 0 || (recheck.OpenTerminals.Count > 0 && !allowCloseTerminals))
-            {
-                _log.WriteLine("apply postponed: active session or open terminal appeared right before swap");
-                return;
-            }
-            foreach (var (machine, _) in targets)
-                guards.Add(_barrier.Acquire(machine == "local" ? null : machine));
-
-            if (allowCloseTerminals)
-            {
-                foreach (var (machine, _) in targets)
-                    await _safety.CloseOpenTerminalsAsync(machine, ct);
-            }
-
-            var remoteTargets = targets.Where(t => t.Machine != "local").ToArray();
-            if (remoteTargets.Length > 0)
-            {
-                await Task.WhenAll(remoteTargets.Select(async target =>
-                {
-                    StagedRemoteRelease? stagedRelease;
-                    lock (_gate) _stagedRemotes.TryGetValue(target.Machine, out stagedRelease);
-                    if (stagedRelease is null) return;
-                    _status.PatchUpdates(target.Machine, list => [.. list.Select(u => u.Kind == "backend" ? u with { StageState = "applying" } : u)]);
-                    try
-                    {
-                        await _applyStagedRemoteAsync(target.Machine, stagedRelease, note => _status.Updating(target.Machine, true, note), ct);
-                        lock (_gate) _stagedRemotes.Remove(target.Machine);
-                        _status.Updating(target.Machine, false, null);
-                        _recheckMachine(target.Machine);
-                    }
-                    catch (CallFailed error)
-                    {
-                        _status.Updating(target.Machine, false, $"Update failed: {error.Message}");
-                        _status.PatchUpdates(target.Machine, list => [.. list.Select(u => u.Kind == "backend" ? u with { StageState = "failed", DeferReason = error.Message } : u)]);
-                    }
-                }));
-            }
-
-            if (targets.Any(t => t.Machine == "local") && _desktopReadyVersion() is not null)
-            {
-                _status.Restarting(true, "Restarting Assembly…");
-                try
-                {
-                    await _restartDesktopAsync(note => _status.Restarting(true, note), ct);
-                }
-                catch (CallFailed error)
-                {
-                    _status.Restarting(false, $"Couldn't restart: {error.Message}");
-                }
-            }
-        }
-        finally
-        {
-            foreach (var guard in guards) guard.Dispose();
-            Volatile.Write(ref _applyInProgress, 0);
-        }
+            _work.Start("check apply waiting idle", stop => TryResumeWaitingApplyAsync(waitGen, waitScope, allowTerms, stop));
     }
 
     private void TryStartStage(string? machine, string version)
@@ -416,15 +313,16 @@ internal sealed partial class TwoTrackUpdateCoordinator
                 _status.Updating(machine, false, null);
                 _status.PatchUpdates(machine, list => [.. list.Select(u => u.Kind is "desktop" or "backend" ? u with { StageState = "staged", StagedVersion = version } : u)]);
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (cts.IsCancellationRequested || hostStop.IsCancellationRequested || progressToken.IsCancellationRequested)
             {
                 lock (_gate) _cancelledStageKeys.Add($"{key}:{version}");
                 _status.Updating(machine, false, null);
                 _status.PatchUpdates(machine, list => [.. list.Select(u => u.Kind is "desktop" or "backend" ? u with { StageState = "none", StagedVersion = null } : u)]);
             }
-            catch (CallFailed error)
+            catch (Exception error) when (error is CallFailed or OperationCanceledException)
             {
-                _status.Updating(machine, false, error.Message);
+                var reason = error is CallFailed callFailed ? callFailed.Reason : null;
+                _status.Updating(machine, false, error.Message, reason);
                 _status.PatchUpdates(machine, list => [.. list.Select(u => u.Kind is "desktop" or "backend" ? u with { StageState = "failed", DeferReason = error.Message } : u)]);
             }
             finally

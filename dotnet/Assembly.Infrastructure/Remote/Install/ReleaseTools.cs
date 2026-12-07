@@ -89,7 +89,6 @@ internal sealed class LocalReleaseTools(RemoteReleaseFeed feed, RemoteReleaseShe
 
     internal async Task UpdateAsync(ToolsBehind tools, Action<string> progress, CancellationToken ct)
     {
-        updateProgress?.Installing(UpdateProgress.ThisMachine);
         if (tools.Adapters)
         {
             progress("Updating this computer's adapters…");
@@ -111,6 +110,7 @@ internal sealed class LocalReleaseTools(RemoteReleaseFeed feed, RemoteReleaseShe
         if (tools.Clis.Count == 0) return;
         // Replacing a CLI's files could break a turn it's in the middle of. There's no remote host to wait on here, and pressing the button again is cheap.
         if (sessionRunning()) throw new CallFailed("A session is running here, so this computer's CLIs weren't updated. Update again when it finishes.", "remote_busy");
+        updateProgress?.Installing(UpdateProgress.ThisMachine);
         foreach (var cli in tools.Clis)
         {
             progress($"Updating {cli.Family} on this computer…");

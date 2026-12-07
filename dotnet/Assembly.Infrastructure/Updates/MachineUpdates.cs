@@ -21,6 +21,8 @@ internal sealed partial class MachineUpdates(IUpdateSource source, MachineStatus
     private const string ThisApp = "";
     private readonly HashSet<string> _updating = [];
     private readonly HashSet<string> _started = [];
+    private readonly Dictionary<string, (string Place, CancellationTokenSource Cts)> _installCancels = new(StringComparer.Ordinal);
+    private CancellationTokenSource? _restartCts;
     private TaskCompletionSource _freed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private bool _restarting;
 
@@ -103,15 +105,38 @@ internal sealed partial class MachineUpdates(IUpdateSource source, MachineStatus
 
     internal void NotifyActivityChanged() => _twoTrack?.NotifyActivityChanged();
 
-    /// <summary>Calls off everything downloading in the run or a specific machine. False once an install has started, or with nothing to call off.</summary>
+    /// <summary>Calls off everything pre-commit in the run or on a specific machine. False once commit/install has started, or with nothing to call off.</summary>
     internal bool Cancel(string? machine = null)
     {
-        if (!string.IsNullOrEmpty(machine))
+        var isGlobal = string.IsNullOrEmpty(machine);
+        var normalized = isGlobal || machine == "local" ? null : machine;
+        var applyScope = isGlobal ? null : machine;
+
+        var progressCancelled = isGlobal ? _progress.Cancel() : _progress.CancelMachine(normalized);
+
+        List<CancellationTokenSource> opCancels = [];
+        lock (_updating)
         {
-            var normalized = machine == "local" ? null : machine;
-            return _progress.CancelMachine(normalized) | (_twoTrack?.CancelStage(normalized) ?? false);
+            foreach (var (name, entry) in _installCancels)
+            {
+                if ((isGlobal || string.Equals(name, normalized, StringComparison.Ordinal)) && !_progress.IsInstalling(entry.Place))
+                    opCancels.Add(entry.Cts);
+            }
+            if ((isGlobal || normalized is null) && _restartCts is not null)
+                opCancels.Add(_restartCts);
         }
-        return _progress.Cancel() | (_twoTrack?.CancelAllStages() ?? false);
+        foreach (var cts in opCancels)
+        {
+            try { cts.Cancel(); }
+            catch (ObjectDisposedException) { }
+        }
+
+        var applyCancelled = _twoTrack?.CancelApplyWait(applyScope) ?? false;
+        var stageCancelled = isGlobal
+            ? (_twoTrack?.CancelAllStages() ?? false)
+            : (_twoTrack?.CancelStage(normalized) ?? false);
+
+        return progressCancelled || opCancels.Count > 0 || applyCancelled || stageCancelled;
     }
 
     /// <summary>
@@ -216,21 +241,39 @@ internal sealed partial class MachineUpdates(IUpdateSource source, MachineStatus
     /// </summary>
     internal bool Install(string machine, bool resetUnrecognized = false)
     {
-        if (status.Items.All(item => item.Name != machine)) throw new CallFailed("Unknown remote machine.", "unknown_machine");
+        var item = status.Items.FirstOrDefault(i => i.Name == machine) ?? throw new CallFailed("Unknown remote machine.", "unknown_machine");
         if (!Take(machine)) return false;
+        var place = item.Ssh ?? machine;
+        var opCts = new CancellationTokenSource();
+        lock (_updating) _installCancels[machine] = (place, opCts);
+        status.Updating(machine, true, null);
+        var run = _progress.Begin(machine, place, 0, downloads: true);
         work.Start("remote install", async stop =>
         {
             string? ending = null;
             string? errorReason = null;
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(stop, opCts.Token, run);
             try
             {
-                status.Updating(machine, true, null);
-                await source.InstallAsync(machine, note => status.Updating(machine, true, note), stop, resetUnrecognized);
+                await source.InstallAsync(machine, note => status.Updating(machine, true, note), linked.Token, resetUnrecognized);
+                run.ThrowIfCancellationRequested();
+                opCts.Token.ThrowIfCancellationRequested();
+            }
+            catch (OperationCanceledException) when (opCts.IsCancellationRequested || run.IsCancellationRequested)
+            {
+            }
+            catch (OperationCanceledException error) when (!stop.IsCancellationRequested)
+            {
+                ending = "Install failed: " + error.Message;
+                errorReason = "cancelled";
             }
             catch (CallFailed error) { ending = "Install failed: " + error.Message; errorReason = error.Reason; }
             catch (Exception error) when (error is IOException or System.ComponentModel.Win32Exception) { ending = "Install failed: " + error.Message; errorReason = "io_error"; }
             finally
             {
+                _progress.End(place);
+                lock (_updating) _installCancels.Remove(machine);
+                opCts.Dispose();
                 Free(machine);
                 status.Updating(machine, false, ending, errorReason);
             }
@@ -246,29 +289,48 @@ internal sealed partial class MachineUpdates(IUpdateSource source, MachineStatus
     internal bool RestartApp()
     {
         if (source.AppReady is null) throw new CallFailed("No update is ready to restart into.", "no_update");
+        CancellationTokenSource opCts;
         lock (_updating)
         {
             if (_restarting) return false;
             _restarting = true;
+            _restartCts = opCts = new CancellationTokenSource();
         }
+        status.Restarting(true, null);
+        status.UpdateFigure(null, status.Items.FirstOrDefault(i => i.Name is null)?.UpdatePercent, true);
         work.Start("restart to update", async stop =>
         {
             string? ending = null;
             var taken = false;
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(stop, opCts.Token);
             try
             {
-                status.Restarting(true, null);
-                await TakeWhenFreeAsync(ThisApp, () => status.Restarting(true, WaitingForTools), stop);
+                await TakeWhenFreeAsync(ThisApp, () => status.Restarting(true, WaitingForTools), linked.Token);
                 taken = true;
-                await source.RestartAppAsync(note => status.Restarting(true, note), stop);
+                await source.RestartAppAsync(note => status.Restarting(true, note), linked.Token);
+                opCts.Token.ThrowIfCancellationRequested();
+            }
+            catch (OperationCanceledException) when (opCts.IsCancellationRequested)
+            {
+            }
+            catch (OperationCanceledException error) when (!stop.IsCancellationRequested)
+            {
+                ending = "Couldn't restart: " + error.Message;
             }
             catch (CallFailed error) { ending = "Couldn't restart: " + error.Message; }
             catch (Exception error) when (error is IOException or System.ComponentModel.Win32Exception) { ending = "Couldn't restart: " + error.Message; }
             finally
             {
                 if (taken) Free(null);
-                lock (_updating) _restarting = false;
+                lock (_updating)
+                {
+                    _restarting = false;
+                    if (ReferenceEquals(_restartCts, opCts)) _restartCts = null;
+                }
+                opCts.Dispose();
                 status.Restarting(false, ending);
+                if (Updating(null)) _progress.Republish(UpdateProgress.ThisMachine);
+                else status.UpdateFigure(null, null, false);
             }
         });
         return true;

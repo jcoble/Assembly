@@ -348,6 +348,191 @@ public sealed class ProviderSafetyAndApplyPreviewTests : IDisposable
         Assert.Equal(0, Volatile.Read(ref appliedRemote));
     }
 
+    [Fact]
+    public async Task TryStartStage_unexpected_timeout_marks_failed_clears_bytes_and_allows_retry()
+    {
+        var topics = new Topics();
+        using var db = AppDatabase.Open(Path.Combine(_root, "stage-timeout.db"), TimeProvider.System, topics);
+        var store = RowStore.Open(db);
+        var summaries = SessionSummaries.Load(store);
+        var sessions = SessionStore.Open(db, TimeProvider.System, Path.Combine(_root, "checkouts-st"), summaries);
+        using var hub = new LiveHub(store, topics: topics, summaries: summaries);
+        await using var work = new BackgroundWork(TimeProvider.System, TextWriter.Null);
+        await using var registry = new SessionRegistry(hub, sessions, new FakeLauncher(), TimeProvider.System, TextWriter.Null, work);
+        var status = new MachineStatus(topics, []);
+        var progress = new UpdateProgress(status);
+        var safety = new ProviderSafetyService(db, sessions, summaries, registry, null, null, null);
+        var attempts = 0;
+        var ready = (string?)null;
+        var coordinator = new TwoTrackUpdateCoordinator(
+            status, safety, new ApplyBarrier(), progress, work, TextWriter.Null,
+            () => false, () => true, _ => false, (_, _, _) => Task.FromResult(false),
+            (_, _, _, _) => Task.CompletedTask, (_, _, _, _) => Task.FromResult<string?>(null),
+            (_, _, _) => throw new InvalidOperationException(), (_, _, _, _) => Task.CompletedTask,
+            (ver, _, _) =>
+            {
+                var n = Interlocked.Increment(ref attempts);
+                status.DownloadBytes(null, 50, 500);
+                if (n == 1) throw new OperationCanceledException("timed out");
+                ready = ver;
+                return Task.CompletedTask;
+            },
+            (_, _) => Task.CompletedTask, () => ready, _ => { }, canStageDesktop: true);
+
+        UpdateItem[] items = [new("desktop", "Desktop", "0.1.0", "0.2.0", UpdateItem.Behind)];
+        coordinator.AfterCheck(null, true, items);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        while (status.Items[0].Updates?.First(u => u.Kind == "desktop").StageState != "failed" || status.Items[0].Updating)
+            await Task.Delay(10, deadline.Token);
+
+        Assert.Null(status.Items[0].BytesDownloaded);
+        Assert.Null(status.Items[0].BytesTotal);
+
+        // Retry was NOT suppressed in _cancelledStageKeys because it was not user-cancelled.
+        coordinator.AfterCheck(null, true, items);
+        while (status.Items[0].Updates?.First(u => u.Kind == "desktop").StageState != "staged")
+            await Task.Delay(10, deadline.Token);
+        Assert.Equal(2, attempts);
+    }
+
+    [Fact]
+    public async Task ApplyAll_cancel_and_cancelApplyWait_abort_WhenIdle_and_Restart_and_restore_wait_on_late_turn()
+    {
+        var topics = new Topics();
+        using var db = AppDatabase.Open(Path.Combine(_root, "apply-cancel.db"), TimeProvider.System, topics);
+        var store = RowStore.Open(db);
+        var summaries = SessionSummaries.Load(store);
+        var sessions = SessionStore.Open(db, TimeProvider.System, Path.Combine(_root, "checkouts-ac"), summaries);
+        using var hub = new LiveHub(store, topics: topics, summaries: summaries);
+        await using var work = new BackgroundWork(TimeProvider.System, TextWriter.Null);
+        await using var registry = new SessionRegistry(hub, sessions, new FakeLauncher(), TimeProvider.System, TextWriter.Null, work);
+        var status = new MachineStatus(topics, ["box-a"]);
+        status.Reachable("box-a");
+        var barrier = new ApplyBarrier();
+        var progress = new UpdateProgress(status);
+        var lateBlockerInjected = false;
+        var remoteTerms = new List<TerminalInfo>();
+        var injectOnRecheck = false;
+        var recheckCount = 0;
+        var s1 = sessions.Create("claude", "/repo");
+        var safety = new ProviderSafetyService(db, sessions, summaries, registry, null,
+            (_, _) =>
+            {
+                if (injectOnRecheck && Interlocked.Increment(ref recheckCount) == 2 && !lateBlockerInjected)
+                {
+                    lateBlockerInjected = true;
+                    return Task.FromResult<IReadOnlyList<TerminalInfo>>([new("t-late", "/u", "bash", "bash", 80, 24, 1, null, DateTimeOffset.UtcNow, null)]);
+                }
+                return Task.FromResult<IReadOnlyList<TerminalInfo>>(remoteTerms);
+            }, null);
+        var remoteEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var remoteSecondEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var remoteCalls = 0;
+        var restartEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var restarts = 0;
+
+        var coordinator = new TwoTrackUpdateCoordinator(
+            status, safety, barrier, progress, work, TextWriter.Null,
+            () => false, () => true, _ => false, (_, _, _) => Task.FromResult(false),
+            (_, _, _, _) => Task.CompletedTask, (_, _, _, _) => Task.FromResult<string?>(null),
+            (_, _, _) => Task.FromResult(new StagedRemoteRelease("0.2.0", "abc", "sha", "/stage", new(false, "t", "s"))),
+            async (_, _, _, ct) =>
+            {
+                if (Interlocked.Increment(ref remoteCalls) == 1) remoteEntered.TrySetResult();
+                else remoteSecondEntered.TrySetResult();
+                await Task.Delay(Timeout.Infinite, ct);
+            },
+            (_, _, _) => Task.CompletedTask,
+            async (_, ct) => { Interlocked.Increment(ref restarts); restartEntered.TrySetResult(); await Task.Delay(Timeout.Infinite, ct); },
+            () => "0.2.0", _ => { }, canStageDesktop: true);
+        var updates = new MachineUpdates(new FakeRestartSource(), status, new InstalledCalls(new FakeLauncher(), TimeProvider.System),
+            (_, _) => Task.FromResult<InstalledTools?>(null), null, work, TextWriter.Null, progress);
+        updates.EnableTwoTrack(coordinator);
+
+        coordinator.AfterCheck("box-a", true, [new UpdateItem("backend", "Backend", "0.1.0", "0.2.0", UpdateItem.Behind)]);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        while (status.Items.First(i => i.Name == "box-a").Updates?.First(u => u.Kind == "backend").StageState != "staged")
+            await Task.Delay(10, deadline.Token);
+
+        // 1. Cancel mid-WhenIdleAtAsync via updates.Cancel("box-a"): clears barrier, Updating, and restores StageState=staged.
+        var r1 = await coordinator.ApplyAllAsync(new ApplyAllArgs("box-a", "now_if_idle", false), CancellationToken.None);
+        Assert.True(r1.Started);
+        await remoteEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(barrier.IsBlocked("box-a"));
+        Assert.True(updates.Cancel("box-a"));
+        while (barrier.IsBlocked("box-a") || status.Items[1].Updating || status.Items[1].Updates![0].StageState != "staged")
+            await Task.Delay(10, deadline.Token);
+
+        // 2. Cancel mid-RestartAsync via updates.Cancel("local"): clears Restarting & barrier, allows subsequent apply.
+        var r2 = await coordinator.ApplyAllAsync(new ApplyAllArgs("local", "now_if_idle", false), CancellationToken.None);
+        Assert.True(r2.Started);
+        await restartEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(status.Items[0].Restarting);
+        Assert.True(status.Items[0].UpdateCancellable);
+        Assert.True(updates.Cancel("local"));
+        while (barrier.IsBlocked(null) || status.Items[0].Restarting || status.Items[0].UpdateCancellable)
+            await Task.Delay(10, deadline.Token);
+
+        // 3. Cancel wait_idle via updates.Cancel(): clears ApplyWaitingIdle and does NOT fire when turn finishes.
+        var restartsBefore = Volatile.Read(ref restarts);
+        hub.Publish(s1.SessionId, BatchTurnStarted("turn-0"));
+        var rWait = await coordinator.ApplyAllAsync(new ApplyAllArgs("local", "wait_idle", false), CancellationToken.None);
+        Assert.True(rWait.WaitingIdle);
+        Assert.True(updates.Cancel());
+        Assert.False(status.Items[0].ApplyWaitingIdle);
+        hub.Publish(s1.SessionId, BatchTurnEnded("turn-0"));
+        coordinator.NotifyActivityChanged();
+        await Task.Delay(50, deadline.Token);
+        Assert.Equal(restartsBefore, Volatile.Read(ref restarts));
+
+        // 4. Late blocker appearing during ExecuteApplyAsync recheck before ApplyBarrier restores wait_idle instead of dropping it.
+        remoteTerms.Add(new("t-busy", "/u", "bash", "bash", 80, 24, 1, null, DateTimeOffset.UtcNow, null));
+        var r3 = await coordinator.ApplyAllAsync(new ApplyAllArgs("box-a", "wait_idle", false), CancellationToken.None);
+        Assert.True(r3.WaitingIdle);
+        remoteTerms.Clear();
+        injectOnRecheck = true;
+        coordinator.NotifyActivityChanged();
+        while (!lateBlockerInjected || !status.Items[1].ApplyWaitingIdle) await Task.Delay(10, deadline.Token);
+        Assert.False(remoteSecondEntered.Task.IsCompleted);
+
+        coordinator.NotifyActivityChanged();
+        await remoteSecondEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(coordinator.CancelApplyWait("box-a"));
+        while (barrier.IsBlocked("box-a") || status.Items[1].Updating) await Task.Delay(10, deadline.Token);
+    }
+
+    private sealed class FakeRestartSource : IUpdateSource
+    {
+        public Task<UpdateWanted> WantedAsync(CancellationToken ct, bool fresh = false) =>
+            Task.FromResult(new UpdateWanted(null, "0.2.0", new Dictionary<string, string?>(), null, new Dictionary<string, string?>()));
+        public bool StartsRemoteUpdates(string machine) => false;
+        public Task InstallAsync(string machine, Action<string> progress, CancellationToken ct) => Task.CompletedTask;
+        public Task UpdateAsync(IReadOnlyList<MachineBehind> machines, bool automatic, Action<string> progress, CancellationToken ct) => Task.CompletedTask;
+    }
+
+    [Fact]
+    public void HasLocalRunOpen_ignores_remote_turns_and_covers_local_runs_helpers_and_asks()
+    {
+        var topics = new Topics();
+        using var db = AppDatabase.Open(Path.Combine(_root, "local-open.db"), TimeProvider.System, topics);
+        var store = RowStore.Open(db);
+        var summaries = SessionSummaries.Load(store);
+        var sessions = SessionStore.Open(db, TimeProvider.System, Path.Combine(_root, "checkouts-lo"), summaries);
+        var activity = new Assembly.Infrastructure.Diagnostics.TurnActivity();
+        using var hub = new LiveHub(store, topics: topics, summaries: summaries,
+            summaryChanged: _ => activity.Hold(Assembly.Desktop.Serve.DesktopBackend.HasLocalRunOpen(summaries, sessions)));
+
+        sessions.Add("remote-s1", "claude", "/repo", "workbox");
+        hub.Publish("remote-s1", BatchTurnStarted("r1"));
+        Assert.False(Assembly.Desktop.Serve.DesktopBackend.HasLocalRunOpen(summaries, sessions));
+        Assert.False(activity.Held);
+
+        var local = sessions.Create("codex", "/repo");
+        hub.Publish(local.SessionId, new RowBatch { Rows = { new NewRow(null, "a1", RowKind.Ask, JsonDocument.Parse("{\"state\":\"open\"}").RootElement.Clone(), 1000) } });
+        Assert.True(Assembly.Desktop.Serve.DesktopBackend.HasLocalRunOpen(summaries, sessions));
+        Assert.True(activity.Held);
+    }
+
     private static RowBatch BatchTurnStarted(string runId) => new()
     {
         Rows = { new NewRow(runId, null, RowKind.Turn, JsonDocument.Parse("{\"state\":\"started\"}").RootElement.Clone(), 1000) }

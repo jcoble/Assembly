@@ -7,7 +7,7 @@ namespace Assembly.Infrastructure.Diagnostics;
 /// activity that still allows idle system sleep, so the Mac and its display may still sleep. Holding it while it's
 /// held does nothing. Off macOS only <see cref="Held"/> changes.
 /// </summary>
-internal sealed class TurnActivity
+internal sealed class TurnActivity(bool preventAppNap = true)
 {
     // NSActivityUserInitiatedAllowingIdleSystemSleep.
     private const ulong UserInitiatedAllowingIdleSystemSleep = 0x00EFFFFF;
@@ -29,9 +29,9 @@ internal sealed class TurnActivity
         {
             if (held == _held)
                 return;
-            if (OperatingSystem.IsMacOS() && held)
+            if (preventAppNap && OperatingSystem.IsMacOS() && held)
                 Begin();
-            else if (OperatingSystem.IsMacOS())
+            else if (preventAppNap && OperatingSystem.IsMacOS())
                 End();
             _held = held;
             if (!held)

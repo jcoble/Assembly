@@ -241,6 +241,7 @@ public sealed partial class DesktopBackend : IAsyncDisposable
         AgentCwdRemoteBridge? agentCwdBridge = null;
         Assembly.Infrastructure.Remote.Forwarding.UsProxyCoordinator? usProxy = null;
         var activity = new TurnActivity();
+        var localActivity = new TurnActivity(preventAppNap: false);
         var tokens = new McpTokens();
         var endpoint = new McpEndpointReady(tokens);
         var stopGate = new object();
@@ -284,12 +285,13 @@ public sealed partial class DesktopBackend : IAsyncDisposable
             var projectRoots = new ProjectRoots(projectStore);
             sessionStore.BindProjects(projectRoots);
             projectStore.BindChanged(sessionStore.ProjectChanged);
-            // App Nap is held while any session has a run open; HasLocalRunOpen isolates local tool/count queries.
-            bool HasLocalRunOpen() => summaries.AnyRunOpenWhere(id => sessionStore.Get(id) is not { Machine: not null });
+            // App Nap is held while any session has a run open; localActivity isolates local runs for restart/tool waits.
+            bool HasLocalRunOpen() => DesktopBackend.HasLocalRunOpen(summaries, sessionStore);
             hub = new LiveHub(store, topics: topics, summaries: summaries, summaryChanged: session =>
             {
                 sessionStore.PublishSummary(session);
                 activity.Hold(summaries.AnyRunOpen);
+                localActivity.Hold(HasLocalRunOpen());
                 notifyActivityChanged?.Invoke();
             });
             var closed = RunRecovery.CloseUnfinished(store, hub, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
@@ -298,6 +300,7 @@ public sealed partial class DesktopBackend : IAsyncDisposable
                 log.WriteLine($"closed {closed} turn(s) the last run left unfinished");
             // Loading the summaries tells nobody; existing open runs still hold App Nap.
             activity.Hold(summaries.AnyRunOpen);
+            localActivity.Hold(HasLocalRunOpen());
             work = new BackgroundWork(TimeProvider.System, log);
             var attachments = new AttachmentStore(Path.Combine(home, "attachments"));
             var profiles = new MachineStore(db);
@@ -381,12 +384,12 @@ public sealed partial class DesktopBackend : IAsyncDisposable
             if (agentsFile is not null)
                 providerPolicies.MigrateFromAgentsIfNeeded(agentsFile.ToArray());
             // Follows GitHub's redirect to the release asset, which the shared client deliberately doesn't.
-            releaseHttp = new HttpClient(new SocketsHttpHandler { UseCookies = false });
+            releaseHttp = CreateReleaseHttp();
             var releaseFeed = new RemoteReleaseFeed(releaseHttp);
             var remoteShell = new RemoteReleaseShell();
             var updateProgress = new UpdateProgress(status);
             var remoteReleaseInstall = new RemoteReleaseInstall(releaseFeed, remoteShell, TimeProvider.System, Assembly.Infrastructure.Socket.BackendBuild.Version,
-                UpdateSources.Checkout is { } checkout ? new CheckoutPackages(remoteShell, CheckoutBuild.For(checkout, home)) : null, updateProgress);
+                UpdateSources.RemotePackagesForHost(remoteShell, home), updateProgress);
             var localReleaseTools = agentsFile is null ? null : new LocalReleaseTools(releaseFeed, new ThisMachineShell(), agentsFile.Path, Path.Combine(home, "adapters"),
                 () => HasLocalRunOpen(), updateProgress: updateProgress, pinnedBundles: registry.PinnedAdapterPaths, wantProviders: () => providerPolicies.ReadEffectiveProvisionedCsvForMachine("local"));
             remoteReleases = new RemoteReleaseJobs(remoteReleaseInstall,
@@ -440,10 +443,10 @@ public sealed partial class DesktopBackend : IAsyncDisposable
             notion = new Assembly.Infrastructure.Notion.NotionCalls(notionSettings, new Assembly.Infrastructure.Notion.NotionOAuth(cliHttp, notionSettings, TimeProvider.System), new Assembly.Infrastructure.Notion.NotionDetailReader(notionHttp), notionCache, new Assembly.Infrastructure.Notion.NotionRefresh(notionHttp, notionCache, notionSettings, TimeProvider.System), notionEdits, new Assembly.Infrastructure.Notion.NotionImageUpload(Path.Combine(home, "staging", "notion"), notionHttp, notionSettings, notionEdits));
             var appBundle = AppUpdate.BundleOf(AppContext.BaseDirectory);
             IAppInstall? appInstall = givenInstall ?? (appBundle is null || UpdateSources.Checkout is not null || Assembly.Infrastructure.Socket.BackendBuild.Version is not { } appVersion ? null : new AppUpdate(new(appBundle, home, database, appVersion),
-                releaseFeed, activity.WhenIdleAsync, () => activity.Held, AppUpdate.StartHelperAsync, AppSwap.Window, status.QuitWindow, updateProgress));
+                releaseFeed, localActivity.WhenIdleAsync, () => localActivity.Held, AppUpdate.StartHelperAsync, AppSwap.Window, status.QuitWindow, updateProgress));
             var updateSource = UpdateSources.ForHost(cliHttp, TimeProvider.System, remoteReleases, home: home, app: appInstall);
             (int Runs, int Terminals) LocalCounts() => (
-                summaries.Snapshot().Count(kv => (kv.Value.RunId is not null || kv.Value.Background > 0 || kv.Value.PendingAsk) && sessionStore.Get(kv.Key) is not { Machine: not null }),
+                CountLocalActiveRuns(summaries, sessionStore),
                 terminals.List().Count(t => t.ExitCode is null));
             var lifecycle = CreateLifecycleServices(db, sessionStore, summaries, registry, machines, profiles, status, terminals, connections,
                 machineForward, engine, topics, loginEnv, agentsFile, launcher, providerPolicies, applyBarrier, updateProgress,
@@ -578,6 +581,7 @@ public sealed partial class DesktopBackend : IAsyncDisposable
             agentsTranscript?.Dispose();
             hub?.Dispose();
             activity.Hold(false);
+            localActivity.Hold(false);
             hostStop?.Dispose();
             db.Dispose();
             throw;

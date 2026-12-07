@@ -37,10 +37,10 @@ internal sealed partial class RemoteReleaseInstall(RemoteReleaseFeed feed, Remot
     {
         ReceivedPackage? inspected = null;
         string? serverSha = null;
-        await WithPackageAsync(machine, phase, false, async (target, quoted, source, package) =>
+        await WithPackageAsync(machine, phase, false, async (target, stage, quoted, source, package) =>
         {
             inspected = package;
-            await WhenIdleAsync(target, quoted, phase, async () =>
+            await WhenIdleAsync(target, stage, phase, async () =>
             {
                 var adapters = await source.InstallAdaptersAsync(target, quoted, keepAdapters, phase, ct);
                 phase("Installing and starting the backend…");
@@ -58,7 +58,7 @@ internal sealed partial class RemoteReleaseInstall(RemoteReleaseFeed feed, Remot
     internal async Task<StagedRemoteRelease> StageLatestAsync(SavedMachine machine, Action<string> phase, CancellationToken ct, bool keepAdapters = false)
     {
         StagedRemoteRelease? staged = null;
-        await WithPackageAsync(machine, phase, false, async (target, quoted, source, package) =>
+        await WithPackageAsync(machine, phase, false, async (target, _, quoted, source, package) =>
         {
             var adapters = await source.InstallAdaptersAsync(target, quoted, keepAdapters, phase, ct);
             var home = await shell.RunAsync(target, "printf '%s' \"$HOME\"", null, ct);
@@ -129,7 +129,7 @@ internal sealed partial class RemoteReleaseInstall(RemoteReleaseFeed feed, Remot
     /// needs the running host to restart; a CLI doesn't, since each session starts its own.
     /// </summary>
     internal Task UpdateToolsAsync(SavedMachine machine, ToolsBehind tools, Action<string> phase, CancellationToken ct, string? wantProviders = null) =>
-        WithPackageAsync(machine, phase, true, (target, quoted, source, _) => WhenIdleAsync(target, quoted, phase, async () =>
+        WithPackageAsync(machine, phase, true, (target, stage, quoted, source, _) => WhenIdleAsync(target, stage, phase, async () =>
         {
             if (await source.UpdateToolsAsync(target, quoted, tools, phase, ct) is not { } adapters) return;
             phase("Installing adapters and restarting the backend…");
@@ -142,7 +142,7 @@ internal sealed partial class RemoteReleaseInstall(RemoteReleaseFeed feed, Remot
         $"{(adapters.Keep ? "--keep-adapters " : "")}{machine.Port.ToString(CultureInfo.InvariantCulture)} {Quote(adapters.Tag)} {Quote(adapters.ManifestSha256)}";
 
     // Everything that needs the signed package on the machine: the installer comes in it. The stage goes with the call.
-    private async Task WithPackageAsync(SavedMachine machine, Action<string> phase, bool toolsOnly, Func<string, string, IRemotePackage, ReceivedPackage, Task> act, CancellationToken ct, bool resetUnrecognized = false)
+    private async Task WithPackageAsync(SavedMachine machine, Action<string> phase, bool toolsOnly, Func<string, string, string, IRemotePackage, ReceivedPackage, Task> act, CancellationToken ct, bool resetUnrecognized = false)
     {
         Validate(machine);
         phase("Finding the signed release…");
@@ -174,7 +174,7 @@ internal sealed partial class RemoteReleaseInstall(RemoteReleaseFeed feed, Remot
         try
         {
             await shell.RunAsync(target, $"install -d -m 700 {quoted}", null, ct);
-            await act(target, quoted, source, await source.ReceiveAsync(target, stage, phase, ct));
+            await act(target, stage, quoted, source, await source.ReceiveAsync(target, stage, phase, ct));
         }
         finally
         {
@@ -184,24 +184,53 @@ internal sealed partial class RemoteReleaseInstall(RemoteReleaseFeed feed, Remot
     }
 
     // Waits on the machine for running sessions to end, then acts. Nothing here stops one: install.sh checks again directly
-    // before it stops anything and refuses, which comes back here to wait again. A cancelled wait leaves a waiter on the
-    // machine that only ever waits, and ends with the sessions or when the stage is cleaned up.
-    private async Task WhenIdleAsync(string target, string quotedStage, Action<string> phase, Func<Task> act, CancellationToken ct) =>
-        await WhenIdleCoreAsync(target, quotedStage, phase, act, ct);
+    // before it stops anything and refuses, which comes back here to wait again. Cancelling terminates wait-idle cleanly.
+    private async Task WhenIdleAsync(string target, string stage, Action<string> phase, Func<Task> act, CancellationToken ct) =>
+        await WhenIdleCoreAsync(target, stage, phase, act, ct);
 
     private Task WhenIdleAtAsync(string target, string stage, Action<string> phase, Func<Task> act, CancellationToken ct) =>
-        WhenIdleCoreAsync(target, Quote(stage), phase, act, ct);
+        WhenIdleCoreAsync(target, stage, phase, act, ct);
 
-    private async Task WhenIdleCoreAsync(string target, string quotedStage, Action<string> phase, Func<Task> act, CancellationToken ct)
+    private async Task WhenIdleCoreAsync(string target, string stage, Action<string> phase, Func<Task> act, CancellationToken ct)
     {
+        var quotedStage = Quote(stage);
         for (; ; )
         {
-            await shell.RunAsync(target, $"set -eu; cd {quotedStage}; sh install.sh --wait-idle", _ => phase(WaitingWords), ct);
+            try
+            {
+                await shell.RunAsync(target, WaitIdleCommand(quotedStage), _ => phase(WaitingWords), ct);
+            }
+            catch (OperationCanceledException)
+            {
+                using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(10), time);
+                try { await shell.RunAsync(target, CleanupWaitIdleCommand(stage), null, cleanup.Token); }
+                catch (Exception error) when (error is CallFailed or OperationCanceledException or IOException) { }
+                throw;
+            }
             updateProgress?.Installing(target);
             try { await act(); return; }
-            catch (CallFailed busy) when (busy.Reason == "remote_busy") { phase(WaitingWords); }
+            catch (CallFailed busy) when (busy.Reason == "remote_busy")
+            {
+                updateProgress?.ClearInstalling(target);
+                phase(WaitingWords);
+            }
         }
     }
+
+    private static string WaitIdleCommand(string quotedStage) =>
+        $"set -eu; cd {quotedStage}; sh {quotedStage}/install.sh --wait-idle & child=$!; printf '%s\\n' \"$child\" > wait-idle.pid; rc=0; wait \"$child\" || rc=$?; rm -f wait-idle.pid; exit \"$rc\"";
+
+    private static string CleanupWaitIdleCommand(string stage) =>
+        $"stage={Quote(stage)}; " +
+        "if test -r \"$stage/wait-idle.pid\"; then " +
+        "pid=$(cat \"$stage/wait-idle.pid\"); " +
+        "case \"$pid\" in ''|*[!0-9]*) ;; *) " +
+        $"if test -r \"/proc/$pid/cmdline\" && grep -aFq -- {Quote(stage + "/install.sh")} \"/proc/$pid/cmdline\" && grep -aFq -- \"--wait-idle\" \"/proc/$pid/cmdline\"; then " +
+        "for child in $(awk -v p=\"$pid\" '$1==\"PPid:\" && $2==p { split(FILENAME,a,\"/\"); print a[3] }' /proc/[0-9]*/status 2>/dev/null || true); do kill -KILL \"$child\" 2>/dev/null || true; done; " +
+        "kill -KILL \"$pid\" 2>/dev/null || true; " +
+        "fi;; esac; " +
+        "rm -f \"$stage/wait-idle.pid\"; fi; " +
+        "rm -f \"$stage\"/.idle.* 2>/dev/null || true";
 
     internal const string WaitingWords = "Waiting for running sessions and open terminals to finish…";
 
@@ -216,7 +245,8 @@ internal sealed partial class RemoteReleaseInstall(RemoteReleaseFeed feed, Remot
     }
 
     private static string CleanupCommand(string stage) =>
-        $"stage={Quote(stage)}; if test -r \"$stage/download.pid\"; then pid=$(cat \"$stage/download.pid\"); case \"$pid\" in ''|*[!0-9]*) ;; *) if test -r \"/proc/$pid/cmdline\" && grep -aFq -- {Quote(stage + "/package.tar.gz")} \"/proc/$pid/cmdline\"; then kill -KILL \"$pid\" 2>/dev/null || true; fi;; esac; fi; find \"$stage\" -depth -delete 2>/dev/null || true";
+        CleanupWaitIdleCommand(stage) + "; " +
+        $"if test -r \"$stage/download.pid\"; then pid=$(cat \"$stage/download.pid\"); case \"$pid\" in ''|*[!0-9]*) ;; *) if test -r \"/proc/$pid/cmdline\" && grep -aFq -- {Quote(stage + "/package.tar.gz")} \"/proc/$pid/cmdline\"; then kill -KILL \"$pid\" 2>/dev/null || true; fi;; esac; fi; find \"$stage\" -depth -delete 2>/dev/null || true";
 
     private static void Validate(SavedMachine machine)
     {

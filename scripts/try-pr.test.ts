@@ -6,14 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import {
-  PREVIEW_STATE_FILE, PREVIEW_WEB_LOCK_FILE, assertPreviewProfilePath, checkPreviewLocks,
-  checkoutPreviewBranch, classifyChangedFiles, decideDbAction, deriveVitePort,
-  ensurePreviewUnlocked, expectedPreviewProfile, extractDriveUrl, extractTaskId,
-  findFreeLoopbackPort, isProfileSeeded, mergePrCommits, normalizeBranchName, ownSettingsFor,
-  parseTryPrArgs, readPreviewState, recoverPreviewWorktree, resolvePreviewDir, samePrSet,
-  samePreviewTarget, webLockStatus, writePreviewState, writePreviewWebLock,
-} from './try-pr-lib.ts';
+import { PREVIEW_STATE_FILE, PREVIEW_WEB_LOCK_FILE, assertPreviewProfilePath, buildReleaseLaunchEnv, checkPreviewLocks, checkoutPreviewBranch, classifyChangedFiles, decideDbAction, deriveVitePort, ensurePreviewUnlocked, expectedPreviewProfile, extractDriveUrl, extractTaskId, findFreeLoopbackPort, isProfileSeeded, mergePrCommits, normalizeBranchName, ownSettingsFor, parseTryPrArgs, readPreviewState, recoverPreviewWorktree, resolvePreviewDir, samePrSet, samePreviewTarget, webLockStatus, writePreviewState, writePreviewWebLock } from './try-pr-lib.ts';
+import { launchRelease } from './try-pr.ts';
 
 const repoRoot = fileURLToPath(new URL('../', import.meta.url)).replace(/\/$/, '');
 
@@ -586,5 +580,21 @@ test('seeded PR preview refreshes when origin/main advances ChatSchema.cs while 
     assert.equal(runTryPr(['pull', '--keep-db']).status, 0);
     assert.equal(readFileSync(seedLog, 'utf8').trim().split('\n').length, 2, '--keep-db must skip main schema re-seed');
     assert.equal(readPreviewState(previewDir)?.baseSha, git(mainRepo, ['rev-parse', 'origin/main']));
+  } finally { rmSync(base, { recursive: true, force: true }); }
+});
+
+test('launchRelease never sets ASSEMBLY_DEV_CHECKOUT and clears dev URL overrides', async () => {
+  const base = mkTmp('try-pr-rel-');
+  try {
+    let seen: NodeJS.ProcessEnv | undefined;
+    const status = await launchRelease(base, ownSettingsFor(base), {
+      baseEnv: { ...process.env, ASSEMBLY_DEV_CHECKOUT: '/stale', ASSEMBLY_WEBVIEW_URL: 'http://1', ASSEMBLY_HYBRID_URL: 'http://2' },
+      run: async () => '', ensureAdapters: async () => {},
+      spawn: async (_cmd, _args, opts) => { seen = opts.env; return { status: 0, stdout: '', stderr: '' }; },
+    });
+    assert.equal(status, 0);
+    assert.ok(!('ASSEMBLY_DEV_CHECKOUT' in seen!) && !('ASSEMBLY_WEBVIEW_URL' in seen!) && !('ASSEMBLY_HYBRID_URL' in seen!));
+    assert.equal(seen!.ASSEMBLY_BACKEND_DIR, join(base, 'desktop', 'target', 'release-backend'));
+    assert.equal(buildReleaseLaunchEnv(base, '/b', { ASSEMBLY_DEV_CHECKOUT: '/x' }).ASSEMBLY_DEV_CHECKOUT, undefined);
   } finally { rmSync(base, { recursive: true, force: true }); }
 });

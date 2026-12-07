@@ -37,7 +37,7 @@ public sealed class MachineUpdatesRestartTests
         }
     }
 
-    private static MachineUpdates Updates(Source source, MachineStatus status, BackgroundWork work) =>
+    private static MachineUpdates Updates(IUpdateSource source, MachineStatus status, BackgroundWork work) =>
         new(source, status, new InstalledCalls(new AgentsOnlyLauncher(() => []), TimeProvider.System),
             (_, _) => Task.FromResult<InstalledTools?>(null), null, work, TextWriter.Null);
 
@@ -165,5 +165,91 @@ public sealed class MachineUpdatesRestartTests
         var item = status.Items.Single(machine => machine.Name == name);
         Assert.Null(item.CantUpdate);
         Assert.Contains(item.Updates!, update => update.Kind == "backend" && update.State == UpdateItem.Behind);
+    }
+
+    private sealed class CancellableSource : IUpdateSource
+    {
+        internal readonly TaskCompletionSource EnteredInstall = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly TaskCompletionSource EnteredRestart = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal int Restarts;
+        public string? AppReady => "9.0.0";
+        public Task<UpdateWanted> WantedAsync(CancellationToken ct, bool fresh = false) => Task.FromResult(new UpdateWanted("9.0.0", "2.0.0",
+            new Dictionary<string, string?>(), "sources", new Dictionary<string, string?>()));
+        public bool StartsRemoteUpdates(string machine) => true;
+        public async Task InstallAsync(string machine, Action<string> progress, CancellationToken ct)
+        {
+            progress(Assembly.Infrastructure.Remote.Install.RemoteReleaseInstall.WaitingWords);
+            EnteredInstall.TrySetResult();
+            await Task.Delay(Timeout.Infinite, ct);
+        }
+        public async Task RestartAppAsync(Action<string> progress, CancellationToken ct)
+        {
+            Interlocked.Increment(ref Restarts);
+            progress("Waiting for running sessions to finish…");
+            EnteredRestart.TrySetResult();
+            await Task.Delay(Timeout.Infinite, ct);
+        }
+        public Task UpdateAsync(IReadOnlyList<MachineBehind> machines, bool automatic, Action<string> progress, CancellationToken ct) => Task.CompletedTask;
+    }
+
+    [Fact]
+    public async Task Cancel_stops_remote_install_pre_commit_and_clears_ui_flags()
+    {
+        var status = new MachineStatus(new Topics(), ["box"]);
+        await using var work = new BackgroundWork(TimeProvider.System, TextWriter.Null);
+        var source = new CancellableSource();
+        var updates = Updates(source, status, work);
+
+        Assert.True(updates.Install("box"));
+        await source.EnteredInstall.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        status.DownloadBytes("box", 50, 100);
+        Assert.True(status.Items[1].Updating);
+        Assert.True(status.Items[1].UpdateCancellable);
+
+        Assert.True(updates.Cancel("box"));
+        await Until(() => !status.Items[1].Updating);
+        Assert.False(status.Items[1].UpdateCancellable);
+        Assert.Null(status.Items[1].UpdateNote);
+        Assert.Null(status.Items[1].BytesDownloaded);
+        Assert.Null(status.Items[1].BytesTotal);
+        Assert.True(updates.Install("box"));
+        Assert.True(updates.Cancel());
+        await Until(() => !status.Items[1].Updating);
+    }
+
+    [Fact]
+    public async Task Cancel_stops_RestartApp_while_waiting_for_tools_or_active_turn()
+    {
+        var status = new MachineStatus(new Topics(), []);
+        await using var work = new BackgroundWork(TimeProvider.System, TextWriter.Null);
+        var blockTools = new Source();
+        var updates = Updates(blockTools, status, work);
+        ToolsBehind(status);
+        Assert.True(updates.Start());
+        await Until(() => Here(status).UpdateNote == "Updating codex…");
+
+        Assert.True(updates.RestartApp());
+        await Until(() => Here(status).RestartNote == MachineUpdates.WaitingForTools && Here(status).UpdateCancellable);
+        Assert.True(updates.Cancel("local"));
+        await Until(() => !Here(status).Restarting);
+        Assert.Null(Here(status).RestartNote);
+        Assert.Equal(0, blockTools.Restarts);
+
+        blockTools.Tools.SetResult();
+        await Until(() => !Here(status).Updating);
+        Assert.Equal(0, blockTools.Restarts);
+
+        // Also verify Cancel() stops RestartApp while waiting inside RestartAppAsync.
+        var restartSource = new CancellableSource();
+        var updates2 = Updates(restartSource, status, work);
+        Assert.True(updates2.RestartApp());
+        await restartSource.EnteredRestart.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(Here(status).Restarting);
+        Assert.True(Here(status).UpdateCancellable);
+
+        Assert.True(updates2.Cancel());
+        await Until(() => !Here(status).Restarting);
+        Assert.False(Here(status).UpdateCancellable);
+        Assert.Null(Here(status).RestartNote);
     }
 }

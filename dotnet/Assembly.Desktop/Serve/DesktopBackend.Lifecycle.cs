@@ -46,6 +46,22 @@ public sealed partial class DesktopBackend
     private AgentCwdTracker? _agentCwd;
     private AgentCwdRemoteBridge? _agentCwdBridge;
 
+    internal static HttpClient CreateReleaseHttp() => new(new SocketsHttpHandler
+    {
+        UseCookies = false,
+        ConnectTimeout = TimeSpan.FromSeconds(15),
+        PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+    })
+    {
+        Timeout = Timeout.InfiniteTimeSpan,
+    };
+
+    internal static int CountLocalActiveRuns(SessionSummaries summaries, SessionStore sessionStore) =>
+        summaries.Snapshot().Count(kv => (kv.Value.RunId is not null || kv.Value.Background > 0 || kv.Value.PendingAsk) && sessionStore.Get(kv.Key) is not { Machine: not null });
+
+    internal static bool HasLocalRunOpen(SessionSummaries summaries, SessionStore sessionStore) =>
+        CountLocalActiveRuns(summaries, sessionStore) > 0;
+
     internal static void RegisterInstallOnQuit(
         IHostApplicationLifetime lifetime,
         IAppInstall? appInstall,

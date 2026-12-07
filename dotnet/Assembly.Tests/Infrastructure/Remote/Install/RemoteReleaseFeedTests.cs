@@ -270,4 +270,80 @@ public sealed class RemoteReleaseFeedTests
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
             Task.FromResult(respond(request));
     }
+
+    private sealed class ChunkedSlowStream(byte[][] chunks, TimeSpan delayPerChunk, bool stallAfterFirst = false) : Stream
+    {
+        private int _index;
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (_index > 0 && stallAfterFirst)
+            {
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+                return 0;
+            }
+            if (_index >= chunks.Length) return 0;
+            await Task.Delay(delayPerChunk, cancellationToken);
+            var chunk = chunks[_index++];
+            chunk.CopyTo(buffer);
+            return chunk.Length;
+        }
+    }
+
+    [Fact]
+    public async Task DownloadAppAsync_succeeds_when_total_duration_exceeds_chunk_timeout_while_each_chunk_is_timely()
+    {
+        var payload = "hello-chunked-archive-bytes-for-release-verification"u8.ToArray();
+        var chunks = payload.Chunk(12).ToArray();
+        var signer = new ReleaseSigner();
+        var sig = Encoding.UTF8.GetString(signer.Sign(payload));
+        var appUrl = Base + "Assembly_1.2.3_aarch64.app.tar.gz";
+        var handler = new EtagHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StreamContent(new ChunkedSlowStream(chunks, TimeSpan.FromMilliseconds(45)))
+        });
+        var feed = new RemoteReleaseFeed(new HttpClient(handler), signer.PublicKey, chunkTimeout: TimeSpan.FromMilliseconds(140));
+        var dir = Directory.CreateTempSubdirectory("feed-chunk-ok-");
+        try
+        {
+            var dest = Path.Combine(dir.FullName, "app.tar.gz");
+            // 5 chunks * 45ms = ~225ms total > 140ms chunkTimeout, yet each chunk arrives in 45ms < 140ms.
+            await feed.DownloadAppAsync(new("1.2.3", appUrl, payload.Length, sig), dest, default);
+            Assert.Equal(payload, File.ReadAllBytes(dest));
+        }
+        finally { dir.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task DownloadAppAsync_throws_release_unavailable_when_chunk_stalls_past_chunk_timeout()
+    {
+        var payload = "stalled-archive-bytes"u8.ToArray();
+        var signer = new ReleaseSigner();
+        var sig = Encoding.UTF8.GetString(signer.Sign(payload));
+        var appUrl = Base + "Assembly_1.2.3_aarch64.app.tar.gz";
+        var handler = new EtagHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StreamContent(new ChunkedSlowStream([payload[..6], payload[6..]], TimeSpan.FromMilliseconds(10), stallAfterFirst: true))
+        });
+        var feed = new RemoteReleaseFeed(new HttpClient(handler), signer.PublicKey, chunkTimeout: TimeSpan.FromMilliseconds(80));
+        var dir = Directory.CreateTempSubdirectory("feed-chunk-stall-");
+        try
+        {
+            var dest = Path.Combine(dir.FullName, "app.tar.gz");
+            var failed = await Assert.ThrowsAsync<CallFailed>(() =>
+                feed.DownloadAppAsync(new("1.2.3", appUrl, payload.Length, sig), dest, default));
+            Assert.Equal("release_unavailable", failed.Reason);
+            Assert.Contains("timed out", failed.Message, StringComparison.OrdinalIgnoreCase);
+        }
+        finally { dir.Delete(recursive: true); }
+    }
 }

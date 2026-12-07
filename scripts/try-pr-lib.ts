@@ -577,3 +577,19 @@ export function findEvidenceBinary(userHome = homedir(), envPath = process.env.P
   }
   return findExecutableOnPath('evidence', envPath);
 }
+
+export function buildReleaseLaunchEnv(
+  previewDir: string,
+  backendDir: string,
+  baseEnv: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  const launchEnv: NodeJS.ProcessEnv = {
+    ...baseEnv,
+    ASSEMBLY_BACKEND_DIR: backendDir,
+    ASSEMBLY_THEMES_DIR: join(previewDir, 'desktop', 'themes'),
+  };
+  delete launchEnv.ASSEMBLY_DEV_CHECKOUT;
+  delete launchEnv.ASSEMBLY_WEBVIEW_URL;
+  delete launchEnv.ASSEMBLY_HYBRID_URL;
+  return launchEnv;
+}

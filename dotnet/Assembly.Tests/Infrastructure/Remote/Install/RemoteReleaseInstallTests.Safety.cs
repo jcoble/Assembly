@@ -226,4 +226,47 @@ public sealed partial class RemoteReleaseInstallTests
         await Refused(() => install.InstallLatestAsync(Machine, _ => { }, default, resetUnrecognized: true), "port_taken",
             "Port 9797 on box is in use by nginx, so nothing was changed. Change the port in Settings, or free it there.");
     }
+
+    [Fact]
+    public async Task Checkout_env_without_explicit_push_opt_in_pulls_from_GitHub_releases_and_never_calls_UploadAsync()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var (install, shell, handler, serverSha) = Fixture();
+        var packages = Assembly.Infrastructure.Updates.UpdateSources.RemotePackagesForHost(shell, Home, checkout: Repository(), pushCheckoutRemotes: false);
+        Assert.Null(packages);
+        Assert.False(Assembly.Infrastructure.Updates.UpdateSources.ShouldPushCheckoutRemotes(k => k == "ASSEMBLY_DEV_CHECKOUT" ? Repository() : null));
+        Assert.False(Assembly.Infrastructure.Updates.UpdateSources.ShouldPushCheckoutRemotes(k => k switch { "ASSEMBLY_DEV_CHECKOUT" => Repository(), "ASSEMBLY_PUSH_CHECKOUT_REMOTES" => "0", _ => null }));
+        Assert.True(Assembly.Infrastructure.Updates.UpdateSources.ShouldPushCheckoutRemotes(k => k switch { "ASSEMBLY_DEV_CHECKOUT" => Repository(), "ASSEMBLY_PUSH_CHECKOUT_REMOTES" => "1", _ => null }));
+        Assert.IsType<CheckoutPackages>(Assembly.Infrastructure.Updates.UpdateSources.RemotePackagesForHost(shell, Home, checkout: Repository(), pushCheckoutRemotes: true));
+
+        var uploadShell = new RecordingUploadShell(Home, Github, Path.Combine(_root, "python"), Bin);
+        var feed = new RemoteReleaseFeed(new HttpClient(handler), LastSigner!.PublicKey);
+        var releaseInstall = new RemoteReleaseInstall(feed, uploadShell, TimeProvider.System, Version, packages);
+        await using var jobs = new RemoteReleaseJobs(releaseInstall, (name, _) => name == "box" ? Machine : null, (_, _) => Task.CompletedTask, feed);
+        var source = Assembly.Infrastructure.Updates.UpdateSources.ForHost(new HttpClient(handler), TimeProvider.System, jobs, checkout: Repository(), home: Home);
+
+        await source.InstallAsync("box", _ => { }, default);
+
+        Assert.Equal(0, uploadShell.Uploads);
+        Assert.Equal(serverSha, Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(Path.Combine(Installed, "bin/assembly-remote-server")))));
+        Assert.Contains(Base + Archive, File.ReadAllText(Path.Combine(Github, "fetched")), StringComparison.Ordinal);
+    }
+
+    private sealed class RecordingUploadShell(string home, string github, string pythonPath, string bin) : RemoteReleaseShell
+    {
+        internal int Uploads;
+        internal override Task<string> RunAsync(string target, string command, Action<string>? line, CancellationToken ct) =>
+            RunProcessAsync(new Assembly.Application.Common.Agents.AgentCommand("sh", ["-c", "cd \"$HOME\"; " + command], home), new Dictionary<string, string>
+            {
+                ["HOME"] = home,
+                ["GITHUB_FIXTURE"] = github,
+                ["PYTHONPATH"] = pythonPath,
+                ["PATH"] = $"{bin}:/usr/bin:/bin"
+            }, line, ct);
+        internal override Task UploadAsync(string target, string file, string remotePath, CancellationToken ct)
+        {
+            Interlocked.Increment(ref Uploads);
+            throw new InvalidOperationException("UploadAsync must not be called when ASSEMBLY_PUSH_CHECKOUT_REMOTES!=1");
+        }
+    }
 }

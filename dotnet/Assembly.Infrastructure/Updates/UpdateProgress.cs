@@ -3,10 +3,9 @@ using Assembly.Application.Common.Machines;
 namespace Assembly.Infrastructure.Updates;
 
 /// <summary>
-/// The one figure across everything in a run, and calling it off. A run is the machines updating at the same time: it starts
-/// with the first and ends with the last. Each download counts by its bytes and anything else with no size by finished items,
-/// each worth an average download. The figure only goes up, and stops at 99: the run's end is the only thing that says it's
-/// finished. Cancel is there until any install starts, and goes through the same token that stops the host's work.
+/// Per-machine progress figure and cancellation control. Each machine computes its own percentage independently from its
+/// own downloads and items, capped at 99 until its run ends. <see cref="Installing"/> and cancellation are scoped per-place
+/// so one machine entering install does not block cancelling another machine still downloading or waiting.
 /// </summary>
 internal sealed class UpdateProgress(MachineStatus status)
 {
@@ -20,7 +19,9 @@ internal sealed class UpdateProgress(MachineStatus status)
         internal readonly bool Downloads = downloads;
         internal readonly CancellationTokenSource Cancel = cancel;
         internal int Done;
-        internal bool Ended;
+        internal int Percent;
+        internal bool Cancellable;
+        internal bool HasPublished;
         internal bool Installing;
         internal bool Cancelled;
     }
@@ -28,9 +29,6 @@ internal sealed class UpdateProgress(MachineStatus status)
     private readonly Lock _gate = new();
     private readonly Dictionary<string, Place> _places = [];
     private readonly Dictionary<(string Place, string Name), (long Done, long Total)> _downloads = [];
-    private CancellationTokenSource _cancel = new();
-    private int _percent;
-    private bool _installing, _cancelled, _cancellable;
 
     /// <param name="machine">Null is this app.</param>
     /// <param name="place">Its SSH target, which is how the steps further down know it.</param>
@@ -40,10 +38,12 @@ internal sealed class UpdateProgress(MachineStatus status)
     {
         lock (_gate)
         {
-            var perPlace = CancellationTokenSource.CreateLinkedTokenSource(_cancel.Token);
-            _places[place] = new(machine, pieces, downloads, perPlace);
-            Publish(always: true);
-            return perPlace.Token;
+            ClearDownloads(place);
+            if (_places.Remove(place, out var previous)) previous.Cancel.Dispose();
+            var entry = new Place(machine, pieces, downloads, new CancellationTokenSource());
+            _places[place] = entry;
+            PublishPlace(place, entry, always: true);
+            return entry.Cancel.Token;
         }
     }
 
@@ -55,7 +55,7 @@ internal sealed class UpdateProgress(MachineStatus status)
             if (!_places.TryGetValue(place, out var entry)) return;
             _downloads[(place, name)] = (done, total);
             machine = entry.Machine;
-            Publish();
+            PublishPlace(place, entry);
         }
         status.DownloadBytes(machine, done, total);
     }
@@ -67,95 +67,125 @@ internal sealed class UpdateProgress(MachineStatus status)
         {
             if (!_places.TryGetValue(place, out var found)) return;
             found.Done = Math.Min(found.Done + 1, found.Pieces);
-            Publish();
+            PublishPlace(place, found);
         }
     }
 
     /// <summary>
-    /// An install is about to change this machine, which takes Cancel away from the whole run. A Cancel that got here first
-    /// stops it. A machine that isn't in a run, like a first install, changes nothing.
+    /// An install is about to change this machine, taking Cancel away from this place alone. A Cancel that got here first
+    /// stops it. A machine that isn't in a run, like a standalone install without a progress slot, changes nothing.
     /// </summary>
     internal void Installing(string place)
     {
         lock (_gate)
         {
             if (!_places.TryGetValue(place, out var entry)) return;
-            if (_cancelled || entry.Cancelled || entry.Cancel.IsCancellationRequested) throw new OperationCanceledException(entry.Cancel.Token);
+            if (entry.Cancelled || entry.Cancel.IsCancellationRequested) throw new OperationCanceledException(entry.Cancel.Token);
             entry.Installing = true;
-            _installing = true;
-            Publish();
+            PublishPlace(place, entry);
         }
     }
 
-    /// <summary>This machine has nothing left to do, however it went. The last one ends the run.</summary>
+    /// <summary>Restores cancellability for <paramref name="place"/> when a pre-commit check returns to waiting.</summary>
+    internal void ClearInstalling(string place)
+    {
+        lock (_gate)
+        {
+            if (!_places.TryGetValue(place, out var entry)) return;
+            entry.Installing = false;
+            PublishPlace(place, entry, always: true);
+        }
+    }
+
+    internal bool IsInstalling(string place)
+    {
+        lock (_gate) return _places.TryGetValue(place, out var entry) && entry.Installing;
+    }
+
+    internal void Republish(string place)
+    {
+        lock (_gate)
+        {
+            if (_places.TryGetValue(place, out var entry)) PublishPlace(place, entry, always: true);
+        }
+    }
+
+    /// <summary>This machine has nothing left to do, however it went.</summary>
     internal void End(string place)
     {
         lock (_gate)
         {
-            if (!_places.TryGetValue(place, out var found)) return;
-            found.Ended = true;
-            found.Done = found.Pieces;
+            ClearDownloads(place);
+            if (!_places.Remove(place, out var found)) return;
             found.Cancel.Dispose();
-            if (_places.Values.All(item => item.Ended))
-            {
-                _places.Clear();
-                _downloads.Clear();
-                _cancel.Dispose();
-                _cancel = new();
-                (_percent, _installing, _cancelled, _cancellable) = (0, false, false, false);
-                return;
-            }
-            Publish();
         }
     }
 
-    /// <summary>Cancels one specific machine if its download/staging is still cancellable, without interrupting others.</summary>
+    /// <summary>Cancels one specific machine if its download/waiting is still cancellable, without interrupting others.</summary>
     internal bool CancelMachine(string? machine)
     {
         CancellationTokenSource? target = null;
         lock (_gate)
         {
-            var entry = _places.Values.FirstOrDefault(p => !p.Ended && p.Machine == machine);
-            if (entry is null || entry.Installing || entry.Cancelled || !entry.Downloads) return false;
+            var pair = _places.FirstOrDefault(kv => kv.Value.Machine == machine);
+            if (pair.Value is not { } entry || entry.Installing || entry.Cancelled || !entry.Downloads) return false;
             entry.Cancelled = true;
             target = entry.Cancel;
-            Publish(always: true);
+            PublishPlace(pair.Key, entry, always: true);
         }
-        target.Cancel();
+        CancelSafe(target);
         return true;
     }
 
-    /// <summary>False once an install has started, or with nothing to call off.</summary>
+    /// <summary>Cancels every non-installing active place and returns true if at least one place was cancelled.</summary>
     internal bool Cancel()
     {
-        CancellationTokenSource cancel;
+        List<CancellationTokenSource> targets = [];
         lock (_gate)
         {
-            if (!_cancellable) return false;
-            _cancelled = true;
-            cancel = _cancel;
-            Publish();
+            foreach (var (place, entry) in _places)
+            {
+                if (entry.Installing || entry.Cancelled || !entry.Downloads) continue;
+                entry.Cancelled = true;
+                targets.Add(entry.Cancel);
+                PublishPlace(place, entry, always: true);
+            }
         }
-        // Outside the lock: what it wakes may come straight back here.
-        cancel.Cancel();
-        return true;
+        foreach (var target in targets) CancelSafe(target);
+        return targets.Count > 0;
     }
 
-    private void Publish(bool always = false)
+    private static void CancelSafe(CancellationTokenSource target)
     {
-        var (percent, cancellable) = (Math.Max(_percent, Combined()), !_installing && !_cancelled && _places.Values.Any(item => !item.Ended && item.Downloads));
-        if (!always && percent == _percent && cancellable == _cancellable) return;
-        (_percent, _cancellable) = (percent, cancellable);
-        foreach (var place in _places.Values.Where(item => !item.Ended)) status.UpdateFigure(place.Machine, percent, cancellable);
+        try { target.Cancel(); }
+        catch (ObjectDisposedException) { }
     }
 
-    private int Combined()
+    private void ClearDownloads(string place)
     {
-        var sizes = _downloads.Values.Sum(item => item.Total);
-        var worth = _downloads.Count == 0 ? 1 : (double)sizes / _downloads.Count;
-        var whole = sizes + (_places.Values.Sum(item => item.Pieces) * worth);
+        foreach (var key in _downloads.Keys.Where(k => k.Place == place).ToArray())
+            _downloads.Remove(key);
+    }
+
+    private void PublishPlace(string place, Place entry, bool always = false)
+    {
+        var percent = Math.Max(entry.Percent, PlacePercent(place, entry));
+        var cancellable = entry.Downloads && !entry.Installing && !entry.Cancelled;
+        if (!always && entry.HasPublished && percent == entry.Percent && cancellable == entry.Cancellable) return;
+        entry.Percent = percent;
+        entry.Cancellable = cancellable;
+        entry.HasPublished = true;
+        status.UpdateFigure(entry.Machine, percent, cancellable);
+    }
+
+    private int PlacePercent(string place, Place entry)
+    {
+        var placeDownloads = _downloads.Where(kv => kv.Key.Place == place).Select(kv => kv.Value).ToArray();
+        var sizes = placeDownloads.Sum(item => item.Total);
+        var worth = placeDownloads.Length == 0 ? 1 : (double)sizes / placeDownloads.Length;
+        var whole = sizes + (entry.Pieces * worth);
         if (whole <= 0) return 0;
-        var done = _downloads.Values.Sum(item => item.Done) + (_places.Values.Sum(item => item.Done) * worth);
+        var done = placeDownloads.Sum(item => item.Done) + (entry.Done * worth);
         return Math.Min(99, (int)(done * 100 / whole));
     }
 }

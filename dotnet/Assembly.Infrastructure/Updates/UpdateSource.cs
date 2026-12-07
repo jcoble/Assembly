@@ -67,6 +67,21 @@ internal static class UpdateSources
     /// <summary>app-dev names its checkout; anything else is a delivered app.</summary>
     internal static string? Checkout => Environment.GetEnvironmentVariable("ASSEMBLY_DEV_CHECKOUT") is { Length: > 0 } root ? root : null;
 
+    /// <summary>Explicit opt-in to cross-compile the local checkout and upload it over SSH to arbitrary Settings remotes.</summary>
+    internal static bool PushCheckoutRemotes => ShouldPushCheckoutRemotes();
+
+    internal static bool ShouldPushCheckoutRemotes(Func<string, string?>? getEnv = null)
+    {
+        var read = getEnv ?? Environment.GetEnvironmentVariable;
+        return read("ASSEMBLY_DEV_CHECKOUT") is { Length: > 0 }
+            && string.Equals(read("ASSEMBLY_PUSH_CHECKOUT_REMOTES"), "1", StringComparison.Ordinal);
+    }
+
+    internal static IRemotePackages? RemotePackagesForHost(RemoteReleaseShell shell, string home, string? checkout = null, bool? pushCheckoutRemotes = null) =>
+        (checkout ?? Checkout) is { Length: > 0 } root && (pushCheckoutRemotes ?? string.Equals(Environment.GetEnvironmentVariable("ASSEMBLY_PUSH_CHECKOUT_REMOTES"), "1", StringComparison.Ordinal))
+            ? new CheckoutPackages(shell, CheckoutBuild.For(root, home))
+            : null;
+
     internal static IUpdateSource ForHost(HttpClient http, TimeProvider time, IReleaseInstall? release = null, string? checkout = null, string? home = null, IAppInstall? app = null) =>
         (checkout ?? Checkout) is { Length: > 0 } root
             ? new CheckoutUpdateSource(root, new(http, time), release, home) : new ReleaseUpdateSource(new(http, time), release, time, app);
