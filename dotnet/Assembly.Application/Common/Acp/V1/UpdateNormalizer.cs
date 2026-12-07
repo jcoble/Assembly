@@ -201,7 +201,9 @@ internal sealed class UpdateNormalizer(SessionNormalizer sessions, SubagentNorma
             {
                 state.CurrentMessageId = null;
                 if (existing is null)
-                    minted = state.CurrentThoughtId ??= $"{AcpClient.Version1MessageIdPrefix}thought:{++state.ThoughtSeq}";
+                    minted = state.CurrentThoughtId ??= state.CurrentPromptMessageId is { } turn
+                        ? $"{turn}:thought:{++state.ThoughtSeq}"
+                        : $"{AcpClient.Version1MessageIdPrefix}thought:{++state.ThoughtSeq}";
                 else
                     state.CurrentThoughtId = null;
             }
@@ -209,7 +211,9 @@ internal sealed class UpdateNormalizer(SessionNormalizer sessions, SubagentNorma
             {
                 state.CurrentThoughtId = null;
                 if (existing is null)
-                    minted = state.CurrentMessageId ??= $"{AcpClient.Version1MessageIdPrefix}msg:{++state.MessageSeq}";
+                    minted = state.CurrentMessageId ??= state.CurrentPromptMessageId is { } turn
+                        ? $"{turn}:msg:{++state.MessageSeq}"
+                        : $"{AcpClient.Version1MessageIdPrefix}msg:{++state.MessageSeq}";
                 else
                     state.CurrentMessageId = null;
             }

@@ -178,3 +178,116 @@ fn only_positive_own_provider_evidence_suppresses_pending_recovery() {
         }
     }
 }
+
+#[test]
+fn reused_v1_message_and_thought_ids_across_distinct_runs_stay_chronological() {
+    let mut view = SessionView::default();
+    let rows = vec![
+        row(
+            1,
+            "r1",
+            Some("u1"),
+            "user",
+            json!({ "text": "Turn 1 prompt" }),
+        ),
+        row(
+            2,
+            "r1",
+            Some("v1:thought:1"),
+            "thinking",
+            json!({ "text": "Think 1", "done": true }),
+        ),
+        row(
+            3,
+            "r1",
+            Some("v1:msg:1"),
+            "delta",
+            json!({ "blocks": [{ "kind": "paragraph", "parts": [{ "kind": "text", "value": "Reply " }] }] }),
+        ),
+        row(
+            4,
+            "r1",
+            Some("v1:msg:1"),
+            "message",
+            json!({ "blocks": [{ "kind": "paragraph", "parts": [{ "kind": "text", "value": "Reply 1" }] }] }),
+        ),
+        row(
+            5,
+            "r2",
+            Some("u2"),
+            "user",
+            json!({ "text": "Turn 2 prompt" }),
+        ),
+        row(
+            6,
+            "r2",
+            Some("v1:thought:1"),
+            "thinking",
+            json!({ "text": "Think 2", "done": true }),
+        ),
+        row(
+            7,
+            "r2",
+            Some("v1:msg:1"),
+            "message",
+            json!({ "blocks": [{ "kind": "paragraph", "parts": [{ "kind": "text", "value": "Reply 2" }] }] }),
+        ),
+        row(
+            8,
+            "r3",
+            Some("u3"),
+            "user",
+            json!({ "text": "Turn 3 prompt" }),
+        ),
+        row(
+            9,
+            "r3",
+            Some("v1:msg:1"),
+            "message",
+            json!({ "blocks": [{ "kind": "paragraph", "parts": [{ "kind": "text", "value": "DONE" }] }] }),
+        ),
+    ];
+    for r in &rows {
+        view.apply(r);
+    }
+    let labels: Vec<String> = view
+        .items
+        .iter()
+        .map(|item| match &item.kind {
+            ItemKind::User { text, .. } => format!("U:{text}"),
+            ItemKind::Thinking { text, .. } => format!("T:{text}"),
+            ItemKind::Message { blocks, .. } => {
+                let text = blocks
+                    .iter()
+                    .filter_map(|b| match b {
+                        crate::core::ui::markdown::payload::Block::Paragraph { parts } => {
+                            parts.iter().find_map(|p| match p {
+                                crate::core::ui::markdown::payload::Inline::Text { value } => {
+                                    Some(value.as_str())
+                                }
+                                _ => None,
+                            })
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("");
+                format!("M:{text}")
+            }
+            _ => "other".to_string(),
+        })
+        .collect();
+    assert_eq!(
+        labels,
+        vec![
+            "U:Turn 1 prompt",
+            "T:Think 1",
+            "M:Reply 1",
+            "U:Turn 2 prompt",
+            "T:Think 2",
+            "M:Reply 2",
+            "U:Turn 3 prompt",
+            "M:DONE",
+        ]
+    );
+}

@@ -188,6 +188,7 @@ JSON
     mv -- "$lane_config" "$home/backend/lane.json"
     export XDG_RUNTIME_DIR=$home/runtime XDG_CACHE_HOME=$home/cache XDG_DATA_HOME=$home/data
     export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json
+    export WEBKIT_DISABLE_DMABUF_RENDERER=1
     export ASSEMBLY_BACKEND_DIR=$home/backend
     export ASSEMBLY_THEMES_DIR=$root/desktop/themes
     unset WAYLAND_DISPLAY
