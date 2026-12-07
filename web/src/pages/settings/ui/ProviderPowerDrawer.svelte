@@ -446,9 +446,15 @@
             <div class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[11.5px]">
               <span class="text-rose-200">{host.op.errorDetail || host.op.stepText}</span>
               <div class="flex items-center gap-1.5">
-                <Button variant="secondary" size="xs" onclick={() => handleInstallHost(host)}>
-                  Retry
-                </Button>
+                {#if host.op.errorCode === 'external_managed' || host.op.recoveryAction === 'external_managed'}
+                  <Button variant="secondary" size="xs" onclick={() => handleRepairHost(host, 'cli')}>
+                    Install managed CLI
+                  </Button>
+                {:else}
+                  <Button variant="secondary" size="xs" onclick={() => handleInstallHost(host)}>
+                    Retry
+                  </Button>
+                {/if}
                 <Button
                   variant="ghost"
                   size="xs"

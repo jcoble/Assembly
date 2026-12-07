@@ -20,7 +20,7 @@ export interface UpdateItemDto {
   stagedVersion?: string | null;
   deferReason?: string | null;
   activeCount?: number | null;
-  managedBy?: 'assembly' | 'npm' | 'self' | 'homebrew' | 'standalone' | 'native' | 'custom' | 'unknown' | string | null;
+  managedBy?: 'assembly' | 'npm' | 'pnpm' | 'self' | 'homebrew' | 'standalone' | 'native' | 'custom' | 'unknown' | string | null;
   bytesDownloaded?: number | null;
   bytesTotal?: number | null;
 }

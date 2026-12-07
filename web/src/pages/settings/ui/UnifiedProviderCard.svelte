@@ -213,7 +213,7 @@
     }
   }
 
-  async function handleRetryFailed(): Promise<void> {
+  async function handleRetryFailed(forceManagedCli = false): Promise<void> {
     if (busy) return;
     const failedMachines = entry.hosts
       .filter((h) => h.op && (h.op.state === 'failed' || h.op.state === 'blocked'))
@@ -224,7 +224,12 @@
     try {
       for (const machine of failedMachines) {
         if (signal.aborted) return;
-        await providerOpsStore.install({ machine, provider: entry.id }, { signal });
+        await providerOpsStore.install(
+          forceManagedCli
+            ? { machine, provider: entry.id, component: 'cli', forceRepair: true }
+            : { machine, provider: entry.id },
+          { signal }
+        );
       }
     } catch (error) {
       if (!signal.aborted && !isSocketAbort(error)) {
@@ -398,7 +403,12 @@
 
   {#if entry.aggregateOp}
     {@const agg = entry.aggregateOp}
-    {#if agg.error}
+    {@const singleHostErrorShownInDrawer =
+      expanded &&
+      agg.error &&
+      entry.hosts.length === 1 &&
+      Boolean(entry.hosts[0].op && (entry.hosts[0].op.state === 'failed' || entry.hosts[0].op.state === 'blocked'))}
+    {#if agg.error && !singleHostErrorShownInDrawer}
       <div class="border-border/60 flex flex-col gap-2 border-t bg-rose-500/10 px-4 py-2.5 text-[12px]">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <span class="text-rose-200">{agg.errorDetail || agg.stepText}</span>
@@ -412,9 +422,15 @@
                 Enable US Proxy &amp; Retry
               </Button>
             {/if}
-            <Button variant="secondary" size="xs" disabled={busy} onclick={() => void handleRetryFailed()}>
-              Retry
-            </Button>
+            {#if agg.recoveryAction === 'external_managed'}
+              <Button variant="secondary" size="xs" disabled={busy} onclick={() => void handleRetryFailed(true)}>
+                Install managed CLI
+              </Button>
+            {:else}
+              <Button variant="secondary" size="xs" disabled={busy} onclick={() => void handleRetryFailed()}>
+                Retry
+              </Button>
+            {/if}
             <Button variant="ghost" size="xs" onclick={handleDismissFailed}>
               Dismiss
             </Button>
@@ -430,7 +446,7 @@
           </div>
         {/if}
       </div>
-    {:else}
+    {:else if !agg.error}
       <div class="border-border/60 flex flex-col gap-1 border-t bg-white/[0.02] px-4 py-2.5">
         <div class="flex items-center justify-between gap-2 text-[11.5px] text-[var(--color-text-2)]">
           <span class="truncate">

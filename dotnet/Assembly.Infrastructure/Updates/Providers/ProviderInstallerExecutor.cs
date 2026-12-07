@@ -111,11 +111,11 @@ internal sealed partial class ProviderInstallerExecutor(
                     return new(false, cliInstalledByAssembly, preCheck.CliPath, preCheck.Manager, "external_managed",
                         $"Run 'brew upgrade --cask {recipe.HomebrewCask}' to update {recipe.Name}.", "external_managed");
 
-                if (preCheck.CliStatus == "outdated" && preCheck.Manager is "npm" or "standalone" or "native" && !forceRepair)
+                if (preCheck.CliStatus == "outdated" && preCheck.Manager is "npm" or "pnpm" or "standalone" or "native" && !forceRepair)
                 {
                     report(new("running", "cli", stepIndex, stepCount, $"Updating {recipe.Name} CLI…", 45, Cancellable: true));
                     var desc = CreateTempDescriptor(recipe, preCheck.CliPath);
-                    await new CliCommand(time).UpdateAsync(launcher, desc, loginEnv.EnvironmentOverlay(), targetVersionOverride, ct);
+                    await new CliCommand(time).UpdateAsync(new EphemeralDescriptorLauncher(desc), desc, loginEnv.EnvironmentOverlay(), targetVersionOverride, ct);
                 }
                 else if (preCheck.CliStatus == "outdated" && !forceRepair)
                 {
@@ -478,6 +478,16 @@ internal sealed partial class ProviderInstallerExecutor(
     private static AgentDescriptor CreateTempDescriptor(BuiltinProviderRecipe recipe, string? cliPath) =>
         new(recipe.Id, recipe.Name, recipe.CliBinaryName, recipe.LaunchArgs, new Dictionary<string, string>(StringComparer.Ordinal),
             Cli: cliPath ?? recipe.CliBinaryName, VendorFamily: recipe.Id);
+
+    private sealed class EphemeralDescriptorLauncher(AgentDescriptor descriptor) : IAgentLauncher
+    {
+        public IReadOnlyList<AgentDescriptor> Agents => [descriptor];
+        public bool CanRunTerminalAuthentication => false;
+        public void ValidateFolder(string folder) => throw new NotSupportedException();
+        public Task<IAgentLink> LaunchAsync(string agentId, StageTimes stages, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<IAgentLink> LaunchConfiguredAsync(AgentDescriptor d, IReadOnlyDictionary<string, string> env, StageTimes stages, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<IAgentLink> LaunchSignInAsync(AgentDescriptor d, IReadOnlyDictionary<string, string> env, Assembly.Application.Common.Acp.IPermissionPolicy policy, StageTimes stages, CancellationToken cancellationToken) => throw new NotSupportedException();
+    }
 
     private string? FindResolvedCli(BuiltinProviderRecipe recipe, IReadOnlyDictionary<string, string> env)
     {

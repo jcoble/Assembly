@@ -252,4 +252,71 @@ public sealed class ProviderStartupLoopFixesTests : IDisposable
 
         await Task.WhenAll(tasks);
     }
+
+    [Fact]
+    public async Task Pnpm_installed_cli_is_detected_and_updated_via_pnpm_add_global()
+    {
+        var home = Directory.CreateDirectory(Path.Combine(_root, "pnpm-home")).FullName;
+        var owningHome = Directory.CreateDirectory(Path.Combine(_root, "pnpm-owner")).FullName;
+        var pnpmDir = Directory.CreateDirectory(Path.Combine(owningHome, "Library", "pnpm")).FullName;
+        var versionFile = Path.Combine(home, "codex-version.txt");
+        var pnpmArgsFile = Path.Combine(home, "pnpm-args.txt");
+        File.WriteAllText(versionFile, "0.166.0\n");
+
+        var fakeCodex = Path.Combine(pnpmDir, "codex");
+        var fakePnpm = Path.Combine(pnpmDir, "pnpm");
+        File.WriteAllText(fakeCodex, $$"""
+            #!/bin/sh
+            printf 'codex-cli %s\n' "$(cat '{{versionFile}}')"
+            """);
+        File.WriteAllText(fakePnpm, $$"""
+            #!/bin/sh
+            printf '%s\n' "$*" > '{{pnpmArgsFile}}'
+            if [ "$1" = "add" ] && [ "$2" = "--global" ]; then
+              printf '0.174.0\n' > '{{versionFile}}'
+              exit 0
+            fi
+            exit 1
+            """);
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(fakeCodex, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            File.SetUnixFileMode(fakePnpm, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+
+        var agentsPath = Path.Combine(home, "agents.json");
+        File.WriteAllText(agentsPath, $$$"""
+            [{"id":"codex","name":"Codex","vendorFamily":"codex","command":"node","args":["adapter.js"],"cli":"{{{fakeCodex}}}","env":{}}]
+            """);
+        var topics = new Topics();
+        var agents = new AgentsFile(agentsPath);
+        agents.BindOwner("local", topics);
+
+        var prevPath = Environment.GetEnvironmentVariable("PATH") ?? "";
+        try
+        {
+            Environment.SetEnvironmentVariable("PATH", $"{pnpmDir}{Path.PathSeparator}{prevPath}");
+            var loginEnv = new LoginEnvironmentSnapshot("/bin/sh", owningHome, home);
+            await loginEnv.RefreshAsync(CancellationToken.None);
+
+            var executor = new ProviderInstallerExecutor(
+                loginEnv, agents, new AgentsOnlyLauncher(() => agents), home, owningHome,
+                new HttpClient(), TimeProvider.System, () => [], () => "codex");
+
+            var outcome = await executor.InstallAsync(
+                BuiltinProviderCatalog.All["codex"], "local", "cli",
+                forceRepair: false, updateOutdated: true, resetCustomPath: false,
+                adapterTagOverride: null, adapterManifestShaOverride: null,
+                targetVersionOverride: "0.174.0", wantProvidersOverride: "codex",
+                _ => { }, CancellationToken.None);
+
+            Assert.True(outcome.Succeeded, outcome.ErrorDetail);
+            Assert.Equal("pnpm", outcome.CliManager);
+            Assert.Equal("add --global @openai/codex@0.174.0", File.ReadAllText(pnpmArgsFile).Trim());
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("PATH", prevPath);
+        }
+    }
 }

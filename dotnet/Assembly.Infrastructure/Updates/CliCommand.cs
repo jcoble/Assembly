@@ -90,6 +90,20 @@ internal sealed class CliCommand(TimeProvider time)
                 return installedNative;
             }
 
+            // 2b. pnpm global installation verification (macOS ~/Library/pnpm, Linux ~/.local/share/pnpm, or PNPM_HOME).
+            if (!string.IsNullOrEmpty(recipe.NpmPackage) && IsPnpmBinary(executableFile, environment))
+            {
+                var pnpm = Resolve("pnpm", "pnpm", environment);
+                if (pnpm is not null)
+                {
+                    var pnpmFile = await CaptureFile(pnpm, stop.Token);
+                    files.Add(pnpmFile);
+                    var installedPnpm = new CliInstalled(version, "pnpm", "pnpm", files);
+                    await RequireUnchangedAsync(installedPnpm, stop.Token);
+                    return installedPnpm;
+                }
+            }
+
             // 3. npm global installation verification.
             if (string.IsNullOrEmpty(recipe.NpmPackage)) return new(version, "unknown", "unknown", files);
             var npm = Resolve("npm", "npm", environment);
@@ -151,6 +165,17 @@ internal sealed class CliCommand(TimeProvider time)
                     ?? throw UpdateFailure("external_managed", $"Managed via Homebrew; run 'brew upgrade --cask {recipe.HomebrewCask}' to update.");
                 await ReadAsync(brew, ["upgrade", "--cask", recipe.HomebrewCask], environment, stop.Token, UpdateStdoutLimit, UpdateStderrLimit, "Homebrew CLI update failed.");
             }
+            else if (before.Manager == "pnpm" && recipe.NpmPackage is not null)
+            {
+                if (targetVersion is null || !CliVersion.IsStable(targetVersion))
+                    throw UpdateFailure("release_unverified", "Verified release version is unavailable.");
+                if (CliVersion.Compare(before.Version, targetVersion) != "update_available")
+                    return new(before.Version, before.Version, false, $"Already up to date ({before.Version}).");
+                var pnpm = Resolve("pnpm", "pnpm", environment)
+                    ?? throw UpdateFailure("pnpm_missing", "pnpm is required to update this CLI.");
+                await ReadAsync(pnpm, ["add", "--global", $"{recipe.NpmPackage}@{targetVersion}"],
+                    environment, stop.Token, UpdateStdoutLimit, UpdateStderrLimit, "CLI update failed.");
+            }
             else if (before.Manager == "npm" && recipe.NpmPackage is not null)
             {
                 if (targetVersion is null || !CliVersion.IsStable(targetVersion))
@@ -188,7 +213,7 @@ internal sealed class CliCommand(TimeProvider time)
 
             RequireSelectedConfiguration(launcher, descriptor, environment);
             var after = await ProbeAsync(launcher, descriptor, environment, stop.Token);
-            if (before.Manager == "npm" && targetVersion is not null && CliVersion.Compare(after.Version, targetVersion) == "update_available")
+            if (before.Manager is "npm" or "pnpm" && targetVersion is not null && CliVersion.Compare(after.Version, targetVersion) == "update_available")
                 throw UpdateFailure("version_readback_mismatch", $"CLI still reports {after.Version} after updating to {targetVersion}.");
             var updated = !string.Equals(before.Version, after.Version, StringComparison.Ordinal);
             var message = updated ? $"Updated from {before.Version} to {after.Version}." : $"Already up to date ({after.Version}).";
@@ -217,6 +242,8 @@ internal sealed class CliCommand(TimeProvider time)
             var file = new CliFile(executablePath, resolved, "");
             if (recipe.SupportsHomebrew && IsHomebrewBinary(file)) return "homebrew";
             if (IsStandaloneBinary(recipe, file)) return recipe.NativeManagerName;
+            if (!string.IsNullOrEmpty(recipe.NpmPackage) && IsPnpmBinary(file, environment) && Resolve("pnpm", "pnpm", environment) is not null)
+                return "pnpm";
             if (!string.IsNullOrEmpty(recipe.NpmPackage) && Resolve("npm", "npm", environment) is { } npm)
             {
                 var normResolved = resolved.Replace('\\', '/');
@@ -265,6 +292,23 @@ internal sealed class CliCommand(TimeProvider time)
         var path = file.Path.Replace('\\', '/');
         var resolved = file.Resolved.Replace('\\', '/');
         return recipe.StandalonePathMarkers.Any(marker => MatchesPathMarker(path, marker) || MatchesPathMarker(resolved, marker));
+    }
+
+    private static bool IsPnpmBinary(CliFile file, IReadOnlyDictionary<string, string> environment)
+    {
+        var path = file.Path.Replace('\\', '/');
+        var resolved = file.Resolved.Replace('\\', '/');
+        if (environment.TryGetValue("PNPM_HOME", out var pnpmHome) && !string.IsNullOrWhiteSpace(pnpmHome))
+        {
+            var normHome = pnpmHome.Replace('\\', '/').TrimEnd('/') + "/";
+            if (path.StartsWith(normHome, StringComparison.Ordinal) || resolved.StartsWith(normHome, StringComparison.Ordinal))
+                return true;
+        }
+        return path.Contains("/Library/pnpm/", StringComparison.Ordinal)
+            || resolved.Contains("/Library/pnpm/", StringComparison.Ordinal)
+            || path.Contains("/.local/share/pnpm/", StringComparison.Ordinal)
+            || resolved.Contains("/.local/share/pnpm/", StringComparison.Ordinal)
+            || resolved.Contains("/pnpm/global/", StringComparison.Ordinal);
     }
 
     private static bool MatchesPathMarker(string normalizedPath, string marker) =>

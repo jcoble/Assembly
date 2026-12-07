@@ -127,9 +127,17 @@ export function classifyHost(args: {
     if (op.errorCode === 'region_blocked') {
       return { state: 'region_blocked', label: 'Region blocked', brokenKind: 'region_blocked' };
     }
+    const chipLabel =
+      op.errorCode === 'external_managed'
+        ? 'External CLI'
+        : op.kind === 'update'
+          ? 'Update failed'
+          : op.kind === 'uninstall'
+            ? 'Uninstall failed'
+            : 'Install failed';
     return {
       state: 'error',
-      label: op.stepText || op.errorDetail || 'Install failed',
+      label: chipLabel,
       brokenKind: 'error'
     };
   }
