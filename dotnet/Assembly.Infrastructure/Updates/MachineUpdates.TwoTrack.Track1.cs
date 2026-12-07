@@ -38,6 +38,7 @@ internal sealed partial class TwoTrackUpdateCoordinator
     private async Task RunSideBySideAdaptersAsync(string? machine, string key, string adapterFingerprint, CancellationToken ct)
     {
         var started = false;
+        string? lastError = null;
         try
         {
             var hasUnheldAdapter = false;
@@ -53,18 +54,19 @@ internal sealed partial class TwoTrackUpdateCoordinator
 
             lock (_gate) _attemptedAdapterUpdates.Add((key, adapterFingerprint));
             started = true;
-            UpdateAutoToolsStatus(machine, running: true, label: "Updating ACP adapters…");
+            UpdateAutoToolsStatus(machine, running: true, label: "Updating ACP adapters…", clearError: true);
             await _updateAdaptersSideBySideAsync(machine, new ToolsBehind(Adapters: true, Clis: []), _ => { }, ct);
             _recheckMachine(machine);
         }
         catch (Exception error) when (error is CallFailed or IOException)
         {
-            UpdateAutoToolsStatus(machine, running: false, error: error.Message);
+            lastError = error.Message;
         }
         finally
         {
             lock (_gate) _activeAdapterUpdates.Remove(key);
-            if (started) UpdateAutoToolsStatus(machine, running: false);
+            if (started || lastError is not null)
+                UpdateAutoToolsStatus(machine, running: false, error: lastError);
         }
     }
 
@@ -74,8 +76,11 @@ internal sealed partial class TwoTrackUpdateCoordinator
         if (await _isProviderDisabledOrHeld(machine, provider, ct)) return;
         if (managedBy is "homebrew" or "custom")
         {
+            var deferReason = managedBy == "homebrew"
+                ? "Managed via Homebrew"
+                : $"Managed outside Assembly ({managedBy})";
             _status.PatchUpdates(machine, list => [.. list.Select(u => u.Kind == "cli" && u.Name == provider
-                ? u with { StageState = "external_managed", DeferReason = $"Managed outside Assembly ({managedBy})" }
+                ? u with { StageState = "external_managed", DeferReason = deferReason }
                 : u)]);
             return;
         }
@@ -83,6 +88,8 @@ internal sealed partial class TwoTrackUpdateCoordinator
         {
             if (!_activeCliUpdates.Add((machineKey, provider))) return;
         }
+        string? lastError = null;
+        var started = false;
         try
         {
             var idle = await _safety.CheckProviderIdleAsync(machineKey, provider, ct);
@@ -101,7 +108,6 @@ internal sealed partial class TwoTrackUpdateCoordinator
                         ? u with { StageState = "waiting_idle", DeferReason = $"Waiting for active {provider} session" }
                         : u)]);
                 }
-                UpdateAutoToolsStatus(machine, running: false);
                 return;
             }
             lock (_gate)
@@ -110,12 +116,25 @@ internal sealed partial class TwoTrackUpdateCoordinator
                 if (!_attemptedCliUpdates.Add((machineKey, provider, targetVersion)))
                     return;
             }
-            UpdateAutoToolsStatus(machine, running: true, label: $"Updating {provider} CLI…");
+            started = true;
+            UpdateAutoToolsStatus(machine, running: true, label: $"Updating {provider} CLI…", clearError: true);
             var failureReason = await _updateSingleCliAsync(machine, provider, targetVersion, ct);
-            if (failureReason is "external_managed" or "homebrew")
+            if (failureReason == "homebrew")
             {
                 _status.PatchUpdates(machine, list => [.. list.Select(u => u.Kind == "cli" && u.Name == provider
                     ? u with { StageState = "external_managed", ManagedBy = "homebrew", DeferReason = "Managed via Homebrew" }
+                    : u)]);
+            }
+            else if (failureReason == "external_managed")
+            {
+                _status.PatchUpdates(machine, list => [.. list.Select(u => u.Kind == "cli" && u.Name == provider
+                    ? u with
+                    {
+                        StageState = "external_managed",
+                        DeferReason = string.IsNullOrEmpty(u.ManagedBy) || u.ManagedBy == "unknown"
+                            ? "Managed outside Assembly"
+                            : $"Managed outside Assembly ({u.ManagedBy})"
+                    }
                     : u)]);
             }
             else if (failureReason is not null)
@@ -131,30 +150,47 @@ internal sealed partial class TwoTrackUpdateCoordinator
         }
         catch (Exception error) when (error is CallFailed or IOException)
         {
-            UpdateAutoToolsStatus(machine, running: false, error: error.Message);
+            lastError = error.Message;
         }
         finally
         {
             lock (_gate) _activeCliUpdates.Remove((machineKey, provider));
-            UpdateAutoToolsStatus(machine, running: false);
+            if (started || lastError is not null || _status.Items.Any(i => i.Name == machine))
+                UpdateAutoToolsStatus(machine, running: false, error: lastError);
         }
     }
 
-    private void UpdateAutoToolsStatus(string? machine, bool running, string? label = null, string? error = null)
+    internal bool IsTrack1Running(string? machine)
+    {
+        var key = machine ?? "local";
+        lock (_gate) return _track1Running.Contains(key);
+    }
+
+    private void UpdateAutoToolsStatus(string? machine, bool running, string? label = null, string? error = null, bool clearError = false)
     {
         var key = machine ?? "local";
         int deferredSessionCount;
         bool anyRunning;
+        string? effectiveError;
         lock (_gate)
         {
+            if (error is not null)
+                _track1Errors[key] = error;
+            else if (clearError)
+                _track1Errors.Remove(key);
+
             deferredSessionCount = _deferredClis.Count(kv => kv.Key.Machine == key && kv.Value.HasActiveSessionBlockers);
             anyRunning = running || _activeAdapterUpdates.Contains(key) || _activeCliUpdates.Any(k => k.Machine == key);
-            _track1Running = anyRunning;
+            if (anyRunning)
+                _track1Running.Add(key);
+            else
+                _track1Running.Remove(key);
+            effectiveError = error ?? _track1Errors.GetValueOrDefault(key);
         }
-        var summary = error is not null ? error
+        var summary = effectiveError is not null ? effectiveError
             : deferredSessionCount > 0 ? $"Waiting for {deferredSessionCount} active session(s)"
             : anyRunning ? label ?? "Updating CLIs & adapters…"
             : null;
-        _status.SetAutoToolsStatus(machine, new AutoToolsStatus(_track1Running, deferredSessionCount, label, summary, error));
+        _status.SetAutoToolsStatus(machine, new AutoToolsStatus(anyRunning, deferredSessionCount, label, summary, effectiveError));
     }
 }

@@ -51,7 +51,8 @@ internal sealed partial class TwoTrackUpdateCoordinator
     private long _waitGeneration;
     private long _activitySeq;
     private ActiveApply? _activeApply;
-    private bool _track1Running;
+    private readonly HashSet<string> _track1Running = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _track1Errors = new(StringComparer.Ordinal);
     private int _applyInProgress;
 
     internal TwoTrackUpdateCoordinator(

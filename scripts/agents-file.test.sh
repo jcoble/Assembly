@@ -631,3 +631,94 @@ assert "muse" not in by_id, by_id
 assert "claude" in by_id and "codex" in by_id, by_id
 PY
 echo "ok   absent muse CLI is cleanly omitted including under ASSEMBLY_MANAGED_CLIS=1"
+
+# Bug 4C-1: Fast-path (zero Node-hosted adapters needed) preserves existing env & owner fields on antigravity & muse.
+fast_profile="$tmp/fast-env-profile"
+fast_home="$tmp/fast-env-home"
+fast_bin="$tmp/fast-env-bin"
+mkdir -p "$fast_profile" "$fast_home" "$fast_bin"
+printf '#!/bin/sh\nexit 0\n' >"$fast_bin/agy"
+printf '#!/bin/sh\nexit 0\n' >"$fast_bin/muse"
+chmod +x "$fast_bin/agy" "$fast_bin/muse"
+python3 -I - "$fast_profile/agents.json" "$fast_bin" <<'PY'
+import json, sys
+path, bin_dir = sys.argv[1:]
+json.dump([
+    {
+        "id": "antigravity",
+        "vendorFamily": "antigravity",
+        "name": "Antigravity",
+        "command": bin_dir + "/agy",
+        "args": ["acp"],
+        "cli": bin_dir + "/agy",
+        "env": {"CUSTOM_AGY_FLAG": "keep-agy", "PATH": "/custom/agy"},
+        "ownerExtra": {"keep": 1},
+    },
+    {
+        "id": "muse",
+        "vendorFamily": "muse",
+        "name": "Muse",
+        "command": bin_dir + "/muse",
+        "args": ["acp"],
+        "cli": bin_dir + "/muse",
+        "env": {"CUSTOM_MUSE_FLAG": "keep-muse", "XDG_CONFIG_HOME": "/custom/xdg"},
+    },
+    {
+        "id": "custom-ext",
+        "name": "Custom",
+        "command": "/bin/sh",
+        "args": [],
+        "env": {"KEEP": "yes"},
+    },
+], open(path, "w"))
+PY
+if ! env -u CODEX_HOME HOME="$fast_home" PATH="$fast_bin:/usr/bin:/bin" \
+  FAKE_FAIL_LIST=1 ASSEMBLY_WANT_PROVIDERS="antigravity,muse" \
+  bash "$here/../dotnet/scripts/agents-file.sh" "$fast_profile/adapters" "$fast_profile/agents.json" 2>"$fast_profile/err"; then
+  echo "FAIL fast-path builtin_cli env preservation failed: $(cat "$fast_profile/err")"; exit 1
+fi
+python3 -I - "$fast_profile/agents.json" "$fast_bin" <<'PY'
+import json, sys
+by_id = {agent["id"]: agent for agent in json.load(open(sys.argv[1]))}
+bin_dir = sys.argv[2]
+assert by_id["antigravity"]["env"] == {"CUSTOM_AGY_FLAG": "keep-agy", "PATH": "/custom/agy"}, by_id["antigravity"]
+assert by_id["antigravity"]["ownerExtra"] == {"keep": 1}, by_id["antigravity"]
+assert by_id["antigravity"]["command"] == bin_dir + "/agy" and by_id["antigravity"]["cli"] == bin_dir + "/agy", by_id["antigravity"]
+assert by_id["muse"]["env"] == {"CUSTOM_MUSE_FLAG": "keep-muse", "XDG_CONFIG_HOME": "/custom/xdg"}, by_id["muse"]
+assert by_id["muse"]["command"] == bin_dir + "/muse" and by_id["muse"]["cli"] == bin_dir + "/muse", by_id["muse"]
+assert by_id["custom-ext"]["env"] == {"KEEP": "yes"}, by_id["custom-ext"]
+PY
+echo "ok   fast-path preserves existing env and custom fields for antigravity and muse"
+
+# Bug 4C-2: ASSEMBLY_REPAIR_ONLY succeeds without KeyError on partial providers (claude-only without codex, or builtin_cli-only).
+partial_profile="$tmp/partial-repair-profile"
+mkdir -p "$partial_profile"
+claude_partial_entry=$(python3 -I - "$old/agents.json" <<'PY'
+import json, sys
+agents = {a["id"]: a for a in json.load(open(sys.argv[1]))}
+print(agents["claude"]["args"][0])
+PY
+)
+python3 -I - "$partial_profile/agents.json" "$tmp/bin/node" "$claude_partial_entry" <<'PY'
+import json, sys
+out_path, node_bin, claude_entry = sys.argv[1:]
+json.dump([
+    {"id": "claude", "vendorFamily": "claude", "name": "Claude Code", "command": node_bin, "args": [claude_entry], "env": {}},
+    {"id": "broken-custom", "name": "Custom", "command": node_bin, "args": ["/gone/custom/index.js"], "env": {}},
+], open(out_path, "w"))
+PY
+partial_before=$(sha256sum "$partial_profile/agents.json" | cut -d' ' -f1)
+if ! env -u CODEX_HOME HOME="$tmp/home" PATH="$tmp/bin:/usr/bin:/bin" \
+  FAKE_RELEASES_FILE="$tmp/releases.json" FAKE_ASSET_ROOT="$tmp/releases" \
+  FAKE_CURL_CALLS="$partial_profile/curl.jsonl" ASSEMBLY_REPAIR_ONLY=1 \
+  bash "$here/../dotnet/scripts/agents-file.sh" "$old/adapters" "$partial_profile/agents.json" 2>"$partial_profile/err"; then
+  echo "FAIL ASSEMBLY_REPAIR_ONLY failed on claude-only partial agents.json: $(cat "$partial_profile/err")"; exit 1
+fi
+[[ ! -e "$partial_profile/curl.jsonl" ]] || { echo "FAIL partial repair touched network"; exit 1; }
+[[ "$(sha256sum "$partial_profile/agents.json" | cut -d' ' -f1)" == "$partial_before" ]]
+if ! env -u CODEX_HOME HOME="$tmp/home" PATH="$fast_bin:$tmp/bin:/usr/bin:/bin" \
+  FAKE_FAIL_LIST=1 ASSEMBLY_REPAIR_ONLY=1 ASSEMBLY_WANT_PROVIDERS="antigravity,muse" \
+  bash "$here/../dotnet/scripts/agents-file.sh" "$fast_profile/adapters" "$fast_profile/agents.json" 2>"$fast_profile/repair.err"; then
+  echo "FAIL ASSEMBLY_REPAIR_ONLY failed on builtin_cli-only agents.json: $(cat "$fast_profile/repair.err")"; exit 1
+fi
+echo "ok   ASSEMBLY_REPAIR_ONLY handles partial provider configs without KeyError or network calls"

@@ -67,15 +67,12 @@ internal sealed partial class ProviderInstallerExecutor(
     {
         if (resetCustomPath)
         {
-            agentsFile.SetBuiltinCli(recipe.Id, recipe.CliBinaryName, ct);
+            agentsFile.SetBuiltinCli(recipe.Id, null, ct);
             loginEnv.Invalidate();
         }
 
         await loginEnv.RefreshAsync(ct);
         var detector = new LocalProviderDetector(loginEnv, agentsFile, launcher, home, owningHome, time, policyStore);
-
-        if (CheckPrerequisites(recipe) is { } prereqFailure)
-            return prereqFailure;
 
         var wantedClis = !string.IsNullOrWhiteSpace(targetVersionOverride)
             ? new Dictionary<string, string?>(StringComparer.Ordinal) { [recipe.Id] = targetVersionOverride }
@@ -87,6 +84,9 @@ internal sealed partial class ProviderInstallerExecutor(
                       (preCheck.CliStatus == "missing" || forceRepair || (updateOutdated && preCheck.CliStatus == "outdated"));
         var needAdapter = component is "all" or "adapter" or "missing" &&
                           (preCheck.AdapterStatus is "missing" || forceRepair || (updateOutdated && preCheck.AdapterStatus == "outdated"));
+
+        if (CheckPrerequisites(recipe, needNode, needCli, needAdapter, forceRepair, preCheck, adapterTagOverride) is { } prereqFailure)
+            return prereqFailure;
 
         var stepCount = 1 + (needNode ? 1 : 0) + (needCli ? 1 : 0) + (needAdapter ? 1 : 0);
         var stepIndex = 1;
@@ -280,10 +280,37 @@ internal sealed partial class ProviderInstallerExecutor(
         var localBin = Path.Combine(owningHome, ".local", "bin");
         Directory.CreateDirectory(localBin);
 
-        var shellPath = CliCommand.Resolve(recipe.InstallShell, recipe.InstallShell, env)
-            ?? $"/bin/{recipe.InstallShell}";
-        var cmd = $"set -eu; curl -fsSL --connect-timeout 15 --max-time 300 {Quote(recipe.InstallScriptUrl)} | {Quote(shellPath)}";
-        await RunGroupCommandAsync("/bin/sh", ["-c", cmd], owningHome, env, onLine, CliCommand.InstallTimeout, ct);
+        var shellPath = CliCommand.Resolve(recipe.InstallShell, recipe.InstallShell, env);
+        var curlPath = CliCommand.Resolve("curl", "curl", env);
+        var npmPath = !string.IsNullOrEmpty(recipe.NpmPackage) ? CliCommand.Resolve("npm", "npm", env) : null;
+
+        if (shellPath is not null && curlPath is not null)
+        {
+            try
+            {
+                var cmd = $"set -eu; tmp=$(mktemp); trap 'rm -f \"$tmp\"' EXIT; {Quote(curlPath)} -fsSL --connect-timeout 15 --max-time 300 {Quote(recipe.InstallScriptUrl)} -o \"$tmp\"; {Quote(shellPath)} \"$tmp\"";
+                await RunGroupCommandAsync("/bin/sh", ["-c", cmd], owningHome, env, onLine, CliCommand.InstallTimeout, ct);
+                return;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (CallFailed) when (npmPath is not null)
+            {
+                // Fall back to npm global install below when upstream install script fails and npm is available.
+            }
+        }
+
+        if (npmPath is not null && !string.IsNullOrEmpty(recipe.NpmPackage))
+        {
+            onLine($"Installing {recipe.Name} via npm…");
+            await RunGroupCommandAsync(npmPath, ["install", "--global", "--no-audit", "--no-fund", recipe.NpmPackage],
+                owningHome, env, onLine, CliCommand.InstallTimeout, ct);
+            return;
+        }
+
+        throw new CallFailed($"Missing curl or {recipe.InstallShell} to install {recipe.Name}.", "prereq_missing");
     }
 
     internal static string? ResolveAgentsScript(string? explicitOverride = null, string? checkout = null, string? baseDirectory = null, string? currentDirectory = null)
@@ -451,26 +478,87 @@ internal sealed partial class ProviderInstallerExecutor(
         }
     }
 
-    private Outcome? CheckPrerequisites(BuiltinProviderRecipe recipe)
+    private Outcome? CheckPrerequisites(
+        BuiltinProviderRecipe recipe,
+        bool needNode,
+        bool needCli,
+        bool needAdapter,
+        bool forceRepair,
+        ProviderDetectionDto preCheck,
+        string? adapterTagOverride) =>
+        EvaluatePrerequisites(recipe, needNode, needCli, needAdapter, forceRepair, preCheck, adapterTagOverride, loginEnv.EnvironmentOverlay());
+
+    internal Outcome? EvaluatePrerequisites(
+        BuiltinProviderRecipe recipe,
+        bool needNode,
+        bool needCli,
+        bool needAdapter,
+        bool forceRepair,
+        ProviderDetectionDto preCheck,
+        string? adapterTagOverride,
+        IReadOnlyDictionary<string, string> env)
     {
-        var env = loginEnv.EnvironmentOverlay();
-        var required = new HashSet<string>(StringComparer.Ordinal) { "curl", "tar", "python3", recipe.InstallShell };
+        var required = new HashSet<string>(StringComparer.Ordinal);
+
+        if (needNode)
+            required.Add("tar");
+
+        if (needCli)
+        {
+            if (preCheck.CliStatus is "installed" or "outdated" && preCheck.Manager == "homebrew" && !forceRepair)
+            {
+                // Managed externally; InstallAsync will immediately return external_managed without running tools.
+            }
+            else if (preCheck.CliStatus == "outdated" && !forceRepair)
+            {
+                if (preCheck.Manager is "npm" or "pnpm")
+                    required.Add(preCheck.Manager);
+            }
+            else
+            {
+                var hasNpmFallback = !string.IsNullOrEmpty(recipe.NpmPackage) && CliCommand.Resolve("npm", "npm", env) is not null;
+                if (!hasNpmFallback)
+                {
+                    required.Add("curl");
+                    required.Add(recipe.InstallShell);
+                }
+            }
+        }
+
+        if (needAdapter && recipe.HasExternalAdapter)
+        {
+            required.Add("bash");
+            required.Add("python3");
+            required.Add("tar");
+            var platform = (OperatingSystem.IsMacOS() ? "darwin" : "linux") + "-" +
+                           (RuntimeInformation.OSArchitecture == Architecture.Arm64 ? "arm64" : "x64");
+            if (FindLocalAssetsDirectory(localAssetsDir, platform) is null &&
+                string.IsNullOrEmpty(adapterTagOverride) &&
+                !TryReadActiveValidatedBundle(Path.Combine(home, "adapters"), platform, out _, out _))
+            {
+                required.Add("curl");
+            }
+        }
+
         var missing = required.Where(tool => CliCommand.Resolve(tool, tool, env) is null).Order(StringComparer.Ordinal).ToArray();
         if (missing.Length > 0)
             return new(false, false, null, null, "prereq_missing",
                 $"Missing required install tool(s): {string.Join(", ", missing)}.", "install_prereqs", BuildPrereqCommand(missing));
 
-        try
+        if (needNode || needCli || needAdapter)
         {
-            Directory.CreateDirectory(home);
-            var probe = Path.Combine(home, $".write-probe-{Guid.NewGuid():N}");
-            File.WriteAllBytes(probe, []);
-            File.Delete(probe);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return new(false, false, null, null, "permission_denied",
-                $"Assembly home directory {home} is not writable ({ex.Message}).", "check_permissions");
+            try
+            {
+                Directory.CreateDirectory(home);
+                var probe = Path.Combine(home, $".write-probe-{Guid.NewGuid():N}");
+                File.WriteAllBytes(probe, []);
+                File.Delete(probe);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return new(false, false, null, null, "permission_denied",
+                    $"Assembly home directory {home} is not writable ({ex.Message}).", "check_permissions");
+            }
         }
         return null;
     }

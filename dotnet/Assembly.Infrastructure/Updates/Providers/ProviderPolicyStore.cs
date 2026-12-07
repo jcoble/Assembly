@@ -131,6 +131,24 @@ internal sealed class ProviderPolicyStore(PreferenceStore preferences, IAtomicWr
         }
     }
 
+    internal void SetDisabled(string provider, bool disabled)
+    {
+        lock (_gate)
+        {
+            var list = ReadStringList(DisabledKey);
+            if (disabled)
+            {
+                if (!list.Contains(provider, StringComparer.Ordinal))
+                    list.Add(provider);
+            }
+            else
+            {
+                list.RemoveAll(id => string.Equals(id, provider, StringComparison.Ordinal));
+            }
+            WriteJson(DisabledKey, JsonSerializer.SerializeToElement(list, ProviderOpsJson.Default.ListString));
+        }
+    }
+
     internal void SetHold(string machine, string provider, bool held)
     {
         lock (_gate)
@@ -182,6 +200,23 @@ internal sealed class ProviderPolicyStore(PreferenceStore preferences, IAtomicWr
         }
     }
 
+    internal void ClearCliOwnershipForMachine(string machine)
+    {
+        if (string.IsNullOrEmpty(machine)) return;
+        lock (_gate)
+        {
+            var map = ReadOwnershipMap();
+            var keysToRemove = map.Keys
+                .Where(k => k.LastIndexOf(':') is > 0 and var colon &&
+                            string.Equals(k[..colon], machine, StringComparison.Ordinal))
+                .ToArray();
+            if (keysToRemove.Length == 0) return;
+            foreach (var key in keysToRemove)
+                map.Remove(key);
+            WriteJson(CliOwnershipKey, JsonSerializer.SerializeToElement(map, ProviderOpsJson.Default.DictionaryStringCliOwnershipRecord));
+        }
+    }
+
     internal CliOwnershipRecord? GetCliOwnership(string machine, string provider)
     {
         lock (_gate)
@@ -196,9 +231,35 @@ internal sealed class ProviderPolicyStore(PreferenceStore preferences, IAtomicWr
         if (string.IsNullOrWhiteSpace(raw)) return [];
         try
         {
-            return JsonSerializer.Deserialize(raw, ProviderOpsJson.Default.ListString) ?? [];
+            using var doc = JsonDocument.Parse(raw);
+            if (doc.RootElement.ValueKind == JsonValueKind.Array)
+            {
+                var items = new List<string>();
+                foreach (var element in doc.RootElement.EnumerateArray())
+                {
+                    if (element.ValueKind == JsonValueKind.String && element.GetString() is { } s)
+                    {
+                        var trimmed = s.Trim();
+                        if (trimmed.Length > 0 && !items.Contains(trimmed, StringComparer.Ordinal))
+                            items.Add(trimmed);
+                    }
+                }
+                return items;
+            }
+            if (doc.RootElement.ValueKind == JsonValueKind.String)
+            {
+                var csv = doc.RootElement.GetString();
+                if (string.IsNullOrWhiteSpace(csv)) return [];
+                return [.. csv.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .Distinct(StringComparer.Ordinal)];
+            }
+            return [];
         }
-        catch (JsonException) { return []; }
+        catch (JsonException)
+        {
+            return [.. raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Distinct(StringComparer.Ordinal)];
+        }
     }
 
     private Dictionary<string, List<string>> ReadDictionaryList(string key)

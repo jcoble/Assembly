@@ -432,6 +432,36 @@ internal sealed partial class UsProxyCoordinator : IAsyncDisposable
             LastErrorCode: err.Code);
     }
 
+    /// <summary>Tears down active leases and clears persisted US proxy preferences for a retired/uninstalled remote machine.</summary>
+    public async Task ClearMachineAsync(string routeName, string? engineMachine, CancellationToken ct)
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+        await _gate.WaitAsync(ct);
+        try
+        {
+            var activeKeys = _active
+                .Where(pair => string.Equals(pair.Value.RouteName, routeName, StringComparison.Ordinal) ||
+                               (!string.IsNullOrEmpty(engineMachine) && string.Equals(pair.Key.EngineMachine, engineMachine, StringComparison.Ordinal)))
+                .Select(pair => pair.Key)
+                .ToList();
+            foreach (var key in activeKeys)
+                await TeardownLeaseLockedAsync(key, notifyRemote: false, ct);
+
+            var errorKeys = _errors.Keys
+                .Where(k => string.Equals(k.EngineMachine, routeName, StringComparison.Ordinal) ||
+                            (!string.IsNullOrEmpty(engineMachine) && string.Equals(k.EngineMachine, engineMachine, StringComparison.Ordinal)))
+                .ToList();
+            foreach (var key in errorKeys)
+                _errors.Remove(key);
+
+            RemoveMachinePreferencesLocked(routeName, engineMachine);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;

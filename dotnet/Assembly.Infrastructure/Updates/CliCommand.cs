@@ -77,7 +77,7 @@ internal sealed class CliCommand(TimeProvider time)
             var files = new List<CliFile> { executableFile };
 
             // 1. Homebrew detection (Mac/Linuxbrew Cellar/Caskroom/prefix) takes precedence over npm guessing.
-            if (recipe.SupportsHomebrew && IsHomebrewBinary(executableFile))
+            if (recipe.SupportsHomebrew && IsHomebrewBinary(executableFile, environment))
             {
                 var installedBrew = new CliInstalled(version, "homebrew", "homebrew", files);
                 await RequireUnchangedAsync(installedBrew, stop.Token);
@@ -242,15 +242,19 @@ internal sealed class CliCommand(TimeProvider time)
         {
             var resolved = RealPath(executablePath);
             var file = new CliFile(executablePath, resolved, "");
-            if (recipe.SupportsHomebrew && IsHomebrewBinary(file)) return "homebrew";
+            if (recipe.SupportsHomebrew && IsHomebrewBinary(file, environment)) return "homebrew";
             if (IsStandaloneBinary(recipe, file)) return recipe.NativeManagerName;
-            if (!string.IsNullOrEmpty(recipe.NpmPackage) && IsPnpmBinary(file, environment) && Resolve("pnpm", "pnpm", environment) is not null)
-                return "pnpm";
-            if (!string.IsNullOrEmpty(recipe.NpmPackage) && Resolve("npm", "npm", environment) is { } npm)
+            if (!string.IsNullOrEmpty(recipe.NpmPackage))
             {
+                if (IsPnpmBinary(file, environment)) return "pnpm";
+                if (IsVoltaBinary(file, environment)) return "volta";
+                if (IsNvmBinary(file, environment)) return "nvm";
+                var normPath = executablePath.Replace('\\', '/');
                 var normResolved = resolved.Replace('\\', '/');
-                if (normResolved.Contains("/" + recipe.NpmPackage + "/", StringComparison.Ordinal) ||
-                    normResolved.Contains("/node_modules/", StringComparison.Ordinal))
+                if (!normPath.Contains("/node_modules/.bin/", StringComparison.Ordinal) &&
+                    !normResolved.Contains("/node_modules/.bin/", StringComparison.Ordinal) &&
+                    Resolve("npm", "npm", environment) is not null &&
+                    normResolved.Contains("/node_modules/" + recipe.NpmPackage + "/", StringComparison.Ordinal))
                     return "npm";
             }
             return "unknown";
@@ -277,16 +281,21 @@ internal sealed class CliCommand(TimeProvider time)
         return copy;
     }
 
-    private static bool IsHomebrewBinary(CliFile file)
+    private static bool IsHomebrewBinary(CliFile file, IReadOnlyDictionary<string, string> environment)
     {
         var path = file.Path.Replace('\\', '/');
         var resolved = file.Resolved.Replace('\\', '/');
-        return resolved.Contains("/Cellar/", StringComparison.Ordinal)
-            || resolved.Contains("/Caskroom/", StringComparison.Ordinal)
-            || resolved.StartsWith("/opt/homebrew/", StringComparison.Ordinal)
-            || resolved.StartsWith("/home/linuxbrew/", StringComparison.Ordinal)
-            || path.StartsWith("/opt/homebrew/", StringComparison.Ordinal)
-            || path.StartsWith("/home/linuxbrew/", StringComparison.Ordinal);
+        if (resolved.Contains("/Cellar/", StringComparison.Ordinal) || resolved.Contains("/Caskroom/", StringComparison.Ordinal))
+            return true;
+        // Global npm packages under Homebrew Node resolve into <prefix>/lib/node_modules/<pkg>, not /Cellar/ or /Caskroom/.
+        if (resolved.Contains("/node_modules/", StringComparison.Ordinal))
+            return false;
+        if (resolved.StartsWith("/opt/homebrew/", StringComparison.Ordinal) ||
+            resolved.StartsWith("/home/linuxbrew/", StringComparison.Ordinal) ||
+            path.StartsWith("/opt/homebrew/", StringComparison.Ordinal) ||
+            path.StartsWith("/home/linuxbrew/", StringComparison.Ordinal))
+            return true;
+        return MatchesEnvPrefix(path, resolved, environment, "HOMEBREW_PREFIX");
     }
 
     private static bool IsStandaloneBinary(BuiltinProviderRecipe recipe, CliFile file)
@@ -296,21 +305,28 @@ internal sealed class CliCommand(TimeProvider time)
         return recipe.StandalonePathMarkers.Any(marker => MatchesPathMarker(path, marker) || MatchesPathMarker(resolved, marker));
     }
 
-    private static bool IsPnpmBinary(CliFile file, IReadOnlyDictionary<string, string> environment)
+    private static bool IsPnpmBinary(CliFile file, IReadOnlyDictionary<string, string> environment) =>
+        MatchesManagerPath(file, environment, "PNPM_HOME", ["/Library/pnpm/", "/.local/share/pnpm/", "/pnpm/global/", "/pnpm/store/", "/.pnpm/"]);
+
+    private static bool IsVoltaBinary(CliFile file, IReadOnlyDictionary<string, string> environment) =>
+        MatchesManagerPath(file, environment, "VOLTA_HOME", ["/.volta/"]);
+
+    private static bool IsNvmBinary(CliFile file, IReadOnlyDictionary<string, string> environment) =>
+        MatchesManagerPath(file, environment, "NVM_DIR", ["/.nvm/"]);
+
+    private static bool MatchesManagerPath(CliFile file, IReadOnlyDictionary<string, string> environment, string envVar, string[] markers)
     {
         var path = file.Path.Replace('\\', '/');
         var resolved = file.Resolved.Replace('\\', '/');
-        if (environment.TryGetValue("PNPM_HOME", out var pnpmHome) && !string.IsNullOrWhiteSpace(pnpmHome))
-        {
-            var normHome = pnpmHome.Replace('\\', '/').TrimEnd('/') + "/";
-            if (path.StartsWith(normHome, StringComparison.Ordinal) || resolved.StartsWith(normHome, StringComparison.Ordinal))
-                return true;
-        }
-        return path.Contains("/Library/pnpm/", StringComparison.Ordinal)
-            || resolved.Contains("/Library/pnpm/", StringComparison.Ordinal)
-            || path.Contains("/.local/share/pnpm/", StringComparison.Ordinal)
-            || resolved.Contains("/.local/share/pnpm/", StringComparison.Ordinal)
-            || resolved.Contains("/pnpm/global/", StringComparison.Ordinal);
+        if (MatchesEnvPrefix(path, resolved, environment, envVar)) return true;
+        return markers.Any(m => path.Contains(m, StringComparison.Ordinal) || resolved.Contains(m, StringComparison.Ordinal));
+    }
+
+    private static bool MatchesEnvPrefix(string path, string resolved, IReadOnlyDictionary<string, string> environment, string envVar)
+    {
+        if (!environment.TryGetValue(envVar, out var value) || string.IsNullOrWhiteSpace(value)) return false;
+        var normPrefix = value.Replace('\\', '/').TrimEnd('/') + "/";
+        return path.StartsWith(normPrefix, StringComparison.Ordinal) || resolved.StartsWith(normPrefix, StringComparison.Ordinal);
     }
 
     private static bool MatchesPathMarker(string normalizedPath, string marker) =>

@@ -132,7 +132,7 @@ public sealed partial class AgentsFile
         return revision;
     }
 
-    /// <summary>Updates or clears the explicit <c>cli</c> field on an existing built-in entry atomically.</summary>
+    /// <summary>Updates or clears the explicit <c>cli</c> field (and <c>command</c> for direct-CLI built-ins) atomically.</summary>
     public string SetBuiltinCli(string providerId, string? cliPath, CancellationToken ct = default)
     {
         RequireOwner();
@@ -147,12 +147,22 @@ public sealed partial class AgentsFile
             var (document, current) = ReadCurrent();
             var obj = document.OfType<JsonObject>().FirstOrDefault(node => node["id"]?.GetValue<string>() == providerId);
             if (obj is null) return current.Revision;
+            var descriptor = current.Agents.FirstOrDefault(agent => agent.Id == providerId);
+            var vendorFamily = descriptor?.VendorFamily ?? obj["vendorFamily"]?.GetValue<string>() ?? providerId;
+            var usesDirectCommand = AccountContext.UsesDirectCliCommand(vendorFamily);
             var normalizedCli = string.IsNullOrWhiteSpace(cliPath) ? null : cliPath;
             var existingCli = obj["cli"]?.GetValue<string>();
-            if (string.Equals(existingCli, normalizedCli, StringComparison.Ordinal))
+            var existingCommand = obj["command"]?.GetValue<string>();
+            var targetCommand = usesDirectCommand
+                ? normalizedCli ?? ResolveDefaultDirectCliCommand(descriptor, vendorFamily)
+                : existingCommand;
+            if (string.Equals(existingCli, normalizedCli, StringComparison.Ordinal) &&
+                (!usesDirectCommand || string.Equals(existingCommand, targetCommand, StringComparison.Ordinal)))
                 return current.Revision;
             if (normalizedCli is null) obj.Remove("cli");
             else obj["cli"] = normalizedCli;
+            if (usesDirectCommand && !string.IsNullOrEmpty(targetCommand))
+                obj["command"] = targetCommand;
 
             var bytes = Encoding.UTF8.GetBytes(document.ToJsonString() + "\n");
             var replacement = Parse(bytes);
@@ -163,5 +173,23 @@ public sealed partial class AgentsFile
         }
         if (changed) NotifyReloaded(revision);
         return revision;
+    }
+
+    private static string ResolveDefaultDirectCliCommand(AgentDescriptor? descriptor, string? vendorFamily)
+    {
+        var fallback = AccountContext.DefaultCliExecutable(vendorFamily) ?? descriptor?.Command ?? "";
+        if (string.IsNullOrEmpty(fallback)) return "";
+        var probe = descriptor ?? new AgentDescriptor(vendorFamily ?? "", vendorFamily ?? "", fallback, ["acp"], null, VendorFamily: vendorFamily);
+        var env = ConfigTargetIdentity.EnvironmentOf(probe);
+        if (Updates.CliCommand.Resolve(fallback, fallback, env) is { } resolved)
+            return resolved;
+        if (env.TryGetValue(OperatingSystem.IsWindows() ? "USERPROFILE" : "HOME", out var userHome) &&
+            !string.IsNullOrWhiteSpace(userHome) && System.IO.Path.IsPathFullyQualified(userHome))
+        {
+            var localCandidate = System.IO.Path.Combine(userHome, ".local", "bin", fallback);
+            if (Updates.CliCommand.Resolve(localCandidate, fallback, env) is { } resolvedLocal)
+                return resolvedLocal;
+        }
+        return fallback;
     }
 }

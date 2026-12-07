@@ -9,6 +9,8 @@ using Assembly.Application.Common.Calls;
 using Assembly.Application.Common.Topics;
 using Assembly.Application.Features.Agents;
 
+using Assembly.Infrastructure.Updates;
+
 namespace Assembly.Infrastructure.Agents;
 
 /// <summary>The actual descriptor file and its live catalogue. All descriptor writers share its permanent .lock sidecar.</summary>
@@ -123,6 +125,8 @@ public sealed partial class AgentsFile : IReadOnlyList<AgentDescriptor>
             {
                 if (settings.BinaryPath is null) entry.Remove("cli");
                 else entry["cli"] = settings.BinaryPath;
+                if (AccountContext.UsesDirectCliCommand(agent.VendorFamily))
+                    entry["command"] = settings.BinaryPath ?? ResolveDefaultDirectCliCommand(agent, agent.VendorFamily);
             }
             var variable = AccountContext.ConfigHomeVariable(agent.VendorFamily);
             if (variable is null)
@@ -157,7 +161,7 @@ public sealed partial class AgentsFile : IReadOnlyList<AgentDescriptor>
         if (settings is null || settings.LaunchArguments is null || settings.LaunchArguments.Any(value => value is null))
             throw Refusal("runtime_settings_invalid");
         if (settings.BinaryPath != agent.Cli &&
-            (AccountContext.ExecutableVariable(agent.VendorFamily) is null || settings.BinaryPath is { Length: 0 }))
+            (!AccountContext.SupportsBinaryOverride(agent.VendorFamily) || settings.BinaryPath is { Length: 0 }))
             throw Refusal("runtime_binary_unsupported");
         if (!(agent.CliArgs ?? []).SequenceEqual(settings.LaunchArguments)) throw Refusal("runtime_arguments_unsupported");
         if (settings.ShadowHome != agent.ShadowHome) throw Refusal("runtime_shadow_unsupported");

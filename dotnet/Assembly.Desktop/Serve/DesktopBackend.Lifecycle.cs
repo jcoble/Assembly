@@ -186,7 +186,8 @@ public sealed partial class DesktopBackend
         TextWriter log,
         string home,
         string owningHome,
-        Func<(int Runs, int Terminals)> localActivityCounts)
+        Func<(int Runs, int Terminals)> localActivityCounts,
+        Func<string, string?, CancellationToken, Task>? clearUsProxyAsync = null)
     {
         var opsStore = new ProviderOpsStore(topics, TimeProvider.System);
         var safety = new ProviderSafetyService(
@@ -271,7 +272,8 @@ public sealed partial class DesktopBackend
 
         var remoteHostUninstall = new RemoteHostUninstallService(
             db, profiles, connections, remoteReleaseInstall, safety, policyStore, TimeProvider.System,
-            (machineName, sids, ct) => StopSessionsAsync(machineName, sids, ct));
+            (machineName, sids, ct) => StopSessionsAsync(machineName, sids, ct),
+            clearUsProxyAsync);
 
         var provisioning = new ProviderProvisioningService(
             policyStore,
@@ -369,10 +371,17 @@ public sealed partial class DesktopBackend
                     {
                         if (agentsFile is null) return "local_update_unavailable";
                         var exec = new ProviderInstallerExecutor(loginEnv, agentsFile, launcher, home, owningHome, cliHttp, TimeProvider.System,
-                            registry.PinnedAdapterPaths, () => policyStore.ReadEffectiveProvisionedCsvForMachine("local"), releaseFeed);
+                            registry.PinnedAdapterPaths, () => policyStore.ReadEffectiveProvisionedCsvForMachine("local"), releaseFeed, policyStore: policyStore);
                         var res = await exec.InstallAsync(recipe, "local", "cli", false, true, false, null, null, targetVersion,
                             policyStore.ReadEffectiveProvisionedCsvForMachine("local"), _ => { }, ct);
-                        return res.Succeeded ? null : (res.ErrorCode ?? res.ErrorDetail ?? "update_failed");
+                        if (!res.Succeeded)
+                            return res.ErrorCode == "external_managed" && res.CliManager == "homebrew"
+                                ? "homebrew"
+                                : res.ErrorCode ?? res.ErrorDetail ?? "update_failed";
+                        var updatedOwn = ProviderProvisioningService.ResolveCliOwnershipAfterSuccess(
+                            policyStore.GetCliOwnership("local", recipe.Id), res.CliInstalledByAssembly, res.CliPath, res.CliManager);
+                        policyStore.SetCliOwnership("local", recipe.Id, updatedOwn.InstalledByAssembly, updatedOwn.Path, updatedOwn.Manager);
+                        return null;
                     }
                     if (connections.ByName(machineName) is { } remoteMachine)
                     {
@@ -384,8 +393,13 @@ public sealed partial class DesktopBackend
                         if (reply is { Succeeded: true })
                         {
                             connections.RefreshCliLocator(machineName);
+                            var updatedOwn = ProviderProvisioningService.ResolveCliOwnershipAfterSuccess(
+                                policyStore.GetCliOwnership(machineName, recipe.Id), reply.CliInstalledByAssembly, reply.CliPath, reply.CliManager);
+                            policyStore.SetCliOwnership(machineName, recipe.Id, updatedOwn.InstalledByAssembly, updatedOwn.Path, updatedOwn.Manager);
                             return null;
                         }
+                        if (reply?.ErrorCode == "external_managed" && reply.CliManager == "homebrew")
+                            return "homebrew";
                         return reply?.ErrorCode ?? reply?.ErrorDetail ?? "update_failed";
                     }
                     return "disconnected";

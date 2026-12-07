@@ -7,12 +7,14 @@ namespace Assembly.Remote.Cli;
 /// <summary>A fixed update helper. The private capture filename is supplied only by the owning installation binding.</summary>
 internal static class CliUpdateRun
 {
+    internal static readonly TimeSpan UpdateTimeout = CliCommand.InstallTimeout;
+
     internal static async Task<int> MainAsync(IReadOnlyList<string> args)
     {
         if (args is not ["--capture", var captureFile] || !Path.IsPathFullyQualified(captureFile)) return 2;
         try
         {
-            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(28));
+            using var deadline = new CancellationTokenSource(UpdateTimeout);
             var bytes = await CliReadRun.ReadInput(deadline, request: true);
             var request = JsonSerializer.Deserialize(bytes, RemoteCliJson.Default.RemoteCliUpdateRequest);
             if (request is null) return 2;

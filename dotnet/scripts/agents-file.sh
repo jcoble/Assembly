@@ -102,26 +102,31 @@ import json, os, sys
 agents = {agent["id"]: agent for agent in json.load(open(sys.argv[1], encoding="utf-8"))}
 want_env = os.environ.get("ASSEMBLY_WANT_PROVIDERS")
 if want_env is None:
+    if not any(name in agents for name in ("claude", "codex", "antigravity", "muse")):
+        sys.exit(1)
     for name in ("claude", "codex"):
-        command, entry = agents[name]["command"], agents[name]["args"][0]
+        agent = agents.get(name)
+        if agent is None: continue
+        command, entry = agent.get("command", ""), (agent.get("args") or [""])[0]
         if not os.path.isfile(entry) or (os.path.isabs(command) and not os.path.exists(command)): sys.exit(1)
     if os.environ.get("ASSEMBLY_ANTIGRAVITY"):
         agy = agents.get("antigravity")
-        if not agy or not os.path.exists(agy.get("command", "")): sys.exit(1)
+        if agy is not None and not os.path.exists(agy.get("command", "")): sys.exit(1)
     if os.environ.get("ASSEMBLY_MUSE"):
         muse = agents.get("muse")
-        if not muse or not os.path.exists(muse.get("command", "")): sys.exit(1)
+        if muse is not None and not os.path.exists(muse.get("command", "")): sys.exit(1)
 else:
     for name in ("claude", "codex"):
-        if name in agents:
-            command, entry = agents[name]["command"], agents[name]["args"][0]
+        agent = agents.get(name)
+        if agent is not None:
+            command, entry = agent.get("command", ""), (agent.get("args") or [""])[0]
             if not os.path.isfile(entry) or (os.path.isabs(command) and not os.path.exists(command)): sys.exit(1)
     if "antigravity" in agents:
-        agy = agents["antigravity"]
-        if not os.path.exists(agy.get("command", "")): sys.exit(1)
+        agy = agents.get("antigravity")
+        if not agy or not os.path.exists(agy.get("command", "")): sys.exit(1)
     if "muse" in agents:
-        muse = agents["muse"]
-        if not os.path.exists(muse.get("command", "")): sys.exit(1)
+        muse = agents.get("muse")
+        if not muse or not os.path.exists(muse.get("command", "")): sys.exit(1)
 PY
 then
   exit 0
@@ -156,8 +161,9 @@ try:
         original = None
     revision = hashlib.sha256(original).hexdigest() if original is not None else None
     current = json.loads(original) if original is not None else []
-    if not isinstance(current, list): raise ValueError("invalid current agents file")
-    prior_ids = {a["id"] for a in current if isinstance(a, dict) and isinstance(a.get("id"), str)}
+    if not isinstance(current, list) or any(not isinstance(a, dict) or not isinstance(a.get("id"), str) for a in current):
+        raise ValueError("invalid current agents file")
+    prior_ids = {a["id"] for a in current}
     effective = prior_ids | want
     if "claude" in effective or "codex" in effective:
         sys.exit(42)
@@ -165,15 +171,27 @@ try:
     for bid, bname, benv in (("antigravity", "Antigravity", "ASSEMBLY_ANTIGRAVITY"), ("muse", "Muse", "ASSEMBLY_MUSE")):
         if bid in effective:
             old = next((a for a in current if a.get("id") == bid), None)
-            bcli = os.environ.get(benv) or (old.get("cli") if old else None) or (old.get("command") if old else None)
+            old_cli = old.get("cli") if old else None
+            old_cmd = old.get("command") if old else None
+            if os.environ.get("ASSEMBLY_MANAGED_CLIS") == "1":
+                bcli = os.environ.get(benv)
+                if not bcli:
+                    raise ValueError("managed provider CLI is unavailable")
+            else:
+                bcli = old_cli or os.environ.get(benv) or old_cmd
             if bcli:
-                entry = {"id": bid, "vendorFamily": bid, "name": bname, "command": bcli, "args": ["acp"], "env": {}, "cli": bcli}
+                old_env = old.get("env") if old else None
+                if old_env is None: old_env = {}
+                if not isinstance(old_env, dict): raise ValueError("invalid configured provider environment")
+                entry = {"id": bid, "vendorFamily": bid, "name": bname, "command": bcli, "args": ["acp"], "env": dict(old_env), "cli": bcli}
                 if old:
                     for k, v in old.items():
-                        if k not in {"id", "vendorFamily", "name", "command", "args", "env"}:
+                        if k not in {"id", "vendorFamily", "name", "command", "args", "env", "cli"}:
                             entry[k] = v
+                    if old_cli is None and not os.environ.get(benv):
+                        entry.pop("cli", None)
                 generated[bid] = entry
-    agents = [generated.get(a.get("id"), a) for a in current if a.get("id") not in ("antigravity", "muse") or a.get("id") in generated]
+    agents = [generated.get(a["id"], a) for a in current]
     for k, v in generated.items():
         if k not in prior_ids:
             agents.append(v)
@@ -615,6 +633,12 @@ try:
             cli = os.environ.get(f"ASSEMBLY_{agent['id'].upper()}")
             if not cli: raise ValueError("managed provider CLI is unavailable")
             agent["cli"] = cli
+            if agent["id"] in ("antigravity", "muse"):
+                agent["command"] = cli
+    else:
+        for agent in generated:
+            if agent["id"] in ("antigravity", "muse") and agent.get("cli"):
+                agent["command"] = agent["cli"]
     generated_by_id = {a["id"]: a for a in generated}
     agents = [generated_by_id.get(a["id"], a) for a in current]
     agents.extend(a for a in generated if a["id"] not in prior)

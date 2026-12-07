@@ -35,34 +35,52 @@ internal sealed class ProviderUninstaller(
         {
             await loginEnv.RefreshAsync(ct);
             var env = loginEnv.EnvironmentOverlay();
+            var existingDescriptor = agentsFile.FirstOrDefault(a => a.Id == recipe.Id && !a.IsCustom);
             var detector = new LocalProviderDetector(loginEnv, agentsFile, launcher, home, owningHome, time);
             var detected = (await detector.DetectAllAsync(machineKey, refreshEnvironment: false, targetProvider: recipe.Id, ct: ct))[0];
 
             var removingAdapter = component is not "cli";
             var removingCli = component is not "adapter";
+            var canonicalHome = AgentsFile.CanonicalPath(owningHome);
+
+            var canRemoveCli = false;
+            if (removingCli && detected.CliPath is { } cliPath)
+            {
+                var ownedByAssembly = cliInstalledByAssembly || detected.CliInstalledByAssembly == true;
+                canRemoveCli = detected.Manager switch
+                {
+                    "homebrew" or "npm" or "pnpm" => removePreexistingCli,
+                    _ => ownedByAssembly || removePreexistingCli
+                };
+                if (canRemoveCli)
+                    PreflightCliRemoval(recipe, cliPath, detected.Manager, env, canonicalHome);
+            }
+
+            if (wipeConfigAndAuth)
+                await RunCliLogoutAsync(recipe, existingDescriptor, detected.CliPath, env, ct);
+
+            var cliRemoved = false;
+            if (canRemoveCli && detected.CliPath is { } cliPathToRemove)
+            {
+                await RemoveCliAsync(recipe, cliPathToRemove, detected.Manager, env, canonicalHome, ct);
+                cliRemoved = true;
+            }
 
             if (removingAdapter && agentsFile.Any(a => a.Id == recipe.Id && !a.IsCustom))
             {
                 agentsFile.RemoveBuiltin(recipe.Id, ct);
                 GarbageCollectUnreferencedBundles();
             }
-
-            if (removingCli && detected.CliPath is { } cliPath)
+            else if (removingCli && !removingAdapter && existingDescriptor is not null)
             {
-                var ownedByAssembly = cliInstalledByAssembly || detected.CliInstalledByAssembly == true;
-                var manager = detected.Manager;
-                var canRemoveCli = manager switch
-                {
-                    "homebrew" or "npm" => removePreexistingCli,
-                    _ => ownedByAssembly || removePreexistingCli
-                };
-
-                if (canRemoveCli)
-                    await RemoveCliAsync(recipe, cliPath, manager, env, ct);
+                if (!recipe.HasExternalAdapter && (cliRemoved || detected.CliPath is null))
+                    agentsFile.RemoveBuiltin(recipe.Id, ct);
+                else if (cliRemoved)
+                    agentsFile.SetBuiltinCli(recipe.Id, null, ct);
             }
 
             if (wipeConfigAndAuth)
-                WipeSafeTokenFiles(recipe);
+                WipeSafeTokenFiles(recipe, existingDescriptor?.Env);
 
             await loginEnv.RefreshAsync(ct);
             return new Result(true);
@@ -142,11 +160,41 @@ internal sealed class ProviderUninstaller(
         catch (UnauthorizedAccessException) { }
     }
 
+    private void PreflightCliRemoval(
+        BuiltinProviderRecipe recipe,
+        string cliPath,
+        string? manager,
+        IReadOnlyDictionary<string, string> env,
+        string canonicalHome)
+    {
+        if (manager == "homebrew" && recipe.SupportsHomebrew && !string.IsNullOrEmpty(recipe.HomebrewCask))
+        {
+            if (CliCommand.Resolve("brew", "brew", env) is null)
+                throw new CallFailed("Homebrew was not found on PATH.", "prereq_missing");
+            return;
+        }
+        if (manager == "pnpm" && !string.IsNullOrEmpty(recipe.NpmPackage))
+        {
+            if (CliCommand.Resolve("pnpm", "pnpm", env) is null)
+                throw new CallFailed("pnpm was not found on PATH.", "prereq_missing");
+            return;
+        }
+        if (manager == "npm" && !string.IsNullOrEmpty(recipe.NpmPackage))
+        {
+            if (CliCommand.Resolve("npm", "npm", env) is null)
+                throw new CallFailed("npm was not found on PATH.", "prereq_missing");
+            return;
+        }
+
+        ValidateStandaloneCliPath(recipe, cliPath, canonicalHome);
+    }
+
     private async Task RemoveCliAsync(
         BuiltinProviderRecipe recipe,
         string cliPath,
         string? manager,
         IReadOnlyDictionary<string, string> env,
+        string canonicalHome,
         CancellationToken ct)
     {
         if (manager == "homebrew" && recipe.SupportsHomebrew && !string.IsNullOrEmpty(recipe.HomebrewCask))
@@ -171,14 +219,20 @@ internal sealed class ProviderUninstaller(
             return;
         }
 
-        var canonicalHome = AgentsFile.CanonicalPath(owningHome);
         foreach (var template in recipe.SafeUninstallBinaries)
         {
             var expanded = BuiltinProviderCatalog.ExpandUserPath(template, owningHome);
             DeleteSafeFileOrSymlink(expanded, canonicalHome);
         }
-        if (IsSafeUserSubpath(cliPath, canonicalHome, allowDirectBinaryMatch: recipe.SafeUninstallBinaries))
+        if (IsSafeUserSubpath(cliPath, canonicalHome, allowDirectBinaryMatch: recipe.SafeUninstallBinaries) &&
+            IsParentInsideHome(cliPath, canonicalHome))
+        {
             DeleteSafeFileOrSymlink(cliPath, canonicalHome);
+        }
+        else
+        {
+            DeleteWritableStandaloneFileOrSymlink(recipe, cliPath, canonicalHome);
+        }
 
         foreach (var dirTemplate in recipe.SafeUninstallDirs)
         {
@@ -190,15 +244,181 @@ internal sealed class ProviderUninstaller(
         }
     }
 
-    private void WipeSafeTokenFiles(BuiltinProviderRecipe recipe)
+    private async Task RunCliLogoutAsync(
+        BuiltinProviderRecipe recipe,
+        AgentDescriptor? existingDescriptor,
+        string? detectedCliPath,
+        IReadOnlyDictionary<string, string> env,
+        CancellationToken ct)
+    {
+        if (recipe.CliLogoutArgs is not { Count: > 0 }) return;
+        var logoutEnv = BuildIsolatedAuthEnv(recipe, existingDescriptor?.Env, env);
+        var effectiveCli = detectedCliPath ?? existingDescriptor?.Cli ?? recipe.CliBinaryName;
+        var logoutDesc = existingDescriptor is not null
+            ? existingDescriptor with { Cli = effectiveCli, Env = logoutEnv }
+            : new AgentDescriptor(recipe.Id, recipe.Name, recipe.CliBinaryName, recipe.LaunchArgs, logoutEnv,
+                Cli: effectiveCli, VendorFamily: recipe.Id);
+        await CliCommand.LogoutAsync(logoutDesc, logoutEnv, time, ct);
+    }
+
+    private Dictionary<string, string> BuildIsolatedAuthEnv(
+        BuiltinProviderRecipe recipe,
+        IReadOnlyDictionary<string, string>? descriptorEnv,
+        IReadOnlyDictionary<string, string> baseEnv)
+    {
+        var logoutEnv = new Dictionary<string, string>(baseEnv, ConfigTargetIdentity.EnvironmentComparer);
+        var realHome = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var pathCmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        var sameAsRealHome = !string.IsNullOrEmpty(realHome) &&
+            string.Equals(AgentsFile.CanonicalPath(owningHome), AgentsFile.CanonicalPath(realHome), pathCmp);
+        if (!sameAsRealHome)
+        {
+            if (AccountContext.ConfigHomeVariable(recipe.Id) is { } configVar)
+                logoutEnv.Remove(configVar);
+            logoutEnv.Remove("XDG_CONFIG_HOME");
+            logoutEnv.Remove("XDG_DATA_HOME");
+            logoutEnv.Remove("XDG_STATE_HOME");
+            logoutEnv.Remove("XDG_CACHE_HOME");
+        }
+        if (descriptorEnv is not null)
+        {
+            foreach (var (k, v) in descriptorEnv)
+                logoutEnv[k] = v;
+        }
+        logoutEnv[OperatingSystem.IsWindows() ? "USERPROFILE" : "HOME"] = owningHome;
+        if (!OperatingSystem.IsWindows())
+            logoutEnv["HOME"] = owningHome;
+        return logoutEnv;
+    }
+
+    private void ValidateStandaloneCliPath(BuiltinProviderRecipe recipe, string cliPath, string canonicalHome)
+    {
+        var info = new FileInfo(cliPath);
+        if (!File.Exists(cliPath) && info.LinkTarget is null) return;
+        if (IsProtectedSystemPath(cliPath))
+            throw new CallFailed($"Cannot automatically remove {recipe.Name} CLI at system path {cliPath}; remove it using your package manager.", "permission_denied");
+
+        var parent = Path.GetDirectoryName(cliPath);
+        if (string.IsNullOrEmpty(parent) || !Directory.Exists(parent)) return;
+        var canonicalParent = AgentsFile.CanonicalPath(parent);
+        var insideHome = IsInsideOrEqualHome(canonicalParent, canonicalHome);
+        if (!insideHome && !MatchesStandalonePathMarker(recipe, cliPath))
+            throw new CallFailed($"Cannot remove non-owned {recipe.Name} CLI at {cliPath}; remove it manually.", "permission_denied");
+        if (!CanWriteDirectory(canonicalParent))
+            throw new CallFailed($"Permission denied removing {recipe.Name} CLI at {cliPath}; check directory permissions or remove it manually.", "permission_denied");
+        if (!insideHome && info.LinkTarget is null && IsProtectedSystemPath(AgentsFile.CanonicalPath(cliPath)))
+            throw new CallFailed($"Cannot automatically remove {recipe.Name} CLI at system path {cliPath}; remove it using your package manager.", "permission_denied");
+    }
+
+    private void DeleteWritableStandaloneFileOrSymlink(BuiltinProviderRecipe recipe, string cliPath, string canonicalHome)
+    {
+        ValidateStandaloneCliPath(recipe, cliPath, canonicalHome);
+        var info = new FileInfo(cliPath);
+        if (!File.Exists(cliPath) && info.LinkTarget is null) return;
+        if (info.LinkTarget is not null)
+        {
+            info.Delete();
+            return;
+        }
+        File.Delete(cliPath);
+    }
+
+    private bool IsParentInsideHome(string candidatePath, string canonicalHome)
+    {
+        var parent = Path.GetDirectoryName(candidatePath);
+        if (string.IsNullOrEmpty(parent) || !Directory.Exists(parent)) return false;
+        return IsInsideOrEqualHome(AgentsFile.CanonicalPath(parent), canonicalHome);
+    }
+
+    private static bool MatchesStandalonePathMarker(BuiltinProviderRecipe recipe, string cliPath)
+    {
+        var normalized = Path.GetFullPath(cliPath).Replace('\\', '/');
+        string? resolved = null;
+        try { resolved = AgentsFile.CanonicalPath(cliPath).Replace('\\', '/'); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CallFailed) { }
+        foreach (var marker in recipe.StandalonePathMarkers)
+        {
+            var matchNormalized = marker.EndsWith('/')
+                ? normalized.Contains(marker, StringComparison.Ordinal)
+                : normalized.EndsWith(marker, StringComparison.Ordinal) || normalized.Contains(marker + "/", StringComparison.Ordinal);
+            if (matchNormalized) return true;
+            if (resolved is not null)
+            {
+                var matchResolved = marker.EndsWith('/')
+                    ? resolved.Contains(marker, StringComparison.Ordinal)
+                    : resolved.EndsWith(marker, StringComparison.Ordinal) || resolved.Contains(marker + "/", StringComparison.Ordinal);
+                if (matchResolved) return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool IsProtectedSystemPath(string path)
+    {
+        var full = Path.GetFullPath(path).Replace('\\', '/');
+        if (IsProtectedPrefix(full)) return true;
+        var parent = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(parent) && Directory.Exists(parent))
+        {
+            try
+            {
+                var canonicalParent = AgentsFile.CanonicalPath(parent).Replace('\\', '/');
+                if (IsProtectedPrefix(canonicalParent + "/")) return true;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CallFailed) { }
+        }
+        return false;
+    }
+
+    private static bool IsProtectedPrefix(string normalized) =>
+        normalized.StartsWith("/bin/", StringComparison.Ordinal)
+        || normalized.StartsWith("/sbin/", StringComparison.Ordinal)
+        || normalized.StartsWith("/usr/bin/", StringComparison.Ordinal)
+        || normalized.StartsWith("/usr/sbin/", StringComparison.Ordinal)
+        || normalized.StartsWith("/lib/", StringComparison.Ordinal)
+        || normalized.StartsWith("/usr/lib/", StringComparison.Ordinal)
+        || normalized.StartsWith("/System/", StringComparison.Ordinal);
+
+    private static bool CanWriteDirectory(string directory)
+    {
+        var probe = Path.Combine(directory, $".assembly-rm-probe-{Guid.NewGuid():N}");
+        try
+        {
+            File.WriteAllBytes(probe, []);
+            File.Delete(probe);
+            return true;
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+        {
+            return false;
+        }
+    }
+
+    private void WipeSafeTokenFiles(BuiltinProviderRecipe recipe, IReadOnlyDictionary<string, string>? descriptorEnv = null)
     {
         var canonicalHome = AgentsFile.CanonicalPath(owningHome);
+        var configVar = AccountContext.ConfigHomeVariable(recipe.Id);
+        var configHome = configVar is not null && descriptorEnv?.TryGetValue(configVar, out var explicitConfig) == true &&
+                         !string.IsNullOrWhiteSpace(explicitConfig) && Path.IsPathFullyQualified(explicitConfig) &&
+                         Directory.Exists(explicitConfig)
+            ? AgentsFile.CanonicalPath(explicitConfig)
+            : null;
+        var xdgConfig = descriptorEnv?.TryGetValue("XDG_CONFIG_HOME", out var explicitXdg) == true &&
+                        !string.IsNullOrWhiteSpace(explicitXdg) && Path.IsPathFullyQualified(explicitXdg) &&
+                        Directory.Exists(explicitXdg)
+            ? AgentsFile.CanonicalPath(explicitXdg)
+            : null;
+
         foreach (var template in recipe.SafeOptionalWipeFiles)
         {
             var expanded = BuiltinProviderCatalog.ExpandUserPath(template, owningHome);
             // Never delete config root directories, instruction files, or symlink targets;
             // only delete explicit auth files or unlink the symlink itself.
             DeleteSafeFileOrSymlink(expanded, canonicalHome);
+            if (configHome is not null && Path.GetFileName(template) is { Length: > 0 } fileName)
+                DeleteSafeFileOrSymlink(Path.Combine(configHome, fileName), configHome);
+            if (xdgConfig is not null && template.StartsWith("~/.config/", StringComparison.Ordinal))
+                DeleteSafeFileOrSymlink(Path.Combine(xdgConfig, template["~/.config/".Length..]), xdgConfig);
         }
     }
 

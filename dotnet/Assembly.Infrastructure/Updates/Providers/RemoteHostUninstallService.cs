@@ -1,9 +1,12 @@
+using System.Text.Json;
 using Assembly.Application.Common.Calls;
 using Assembly.Application.Common.Database;
 using Assembly.Application.Common.Machines;
 using Assembly.Application.Features.Chat.Sessions;
+using Assembly.Application.Features.Preferences;
 using Assembly.Engine.Mirror;
 using Assembly.Infrastructure.Remote;
+using Assembly.Infrastructure.Remote.Forwarding;
 using Assembly.Infrastructure.Remote.Install;
 
 namespace Assembly.Infrastructure.Updates.Providers;
@@ -21,7 +24,8 @@ internal sealed class RemoteHostUninstallService(
     ProviderSafetyService safety,
     ProviderPolicyStore policyStore,
     TimeProvider time,
-    Func<string, IReadOnlyList<string>, CancellationToken, Task>? stopRemoteSessionsAsync = null)
+    Func<string, IReadOnlyList<string>, CancellationToken, Task>? stopRemoteSessionsAsync = null,
+    Func<string, string?, CancellationToken, Task>? clearUsProxyAsync = null)
 {
     internal async Task<ProviderInspectUninstallReply> InspectAsync(string machineName, CancellationToken ct)
     {
@@ -132,6 +136,11 @@ internal sealed class RemoteHostUninstallService(
         }
 
         policyStore.ClearHoldsForMachine(args.Name);
+        policyStore.ClearCliOwnershipForMachine(args.Name);
+        if (clearUsProxyAsync is not null)
+            await clearUsProxyAsync(args.Name, retiredMachineId, ct);
+        else
+            ClearUsProxyPreferencesFallback(args.Name, retiredMachineId);
         var nowMs = time.GetUtcNow().ToUnixTimeMilliseconds();
         db.Writer.Write("machines.uninstallRemote", scope =>
         {
@@ -147,5 +156,26 @@ internal sealed class RemoteHostUninstallService(
             SshUnreachable: sshUnreachable,
             ErrorCode: sshErrorCode,
             ErrorDetail: sshErrorDetail);
+    }
+
+    private void ClearUsProxyPreferencesFallback(string routeName, string? retiredMachineId)
+    {
+        var preferences = new PreferenceStore(db);
+        var raw = preferences.Read(UsProxyCoordinator.PreferenceKey);
+        if (string.IsNullOrWhiteSpace(raw)) return;
+        Dictionary<string, Dictionary<string, string>>? parsed;
+        try { parsed = JsonSerializer.Deserialize(raw, ProxyJsonContext.Default.DictionaryStringDictionaryStringString); }
+        catch (JsonException) { return; }
+        if (parsed is null) return;
+        var map = new Dictionary<string, Dictionary<string, string>>(parsed, StringComparer.Ordinal);
+        var changed = map.Remove(routeName);
+        if (!string.IsNullOrEmpty(retiredMachineId))
+            changed |= map.Remove(retiredMachineId);
+        if (!changed) return;
+        var wrapper = new Dictionary<string, Dictionary<string, Dictionary<string, string>>>(StringComparer.Ordinal)
+        {
+            [UsProxyCoordinator.PreferenceKey] = map
+        };
+        preferences.Save(JsonSerializer.SerializeToElement(wrapper, ProxyJsonContext.Default.DictionaryStringDictionaryStringDictionaryStringString));
     }
 }

@@ -218,6 +218,21 @@ internal sealed partial class UsProxyCoordinator
             existing[provider] = mode;
         }
 
+        WritePreferencesMapLocked(map);
+    }
+
+    private void RemoveMachinePreferencesLocked(string routeName, string? engineMachine)
+    {
+        var map = ReadAllPreferencesLocked();
+        var changed = !string.IsNullOrEmpty(routeName) && map.Remove(routeName);
+        if (!string.IsNullOrEmpty(engineMachine))
+            changed |= map.Remove(engineMachine);
+        if (changed)
+            WritePreferencesMapLocked(map);
+    }
+
+    private void WritePreferencesMapLocked(Dictionary<string, Dictionary<string, string>> map)
+    {
         var wrapper = new Dictionary<string, Dictionary<string, Dictionary<string, string>>>(StringComparer.Ordinal)
         {
             [PreferenceKey] = map,

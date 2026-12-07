@@ -90,8 +90,16 @@ public static class AccountContext
     public static string? DefaultCliExecutable(string? vendorFamily) => vendorFamily switch
     {
         "antigravity" => "agy",
+        "muse" => "muse",
         _ => null,
     };
+
+    /// <summary>True when this built-in provider executes its ACP server directly from the CLI binary.</summary>
+    public static bool UsesDirectCliCommand(string? vendorFamily) => DefaultCliExecutable(vendorFamily) is not null;
+
+    /// <summary>True when runtime settings allow overriding the CLI executable path for this built-in provider family.</summary>
+    public static bool SupportsBinaryOverride(string? vendorFamily) =>
+        ExecutableVariable(vendorFamily) is not null || UsesDirectCliCommand(vendorFamily);
 
     public static string? ConfigHome(string? vendorFamily, IReadOnlyDictionary<string, string> environment)
     {

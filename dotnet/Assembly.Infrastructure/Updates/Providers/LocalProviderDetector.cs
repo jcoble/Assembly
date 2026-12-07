@@ -155,12 +155,10 @@ internal sealed class LocalProviderDetector(
 
         var (adapterStatus, adapterVersion) = EvaluateAdapter(recipe, descriptor, cliVersion, env, nodeStatus, manifestVersions, latestAdapterVersion);
 
-        var owned = policyStore?.GetCliOwnership(machineKey, recipe.Id)?.InstalledByAssembly;
-        if (owned is null && cliStatus != "missing")
-            owned = false;
+        var owned = EvaluateCliOwnership(policyStore?.GetCliOwnership(machineKey, recipe.Id), cliStatus, resolvedCli, manager);
 
         var pausedSync = policyStore is not null && policyStore.HasHold(machineKey, recipe.Id);
-        var authHint = recipe.SafeOptionalWipeFiles.Any(p => File.Exists(BuiltinProviderCatalog.ExpandUserPath(p, owningHome)));
+        var authHint = HasAuthHint(recipe, descriptor, env);
 
         double estimatedMb = 0;
         if (cliStatus is "missing" or "outdated")
@@ -308,12 +306,103 @@ internal sealed class LocalProviderDetector(
         if (descriptor?.Env is { } explicitEnv)
         {
             foreach (var (k, v) in explicitEnv)
-                merged[k] = v;
-            merged["PATH"] = ConfigTargetIdentity.EnvironmentOf(descriptor).GetValueOrDefault("PATH", baseEnv.GetValueOrDefault("PATH", ""));
+            {
+                if (!string.Equals(k, "PATH", StringComparison.OrdinalIgnoreCase))
+                    merged[k] = v;
+            }
+            if (explicitEnv.TryGetValue("PATH", out var explicitPath) && !string.IsNullOrWhiteSpace(explicitPath))
+            {
+                var basePath = baseEnv.GetValueOrDefault("PATH", "");
+                merged["PATH"] = string.IsNullOrWhiteSpace(basePath)
+                    ? explicitPath
+                    : string.Join(Path.PathSeparator,
+                        (explicitPath + Path.PathSeparator + basePath)
+                        .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                        .Distinct(ConfigTargetIdentity.EnvironmentComparer));
+            }
         }
         if (!string.IsNullOrEmpty(recipe.ProbeDisableEnvVar) && !merged.ContainsKey(recipe.ProbeDisableEnvVar))
             merged[recipe.ProbeDisableEnvVar] = "true";
+        if (recipe.ProbeEnv is { Count: > 0 })
+        {
+            foreach (var (k, v) in recipe.ProbeEnv)
+                merged[k] = v;
+        }
         return merged;
+    }
+
+    internal static bool? EvaluateCliOwnership(
+        CliOwnershipRecord? ownership,
+        string cliStatus,
+        string? cliPath,
+        string? manager)
+    {
+        if (cliStatus == "missing")
+            return ownership is null ? null : false;
+        if (ownership is not { InstalledByAssembly: true })
+            return false;
+        if (string.Equals(manager, "homebrew", StringComparison.Ordinal))
+            return false;
+        if (!string.IsNullOrEmpty(ownership.Path) && !string.IsNullOrEmpty(cliPath) && !PathsEqual(ownership.Path, cliPath))
+            return false;
+        if (!string.IsNullOrEmpty(ownership.Manager) && !string.IsNullOrEmpty(manager) && !ManagersCompatible(ownership.Manager, manager))
+            return false;
+        return true;
+    }
+
+    private bool HasAuthHint(BuiltinProviderRecipe recipe, AgentDescriptor? descriptor, IReadOnlyDictionary<string, string> env)
+    {
+        var allowInheritedEnv = env.TryGetValue("HOME", out var envHome) && PathsEqual(owningHome, envHome);
+        var configVar = AccountContext.ConfigHomeVariable(recipe.Id);
+        string? configDir = null;
+        if (configVar is not null)
+        {
+            if (descriptor?.Env is not null && descriptor.Env.TryGetValue(configVar, out var explicitConfig) && !string.IsNullOrWhiteSpace(explicitConfig))
+                configDir = explicitConfig;
+            else if (allowInheritedEnv && env.TryGetValue(configVar, out var inheritedConfig) && !string.IsNullOrWhiteSpace(inheritedConfig))
+                configDir = inheritedConfig;
+        }
+
+        string? xdgConfigHome = null;
+        if (descriptor?.Env is not null && descriptor.Env.TryGetValue("XDG_CONFIG_HOME", out var explicitXdg) && !string.IsNullOrWhiteSpace(explicitXdg))
+            xdgConfigHome = explicitXdg;
+        else if (allowInheritedEnv && env.TryGetValue("XDG_CONFIG_HOME", out var inheritedXdg) && !string.IsNullOrWhiteSpace(inheritedXdg))
+            xdgConfigHome = inheritedXdg;
+
+        foreach (var template in recipe.SafeOptionalWipeFiles)
+        {
+            if (File.Exists(BuiltinProviderCatalog.ExpandUserPath(template, owningHome)))
+                return true;
+            if (!string.IsNullOrEmpty(configDir) && Path.GetFileName(template) is { Length: > 0 } fileName &&
+                File.Exists(Path.Combine(configDir, fileName)))
+                return true;
+            if (!string.IsNullOrEmpty(xdgConfigHome) && template.StartsWith("~/.config/", StringComparison.Ordinal) &&
+                File.Exists(Path.Combine(xdgConfigHome, template["~/.config/".Length..])))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool ManagersCompatible(string recorded, string detected)
+    {
+        if (string.Equals(recorded, detected, StringComparison.Ordinal)) return true;
+        return recorded is "native" or "standalone" && detected is "native" or "standalone";
+    }
+
+    private static bool PathsEqual(string left, string right)
+    {
+        if (string.IsNullOrWhiteSpace(left) || string.IsNullOrWhiteSpace(right)) return false;
+        var cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        var fullLeft = Path.GetFullPath(left);
+        var fullRight = Path.GetFullPath(right);
+        if (string.Equals(fullLeft, fullRight, cmp)) return true;
+        try
+        {
+            if (File.Exists(fullLeft) && File.Exists(fullRight))
+                return string.Equals(AgentsFile.CanonicalPath(fullLeft), AgentsFile.CanonicalPath(fullRight), cmp);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CallFailed) { }
+        return false;
     }
 
     private static bool TryParseNodeMajor(string versionOutput, out int major)

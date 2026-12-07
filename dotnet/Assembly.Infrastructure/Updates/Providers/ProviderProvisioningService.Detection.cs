@@ -123,7 +123,8 @@ internal sealed partial class ProviderProvisioningService
                     LatestAdapterVersion = latestAdapter,
                     CliStatus = cliStatus,
                     AdapterStatus = adapterStatus,
-                    CliInstalledByAssembly = ownership?.InstalledByAssembly ?? d.CliInstalledByAssembly,
+                    CliInstalledByAssembly = LocalProviderDetector.EvaluateCliOwnership(ownership, cliStatus, d.CliPath, d.Manager)
+                        ?? d.CliInstalledByAssembly,
                     PausedSync = policyStore.HasHold(machineName, d.Provider)
                 };
             })

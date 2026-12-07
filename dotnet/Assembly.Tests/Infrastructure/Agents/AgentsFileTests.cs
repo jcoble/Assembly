@@ -247,6 +247,64 @@ public sealed class AgentsFileTests : IDisposable
         Assert.Equal("/fixture/explicit-claude", source[0].Env!["CLAUDE_CODE_EXECUTABLE"]);
     }
 
+    [Theory]
+    [InlineData("antigravity", "agy")]
+    [InlineData("muse", "muse")]
+    public void Builtin_cli_family_binary_save_and_reset_updates_both_cli_and_command_atomically(string family, string defaultExe)
+    {
+        var binDir = Directory.CreateDirectory(Path.Combine(_home, $"bin-{family}")).FullName;
+        var resolvedExe = Path.Combine(binDir, defaultExe);
+        File.WriteAllText(resolvedExe, "#!/bin/sh\necho 1.0.0\n");
+        if (!OperatingSystem.IsWindows())
+            File.SetUnixFileMode(resolvedExe, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+
+        var initialJson = JsonSerializer.Serialize(new[]
+        {
+            new Dictionary<string, object?>
+            {
+                ["id"] = family,
+                ["name"] = family,
+                ["vendorFamily"] = family,
+                ["command"] = "/fixture/stale/" + defaultExe,
+                ["args"] = new[] { "acp" },
+                ["cli"] = "/fixture/stale/" + defaultExe,
+                ["env"] = new Dictionary<string, string> { ["HOME"] = _home, ["PATH"] = binDir, ["KEEP"] = "1" }
+            }
+        });
+        File.WriteAllText(FilePath, initialJson);
+        var source = Bound(FilePath);
+        var launcher = new AdapterLauncher(source, _home, new UnclaimedPermissions());
+        var captured = ConfigTargetIdentity.Capture(launcher, family);
+        var before = source.Read(family);
+
+        var saved = source.Save(family, before.Revision, before.Settings with { BinaryPath = "/fixture/custom/" + defaultExe });
+        Assert.Equal("/fixture/custom/" + defaultExe, saved.Settings.BinaryPath);
+        Assert.Equal("/fixture/custom/" + defaultExe, source[0].Cli);
+        Assert.Equal("/fixture/custom/" + defaultExe, source[0].Command);
+        Assert.Throws<CallFailed>(() => ConfigTargetIdentity.RequireSameConfiguration(launcher, captured.Descriptor, captured.Environment));
+
+        var reset = source.Save(family, saved.Revision, saved.Settings with { BinaryPath = null });
+        Assert.Null(reset.Settings.BinaryPath);
+        Assert.Null(source[0].Cli);
+        Assert.Equal(resolvedExe, source[0].Command);
+        var persisted = JsonNode.Parse(File.ReadAllText(FilePath))![0]!.AsObject();
+        Assert.False(persisted.ContainsKey("cli"));
+        Assert.Equal(resolvedExe, persisted["command"]!.GetValue<string>());
+        Assert.Equal("1", persisted["env"]!["KEEP"]!.GetValue<string>());
+
+        // When binary is absent on PATH, SetBuiltinCli(null) clears cli and resets command to default executable name.
+        File.Delete(resolvedExe);
+        var afterCustom = source.SetBuiltinCli(family, "/fixture/another/" + defaultExe);
+        Assert.Equal("/fixture/another/" + defaultExe, source[0].Command);
+        var afterReset = source.SetBuiltinCli(family, null);
+        Assert.NotEqual(afterCustom, afterReset);
+        Assert.Null(source[0].Cli);
+        Assert.Equal(defaultExe, source[0].Command);
+        var resetNode = JsonNode.Parse(File.ReadAllText(FilePath))![0]!.AsObject();
+        Assert.False(resetNode.ContainsKey("cli"));
+        Assert.Equal(defaultExe, resetNode["command"]!.GetValue<string>());
+    }
+
     [Fact]
     public void Existing_CLI_arguments_and_shadow_metadata_roundtrip_without_becoming_ACP_arguments()
     {
