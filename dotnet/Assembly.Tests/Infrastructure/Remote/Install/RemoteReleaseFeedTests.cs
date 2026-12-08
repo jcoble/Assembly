@@ -351,4 +351,43 @@ public sealed class RemoteReleaseFeedTests
         }
         finally { dir.Delete(recursive: true); }
     }
+
+    [Fact]
+    public async Task PublishedAsync_finds_latest_desktop_feed_even_when_a_newer_remote_only_release_has_no_latest_json()
+    {
+        var olderBase = "https://github.com/jcoble/Assembly/releases/download/assembly-v1.2.3/";
+        var newerBase = "https://github.com/jcoble/Assembly/releases/download/assembly-v1.2.4/";
+        var latestJson = Encoding.UTF8.GetBytes("{\"version\":\"1.2.3\"}");
+        var listing = JsonSerializer.SerializeToUtf8Bytes(new object[]
+        {
+            new
+            {
+                tag_name = "assembly-v1.2.4",
+                draft = false,
+                prerelease = false,
+                assets = new object[]
+                {
+                    new { name = $"assembly-remote-backend-1.2.4-{RemoteReleaseFeed.Target}.tar.gz", size = 1000L, browser_download_url = newerBase + $"assembly-remote-backend-1.2.4-{RemoteReleaseFeed.Target}.tar.gz" },
+                }
+            },
+            new
+            {
+                tag_name = "assembly-v1.2.3",
+                draft = false,
+                prerelease = false,
+                assets = new object[]
+                {
+                    new { name = "latest.json", size = (long)latestJson.Length, browser_download_url = olderBase + "latest.json" },
+                }
+            }
+        });
+        var feed = new RemoteReleaseFeed(new HttpClient(new Handler(new()
+        {
+            ["https://api.github.com/repos/jcoble/Assembly/releases?per_page=100"] = listing,
+            [olderBase + "latest.json"] = latestJson,
+        })));
+
+        var published = await feed.PublishedAsync(default);
+        Assert.Equal("1.2.3", published.App);
+    }
 }

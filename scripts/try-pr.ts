@@ -153,7 +153,7 @@ export async function launchRelease(previewDir: string, settings: OwnSettings, d
   await prepareAdapters(previewDir, settings, buildEnv);
   const launchEnv = buildReleaseLaunchEnv(previewDir, backendDir, buildEnv);
   const executable = join(previewDir, 'desktop', 'target', 'release', 'assembly-desktop');
-  console.log(`try-pr: launching release binary (${executable})\n  profile: ${settings.home}\n  backend: 127.0.0.1:${settings.port}`);
+  console.log(`try-pr: launching release binary (${executable})\n  profile: ${settings.home}\n  backend: 127.0.0.1:${settings.port}\n  remote:  prefers signed GitHub release; falls back to local build/push if not published`);
   return (await runSpawn(executable, [], { cwd: previewDir, env: launchEnv })).status;
 }
 

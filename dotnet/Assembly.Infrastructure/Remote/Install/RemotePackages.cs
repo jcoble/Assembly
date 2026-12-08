@@ -114,6 +114,23 @@ internal sealed class ReleasePackages(RemoteReleaseFeed feed, RemoteReleaseShell
         new ReleasePackage(await (version is null ? feed.LatestAsync(ct) : feed.ForVersionAsync(version, ct)), shell, updateProgress);
 }
 
+/// <summary>
+/// Local release-preview fallback (`try-pr --release`): prefers the signed GitHub release when published,
+/// and falls back to building & uploading the local checkout ONLY when that version has no published release yet.
+/// Signature, protocol, rate-limit, and network failures are never masked.
+/// </summary>
+internal sealed class FallbackRemotePackages(IRemotePackages primary, IRemotePackages fallback) : IRemotePackages
+{
+    public async Task<IRemotePackage> PrepareAsync(CancellationToken ct)
+    {
+        try { return await primary.PrepareAsync(ct); }
+        catch (CallFailed failed) when (failed.Reason == "release_missing")
+        {
+            return await fallback.PrepareAsync(ct);
+        }
+    }
+}
+
 /// <summary>One signed release, for one install.</summary>
 internal sealed class ReleasePackage(VerifiedRemoteRelease release, RemoteReleaseShell shell, UpdateProgress? updateProgress = null) : IRemotePackage
 {
