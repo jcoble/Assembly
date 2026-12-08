@@ -31,7 +31,7 @@ public sealed class AgentConnection : IAgentLink
     public static AgentConnection Start(AgentCommand command, IPermissionPolicy permissions, TranscriptLog transcript)
     {
         var process = AgentProcess.Start(command, transcript);
-        var client = new AcpClient(process.Output, process.Input, permissions, transcript, LocalAcpPolicyDirectory.Shared);
+        var client = new AcpClient(process.Output, process.Input, permissions, transcript);
         return new AgentConnection(process, client);
     }
 

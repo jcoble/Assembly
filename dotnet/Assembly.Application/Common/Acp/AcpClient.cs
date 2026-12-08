@@ -18,7 +18,6 @@ namespace Assembly.Application.Common.Acp;
 public sealed partial class AcpClient : IJsonRpcTarget, IAsyncDisposable
 {
     private readonly IPermissionPolicy _permissions;
-    private readonly IAcpPolicyDirectory? _policyDirectory;
     private readonly ConcurrentDictionary<string, IPermissionPolicy> _sessionPolicies = new();
     private sealed record NativeParent(string Id, bool Conflicted = false);
     private readonly ConcurrentDictionary<string, NativeParent> _nativeParents = new();
@@ -40,11 +39,9 @@ public sealed partial class AcpClient : IJsonRpcTarget, IAsyncDisposable
     /// <summary>The update kind of a steer's insertion, written in pipe order where its reply sat; never on the wire.</summary>
     public const string SteerInsertedKind = "_assembly/steer_inserted";
 
-    public AcpClient(Stream fromAgent, Stream toAgent, IPermissionPolicy permissions, TranscriptLog transcript,
-        IAcpPolicyDirectory? policyDirectory = null)
+    public AcpClient(Stream fromAgent, Stream toAgent, IPermissionPolicy permissions, TranscriptLog transcript)
     {
         _permissions = permissions;
-        _policyDirectory = policyDirectory;
         _updatesV1 = new UpdateNormalizer(_sessionsV1, _subagentsV1, _terminalsV1);
         _rpc = new JsonRpcConnection(fromAgent, toAgent, this, transcript, error => _quirk.FormatError(error));
     }
@@ -104,7 +101,7 @@ public sealed partial class AcpClient : IJsonRpcTarget, IAsyncDisposable
             _v1Caps = V1Capabilities.Empty;
         }
 
-        _quirk = AcpQuirksRegistry.For(normalized, vendorHint, _policyDirectory);
+        _quirk = AcpQuirksRegistry.For(normalized, vendorHint);
         normalized = _quirk.NormalizeInitialize(normalized, _version);
 
         var response = normalized.Deserialize(AcpJsonContext.Default.InitializeResponse)

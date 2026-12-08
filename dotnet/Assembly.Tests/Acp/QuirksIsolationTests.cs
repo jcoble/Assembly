@@ -3,7 +3,6 @@ using Assembly.Application.Common.Acp;
 using Assembly.Application.Common.Acp.JsonRpc;
 using Assembly.Application.Common.Acp.Messages;
 using Assembly.Application.Common.Acp.Quirks;
-using Assembly.Infrastructure.Agents;
 using Assembly.Infrastructure.Transcript;
 using Assembly.Remote.Record;
 using Assembly.Tests.Core.Acp;
@@ -142,205 +141,52 @@ public sealed class QuirksIsolationTests
     }
 
     [Fact]
-    public void Antigravity_quirks_disable_builtin_subagent_tools_when_mcp_servers_are_attached_without_clobbering_meta()
+    public void Antigravity_quirks_leave_session_requests_untouched_so_native_subagents_remain_available()
     {
-        var quirk = new AntigravityQuirks();
-        string[] expected = ["invoke_subagent", "start_subagent", "define_subagent", "manage_subagents"];
-
-        var newWithMcp = Json("""{"cwd":"/work","mcpServers":[{"name":"assembly","command":"assembly-mcp","args":[],"env":[]}],"_meta":{"traceId":"abc","antigravity":{"existing":true,"disabledTools":["custom_tool","invoke_subagent"]}}}""");
-        var normalizedNew = quirk.NormalizeNewSessionRequest(newWithMcp);
-        Assert.Equal("abc", normalizedNew.GetProperty("_meta").GetProperty("traceId").GetString());
-        Assert.True(normalizedNew.GetProperty("_meta").GetProperty("antigravity").GetProperty("existing").GetBoolean());
-        var newDisabled = normalizedNew.GetProperty("_meta").GetProperty("antigravity").GetProperty("disabledTools")
-            .EnumerateArray().Select(e => e.GetString()).ToList();
-        Assert.Equal(["custom_tool", .. expected], newDisabled);
-
+        var newWithMcp = Json("""{"cwd":"/work","mcpServers":[{"name":"assembly","command":"assembly-mcp","args":[],"env":[]}],"_meta":{"traceId":"abc"}}""");
         var resumeWithMcp = Json("""{"sessionId":"s1","cwd":"/work","mcpServers":[{"type":"http","name":"assembly","url":"http://127.0.0.1:9/mcp","headers":[]}]}""");
-        var normalizedResume = quirk.NormalizeResumeSessionRequest(resumeWithMcp);
-        var resumeDisabled = normalizedResume.GetProperty("_meta").GetProperty("antigravity").GetProperty("disabledTools")
-            .EnumerateArray().Select(e => e.GetString()).ToList();
-        Assert.Equal(expected, resumeDisabled);
-
-        // No MCP servers attached (e.g. utility sessions): leave outgoing session request untouched.
         var withoutMcp = Json("""{"cwd":"/work","mcpServers":[]}""");
-        Assert.False(quirk.NormalizeNewSessionRequest(withoutMcp).TryGetProperty("_meta", out _));
-        Assert.False(quirk.NormalizeResumeSessionRequest(withoutMcp).TryGetProperty("_meta", out _));
 
-        // All other quirks leave outgoing session/new and session/resume untouched even with MCP servers.
-        AcpQuirk[] others = [AcpQuirk.Default, new ClaudeQuirks(), new CodexQuirks(), new MuseQuirks()];
-        foreach (var other in others)
+        AcpQuirk[] all = [AcpQuirk.Default, new AntigravityQuirks(), new ClaudeQuirks(), new CodexQuirks(), new MuseQuirks()];
+        foreach (var quirk in all)
         {
-            Assert.Equal(newWithMcp.GetRawText(), other.NormalizeNewSessionRequest(newWithMcp).GetRawText());
-            Assert.Equal(resumeWithMcp.GetRawText(), other.NormalizeResumeSessionRequest(resumeWithMcp).GetRawText());
+            Assert.Equal(newWithMcp.GetRawText(), quirk.NormalizeNewSessionRequest(newWithMcp).GetRawText());
+            Assert.Equal(resumeWithMcp.GetRawText(), quirk.NormalizeResumeSessionRequest(resumeWithMcp).GetRawText());
+            Assert.Equal(withoutMcp.GetRawText(), quirk.NormalizeNewSessionRequest(withoutMcp).GetRawText());
         }
     }
 
     [Fact]
-    public async Task AcpClient_sends_antigravity_disabledTools_on_new_and_resume_when_mcp_servers_attached()
+    public async Task AcpClient_matches_shipping_antigravity_acp_server_without_blocking_native_subagents()
     {
         var agent = new FakeAgent();
         await using var client = new AcpClient(agent.ClientReads, agent.ClientWrites, new AllowOncePolicy(), TranscriptLog.Discard());
         var init = client.InitializeAsync(new("test", "1"), default);
-        await agent.ReplyAsync(await agent.ReadAsync(), """{"protocolVersion":1,"agentInfo":{"name":"antigravity-acp","version":"1.5.21"},"agentCapabilities":{"sessionCapabilities":{"resume":{}}}}""");
+        await agent.ReplyAsync(await agent.ReadAsync(), """{"protocolVersion":1,"agentInfo":{"name":"Antigravity ACP Server","version":"1.5.21"},"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"resume":{},"additionalDirectories":{}}}}""");
         await init.WaitAsync(Wait);
 
         JsonElement[] mcp = [Json("""{"type":"http","name":"assembly","url":"http://127.0.0.1:9999/mcp","headers":[]}""")];
         var newCall = client.NewSessionAsync(new("/work", mcp), default);
         var newReq = await agent.ReadAsync();
-        var newDisabled = newReq.GetProperty("params").GetProperty("_meta").GetProperty("antigravity").GetProperty("disabledTools")
-            .EnumerateArray().Select(e => e.GetString()).ToList();
-        Assert.Equal(["invoke_subagent", "start_subagent", "define_subagent", "manage_subagents"], newDisabled);
-        await agent.ReplyAsync(newReq, """{"sessionId":"agy-1"}""");
+        Assert.False(newReq.GetProperty("params").TryGetProperty("_meta", out _));
+        Assert.False(newReq.GetProperty("params").TryGetProperty("additionalDirectories", out _));
+        await agent.ReplyAsync(newReq, """{"sessionId":"agy-ship-1"}""");
         await newCall.WaitAsync(Wait);
 
-        var resumeCall = client.ResumeSessionAsync(new("agy-1", "/work", mcp), default);
+        var resumeCall = client.ResumeSessionAsync(new("agy-ship-1", "/work", mcp), default);
         var resumeReq = await agent.ReadAsync();
-        var resumeDisabled = resumeReq.GetProperty("params").GetProperty("_meta").GetProperty("antigravity").GetProperty("disabledTools")
-            .EnumerateArray().Select(e => e.GetString()).ToList();
-        Assert.Equal(["invoke_subagent", "start_subagent", "define_subagent", "manage_subagents"], resumeDisabled);
+        Assert.Equal("session/resume", resumeReq.GetProperty("method").GetString());
+        Assert.False(resumeReq.GetProperty("params").TryGetProperty("_meta", out _));
+        Assert.False(resumeReq.GetProperty("params").TryGetProperty("additionalDirectories", out _));
         await agent.ReplyAsync(resumeReq, """{}""");
         await resumeCall.WaitAsync(Wait);
-    }
 
-    [Fact]
-    public void Antigravity_quirks_inject_additionalDirectories_only_when_advertised_and_mcp_servers_attached()
-    {
-        const string policyDir = "/tmp/assembly-test-policy";
-        string[] expectedDisabled = ["invoke_subagent", "start_subagent", "define_subagent", "manage_subagents"];
-
-        var advertised = new AntigravityQuirks(() => policyDir);
-        var initWithAdditional = Json("""{"protocolVersion":1,"info":{"name":"Antigravity ACP Server","version":"1.5.21"},"capabilities":{"session":{"additionalDirectories":{}}}}""");
-        Assert.Equal(initWithAdditional.GetRawText(), advertised.NormalizeInitialize(initWithAdditional, 1).GetRawText());
-
-        var newWithMcp = Json("""{"cwd":"/work","mcpServers":[{"type":"http","name":"assembly","url":"http://127.0.0.1:9/mcp","headers":[]}]}""");
-        var normalizedNew = advertised.NormalizeNewSessionRequest(newWithMcp);
-        Assert.Equal(expectedDisabled, normalizedNew.GetProperty("_meta").GetProperty("antigravity").GetProperty("disabledTools")
-            .EnumerateArray().Select(e => e.GetString()).ToList());
-        Assert.Equal([policyDir], normalizedNew.GetProperty("additionalDirectories").EnumerateArray().Select(e => e.GetString()).ToList());
-
-        // Preserves existing additionalDirectories and dedupes if policyDir is already present.
-        var resumeWithExisting = Json("""{"sessionId":"s1","cwd":"/work","mcpServers":[{"type":"http","name":"assembly","url":"http://127.0.0.1:9/mcp","headers":[]}],"additionalDirectories":["/extra","/tmp/assembly-test-policy"]}""");
-        var normalizedResume = advertised.NormalizeResumeSessionRequest(resumeWithExisting);
-        Assert.Equal(["/extra", policyDir], normalizedResume.GetProperty("additionalDirectories").EnumerateArray().Select(e => e.GetString()).ToList());
-        Assert.Equal(expectedDisabled, normalizedResume.GetProperty("_meta").GetProperty("antigravity").GetProperty("disabledTools")
-            .EnumerateArray().Select(e => e.GetString()).ToList());
-
-        // Empty mcpServers: injects NEITHER _meta NOR additionalDirectories.
-        var withoutMcp = Json("""{"cwd":"/work","mcpServers":[]}""");
-        Assert.False(advertised.NormalizeNewSessionRequest(withoutMcp).TryGetProperty("_meta", out _));
-        Assert.False(advertised.NormalizeNewSessionRequest(withoutMcp).TryGetProperty("additionalDirectories", out _));
-        Assert.False(advertised.NormalizeResumeSessionRequest(withoutMcp).TryGetProperty("additionalDirectories", out _));
-
-        // When additionalDirectories is NOT advertised: injects disabledTools but omits additionalDirectories.
-        var unadvertised = new AntigravityQuirks(() => policyDir);
-        unadvertised.NormalizeInitialize(Json("""{"protocolVersion":1,"info":{"name":"antigravity-acp","version":"1.0"},"capabilities":{"session":{}}}"""), 1);
-        var noAdditional = unadvertised.NormalizeNewSessionRequest(newWithMcp);
-        Assert.Equal(expectedDisabled, noAdditional.GetProperty("_meta").GetProperty("antigravity").GetProperty("disabledTools")
-            .EnumerateArray().Select(e => e.GetString()).ToList());
-        Assert.False(noAdditional.TryGetProperty("additionalDirectories", out _));
-    }
-
-    [Fact]
-    public void Antigravity_subagent_block_policy_directory_materializes_valid_hooks_idempotently()
-    {
-        var tempRoot = Path.Combine(Path.GetTempPath(), $"assembly-agy-policy-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(tempRoot);
-        try
-        {
-            var store = new LocalAcpPolicyDirectory(tempRoot);
-            var files = AntigravityQuirks.BuildSubagentBlockFiles();
-            var policyDir = store.Ensure(AntigravityQuirks.SubagentBlockPolicyName, files);
-            Assert.Equal(Path.Combine(tempRoot, "assembly", "acp", "antigravity-subagent-block"), policyDir);
-
-            var denyPath = Path.Combine(policyDir!, ".agents", "deny-subagent.json");
-            var hooksPath = Path.Combine(policyDir!, ".agents", "hooks.json");
-            Assert.True(File.Exists(denyPath));
-            Assert.True(File.Exists(hooksPath));
-
-            using (var denyDoc = JsonDocument.Parse(File.ReadAllText(denyPath)))
-            {
-                Assert.Equal("deny", denyDoc.RootElement.GetProperty("decision").GetString());
-                Assert.Contains("start_session", denyDoc.RootElement.GetProperty("reason").GetString());
-            }
-
-            using (var hooksDoc = JsonDocument.Parse(File.ReadAllText(hooksPath)))
-            {
-                var rule = hooksDoc.RootElement.GetProperty("assembly-block-subagents").GetProperty("PreToolUse")[0];
-                Assert.Equal("^(invoke_subagent|start_subagent|define_subagent|manage_subagents)$", rule.GetProperty("matcher").GetString());
-                var hook = rule.GetProperty("hooks")[0];
-                Assert.Equal("command", hook.GetProperty("type").GetString());
-                Assert.Equal(OperatingSystem.IsWindows() ? "type deny-subagent.json" : "cat deny-subagent.json",
-                    hook.GetProperty("command").GetString());
-                Assert.Equal(5, hook.GetProperty("timeout").GetInt32());
-            }
-
-            if (!OperatingSystem.IsWindows())
-            {
-                Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute, File.GetUnixFileMode(policyDir!));
-                Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(hooksPath));
-                Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(denyPath));
-            }
-
-            var hooksTimestamp = File.GetLastWriteTimeUtc(hooksPath);
-            var denyTimestamp = File.GetLastWriteTimeUtc(denyPath);
-            Assert.Equal(policyDir, store.Ensure(AntigravityQuirks.SubagentBlockPolicyName, files));
-            Assert.Equal(hooksTimestamp, File.GetLastWriteTimeUtc(hooksPath));
-            Assert.Equal(denyTimestamp, File.GetLastWriteTimeUtc(denyPath));
-        }
-        finally
-        {
-            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
-        }
-    }
-
-    [Fact]
-    public async Task AcpClient_matches_shipping_antigravity_acp_server_and_sends_additionalDirectories_on_new_resume_and_load()
-    {
-        var tempRoot = Path.Combine(Path.GetTempPath(), $"assembly-agy-client-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(tempRoot);
-        try
-        {
-            var expectedPolicyDir = Path.Combine(tempRoot, "assembly", "acp", "antigravity-subagent-block");
-            var agent = new FakeAgent();
-            await using var client = new AcpClient(agent.ClientReads, agent.ClientWrites, new AllowOncePolicy(),
-                TranscriptLog.Discard(), new LocalAcpPolicyDirectory(tempRoot));
-            var init = client.InitializeAsync(new("test", "1"), default);
-            await agent.ReplyAsync(await agent.ReadAsync(), """{"protocolVersion":1,"agentInfo":{"name":"Antigravity ACP Server","version":"1.5.21"},"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"resume":{},"additionalDirectories":{}}}}""");
-            await init.WaitAsync(Wait);
-
-            JsonElement[] mcp = [Json("""{"type":"http","name":"assembly","url":"http://127.0.0.1:9999/mcp","headers":[]}""")];
-            var newCall = client.NewSessionAsync(new("/work", mcp), default);
-            var newReq = await agent.ReadAsync();
-            Assert.Equal(["invoke_subagent", "start_subagent", "define_subagent", "manage_subagents"],
-                newReq.GetProperty("params").GetProperty("_meta").GetProperty("antigravity").GetProperty("disabledTools")
-                    .EnumerateArray().Select(e => e.GetString()).ToList());
-            Assert.Equal([expectedPolicyDir],
-                newReq.GetProperty("params").GetProperty("additionalDirectories").EnumerateArray().Select(e => e.GetString()).ToList());
-            await agent.ReplyAsync(newReq, """{"sessionId":"agy-ship-1"}""");
-            await newCall.WaitAsync(Wait);
-
-            var resumeCall = client.ResumeSessionAsync(new("agy-ship-1", "/work", mcp), default);
-            var resumeReq = await agent.ReadAsync();
-            Assert.Equal("session/resume", resumeReq.GetProperty("method").GetString());
-            Assert.Equal([expectedPolicyDir],
-                resumeReq.GetProperty("params").GetProperty("additionalDirectories").EnumerateArray().Select(e => e.GetString()).ToList());
-            await agent.ReplyAsync(resumeReq, """{}""");
-            await resumeCall.WaitAsync(Wait);
-
-            var loadCall = client.ResumeSessionAsync(new("agy-ship-1", "/work", mcp, ReplayFrom.Start), default);
-            var loadReq = await agent.ReadAsync();
-            Assert.Equal("session/load", loadReq.GetProperty("method").GetString());
-            Assert.Equal([expectedPolicyDir],
-                loadReq.GetProperty("params").GetProperty("additionalDirectories").EnumerateArray().Select(e => e.GetString()).ToList());
-            await agent.ReplyAsync(loadReq, """{}""");
-            await loadCall.WaitAsync(Wait);
-
-            Assert.True(File.Exists(Path.Combine(expectedPolicyDir, ".agents", "hooks.json")));
-            Assert.True(File.Exists(Path.Combine(expectedPolicyDir, ".agents", "deny-subagent.json")));
-        }
-        finally
-        {
-            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
-        }
+        var loadCall = client.ResumeSessionAsync(new("agy-ship-1", "/work", mcp, ReplayFrom.Start), default);
+        var loadReq = await agent.ReadAsync();
+        Assert.Equal("session/load", loadReq.GetProperty("method").GetString());
+        Assert.False(loadReq.GetProperty("params").TryGetProperty("_meta", out _));
+        Assert.False(loadReq.GetProperty("params").TryGetProperty("additionalDirectories", out _));
+        await agent.ReplyAsync(loadReq, """{}""");
+        await loadCall.WaitAsync(Wait);
     }
 }

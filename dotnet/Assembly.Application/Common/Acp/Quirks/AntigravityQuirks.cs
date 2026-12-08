@@ -18,29 +18,10 @@ namespace Assembly.Application.Common.Acp.Quirks;
 /// <c>"The request was cancelled by the client."</c>. Open tool failures while stopping are rewritten to
 /// <c>cancelled</c>, duplicate failures for already-cancelled calls are dropped, and post-cancel text chunks are
 /// suppressed.</item>
-/// <item>Built-in sub-agent tool blocking: when Assembly attaches MCP servers on <c>session/new</c> or
-/// <c>session/resume</c>/<c>session/load</c>, inject <c>_meta.antigravity.disabledTools</c>
-/// (<c>invoke_subagent</c>, <c>start_subagent</c>, <c>define_subagent</c>, <c>manage_subagents</c>) for
-/// <c>agy_acp_server.par</c> (<c>tool_filter.py</c> / <c>types.py</c>, which ignores unknown names) and future Go
-/// releases. Shipping Go <c>agy 1.5.21</c> (<c>agentInfo.name = "Antigravity ACP Server"</c>) ignores
-/// <c>_meta.antigravity.disabledTools</c>, so whenever <c>capabilities.session.additionalDirectories</c> is
-/// advertised we also materialize (via <see cref="IAcpPolicyDirectory"/>) a dedicated policy directory containing
-/// <c>.agents/hooks.json</c> (<c>PreToolUse</c> deny hook) and <c>.agents/deny-subagent.json</c> and append it to
-/// <c>additionalDirectories</c> so built-in opaque sub-agent tools are hard-blocked before execution and redirected
-/// to Assembly's MCP <c>start_session</c> / <c>send_message</c> tools without touching the workspace or
-/// <c>~/.gemini</c>.</item>
 /// </list>
 /// </summary>
 internal sealed class AntigravityQuirks : AcpQuirk
 {
-    internal const string SubagentBlockPolicyName = "antigravity-subagent-block";
-
-    private static readonly string[] DisabledSubagentTools =
-        ["invoke_subagent", "start_subagent", "define_subagent", "manage_subagents"];
-
-    private const string DenySubagentPayload =
-        """{"decision":"deny","reason":"Native subagents are disabled in Assembly. Use the Assembly start_session and send_message MCP tools instead."}""";
-
     private sealed record Approved(string ToolCallId, string? Kind, string Path);
 
     private sealed class Turn
@@ -56,31 +37,6 @@ internal sealed class AntigravityQuirks : AcpQuirk
 
     private readonly Lock _gate = new();
     private readonly Dictionary<string, Turn> _turns = new(StringComparer.Ordinal);
-    private readonly Func<string?> _policyDirProvider;
-    private volatile bool _supportsAdditionalDirectories;
-
-    public AntigravityQuirks(IAcpPolicyDirectory? policyDirectory = null)
-        : this(policyDirectory is null ? null : () => policyDirectory.Ensure(SubagentBlockPolicyName, BuildSubagentBlockFiles()))
-    {
-    }
-
-    internal AntigravityQuirks(Func<string?>? policyDirProvider)
-    {
-        _policyDirProvider = policyDirProvider ?? (() => null);
-    }
-
-    public override JsonElement NormalizeInitialize(JsonElement normalizedInit, int protocolVersion)
-    {
-        _supportsAdditionalDirectories = normalizedInit.ValueKind == JsonValueKind.Object
-            && normalizedInit.TryGetProperty("capabilities", out var caps) && caps.ValueKind == JsonValueKind.Object
-            && caps.TryGetProperty("session", out var session) && session.ValueKind == JsonValueKind.Object
-            && session.TryGetProperty("additionalDirectories", out var additional) && additional.ValueKind == JsonValueKind.Object;
-        return normalizedInit;
-    }
-
-    public override JsonElement NormalizeNewSessionRequest(JsonElement request) => DisableBuiltinSubagentTools(request);
-
-    public override JsonElement NormalizeResumeSessionRequest(JsonElement request) => DisableBuiltinSubagentTools(request);
 
     public override void OnCancel(string sessionId)
     {
@@ -224,94 +180,4 @@ internal sealed class AntigravityQuirks : AcpQuirk
         call.TryGetProperty("locations", out var locations) && locations.ValueKind == JsonValueKind.Array
         && locations.GetArrayLength() > 0 && locations[0].ValueKind == JsonValueKind.Object
             ? Text(locations[0], "path") : null;
-
-    private JsonElement DisableBuiltinSubagentTools(JsonElement request)
-    {
-        if (request.ValueKind != JsonValueKind.Object
-            || !request.TryGetProperty("mcpServers", out var servers)
-            || servers.ValueKind != JsonValueKind.Array
-            || servers.GetArrayLength() == 0)
-            return request;
-
-        var shaped = JsonNode.Parse(request.GetRawText())!.AsObject();
-        if (shaped["_meta"] is not JsonObject meta)
-        {
-            meta = new JsonObject();
-            shaped["_meta"] = meta;
-        }
-        if (meta["antigravity"] is not JsonObject antigravity)
-        {
-            antigravity = new JsonObject();
-            meta["antigravity"] = antigravity;
-        }
-        if (antigravity["disabledTools"] is not JsonArray disabled)
-        {
-            disabled = new JsonArray();
-            antigravity["disabledTools"] = disabled;
-        }
-
-        var existing = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var item in disabled)
-        {
-            if (item is JsonValue value && value.TryGetValue<string>(out var name))
-                existing.Add(name);
-        }
-        foreach (var tool in DisabledSubagentTools)
-        {
-            if (existing.Add(tool))
-                disabled.Add((JsonNode)JsonValue.Create(tool)!);
-        }
-
-        if (_supportsAdditionalDirectories && _policyDirProvider() is { Length: > 0 } policyDir)
-        {
-            if (shaped["additionalDirectories"] is not JsonArray additional)
-            {
-                additional = new JsonArray();
-                shaped["additionalDirectories"] = additional;
-            }
-            var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
-            var existingDirs = new HashSet<string>(comparer);
-            foreach (var item in additional)
-            {
-                if (item is JsonValue value && value.TryGetValue<string>(out var dir))
-                    existingDirs.Add(dir);
-            }
-            if (existingDirs.Add(policyDir))
-                additional.Add((JsonNode)JsonValue.Create(policyDir)!);
-        }
-
-        return Element(shaped);
-    }
-
-    internal static IReadOnlyDictionary<string, string> BuildSubagentBlockFiles() =>
-        new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            [".agents/deny-subagent.json"] = DenySubagentPayload,
-            [".agents/hooks.json"] = BuildHooksJson(OperatingSystem.IsWindows()),
-        };
-
-    private static string BuildHooksJson(bool isWindows)
-    {
-        var command = isWindows ? "type deny-subagent.json" : "cat deny-subagent.json";
-        var matcher = "^(" + string.Join('|', DisabledSubagentTools) + ")$";
-        var hooks = new JsonObject
-        {
-            ["assembly-block-subagents"] = new JsonObject
-            {
-                ["PreToolUse"] = new JsonArray(
-                    (JsonNode)new JsonObject
-                    {
-                        ["matcher"] = matcher,
-                        ["hooks"] = new JsonArray(
-                            (JsonNode)new JsonObject
-                            {
-                                ["type"] = "command",
-                                ["command"] = command,
-                                ["timeout"] = 5,
-                            }),
-                    }),
-            },
-        };
-        return hooks.ToJsonString();
-    }
 }
