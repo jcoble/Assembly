@@ -77,10 +77,27 @@ internal static class UpdateSources
             && string.Equals(read("ASSEMBLY_PUSH_CHECKOUT_REMOTES"), "1", StringComparison.Ordinal);
     }
 
-    internal static IRemotePackages? RemotePackagesForHost(RemoteReleaseShell shell, string home, string? checkout = null, bool? pushCheckoutRemotes = null) =>
-        (checkout ?? Checkout) is { Length: > 0 } root && (pushCheckoutRemotes ?? string.Equals(Environment.GetEnvironmentVariable("ASSEMBLY_PUSH_CHECKOUT_REMOTES"), "1", StringComparison.Ordinal))
-            ? new CheckoutPackages(shell, CheckoutBuild.For(root, home))
-            : null;
+    /// <summary>Optional checkout path set by `try-pr --release` to build/push locally only if no signed GitHub release exists yet.</summary>
+    internal static string? FallbackRemoteCheckout => Environment.GetEnvironmentVariable("ASSEMBLY_FALLBACK_REMOTE_CHECKOUT") is { Length: > 0 } root ? root : null;
+
+    internal static IRemotePackages? RemotePackagesForHost(
+        RemoteReleaseShell shell, string home, string? checkout = null, bool? pushCheckoutRemotes = null,
+        RemoteReleaseFeed? releaseFeed = null, string? releaseVersion = null, UpdateProgress? updateProgress = null,
+        string? fallbackCheckout = null)
+    {
+        var activeCheckout = checkout ?? Checkout;
+        if (activeCheckout is { Length: > 0 } root
+            && (pushCheckoutRemotes ?? string.Equals(Environment.GetEnvironmentVariable("ASSEMBLY_PUSH_CHECKOUT_REMOTES"), "1", StringComparison.Ordinal)))
+            return new CheckoutPackages(shell, CheckoutBuild.For(root, home));
+
+        var fallbackRoot = fallbackCheckout ?? FallbackRemoteCheckout;
+        if (activeCheckout is null && fallbackRoot is { Length: > 0 } && releaseFeed is not null)
+            return new FallbackRemotePackages(
+                new ReleasePackages(releaseFeed, shell, releaseVersion, updateProgress),
+                new CheckoutPackages(shell, CheckoutBuild.For(fallbackRoot, home)));
+
+        return null;
+    }
 
     internal static IUpdateSource ForHost(HttpClient http, TimeProvider time, IReleaseInstall? release = null, string? checkout = null, string? home = null, IAppInstall? app = null) =>
         (checkout ?? Checkout) is { Length: > 0 } root

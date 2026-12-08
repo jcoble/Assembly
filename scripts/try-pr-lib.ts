@@ -587,6 +587,7 @@ export function buildReleaseLaunchEnv(
     ...baseEnv,
     ASSEMBLY_BACKEND_DIR: backendDir,
     ASSEMBLY_THEMES_DIR: join(previewDir, 'desktop', 'themes'),
+    ASSEMBLY_FALLBACK_REMOTE_CHECKOUT: previewDir,
   };
   delete launchEnv.ASSEMBLY_DEV_CHECKOUT;
   delete launchEnv.ASSEMBLY_WEBVIEW_URL;

@@ -346,7 +346,7 @@ internal sealed partial class RemoteReleaseFeed(HttpClient http, string publicKe
 
     private async Task<string?> AppVersionAsync(JsonElement releases, CancellationToken ct)
     {
-        var release = Published(releases, null);
+        var release = PublishedWithAsset(releases, AppFeed);
         if (release.ValueKind == JsonValueKind.Undefined) return null;
         var feed = Find(Assets(release), AppFeed);
         if (feed is null) return null;
@@ -375,6 +375,12 @@ internal sealed partial class RemoteReleaseFeed(HttpClient http, string publicKe
     private static JsonElement Published(JsonElement releases, string? exactTag) => releases.EnumerateArray().FirstOrDefault(item =>
         !item.GetProperty("draft").GetBoolean() && !item.GetProperty("prerelease").GetBoolean() &&
         item.GetProperty("tag_name").GetString() is { } tag && (exactTag is null ? tag.StartsWith(TagPrefix, StringComparison.Ordinal) : tag == exactTag));
+
+    // The newest published Assembly release that carries a given asset (so remote-only releases don't hide the latest desktop feed).
+    private static JsonElement PublishedWithAsset(JsonElement releases, string assetName) => releases.EnumerateArray().FirstOrDefault(item =>
+        !item.GetProperty("draft").GetBoolean() && !item.GetProperty("prerelease").GetBoolean() &&
+        item.GetProperty("tag_name").GetString() is { } tag && tag.StartsWith(TagPrefix, StringComparison.Ordinal) &&
+        Find(Assets(item), assetName) is not null);
 
     // An unsigned adapter release never qualifies, so the newest signed one is the answer.
     private async Task<(VerifiedAdapters Verified, byte[] Manifest)> AdaptersAsync(JsonElement releases, string target, CancellationToken ct)

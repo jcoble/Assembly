@@ -252,6 +252,56 @@ public sealed partial class RemoteReleaseInstallTests
         Assert.Contains(Base + Archive, File.ReadAllText(Path.Combine(Github, "fetched")), StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task FallbackRemotePackages_prefers_signed_release_falls_back_only_on_release_missing_and_never_masks_invalid_signatures()
+    {
+        var primaryPkg = new StubPackage();
+        var fallbackPkg = new StubPackage();
+        int fallbackCalls = 0;
+
+        // 1. Signed GitHub release exists -> primary wins, fallback is never touched.
+        var whenPresent = new FallbackRemotePackages(
+            new DelegatePackages(_ => Task.FromResult<IRemotePackage>(primaryPkg)),
+            new DelegatePackages(_ => { fallbackCalls++; return Task.FromResult<IRemotePackage>(fallbackPkg); }));
+        Assert.Same(primaryPkg, await whenPresent.PrepareAsync(default));
+        Assert.Equal(0, fallbackCalls);
+
+        // 2. Signed GitHub release not published yet (release_missing) -> fallback checkout package is used.
+        var whenMissing = new FallbackRemotePackages(
+            new DelegatePackages(_ => throw new CallFailed("No published release.", "release_missing")),
+            new DelegatePackages(_ => { fallbackCalls++; return Task.FromResult<IRemotePackage>(fallbackPkg); }));
+        Assert.Same(fallbackPkg, await whenMissing.PrepareAsync(default));
+        Assert.Equal(1, fallbackCalls);
+
+        // 3. Invalid signature / unavailable feed -> NEVER masks error with local checkout fallback.
+        var whenInvalid = new FallbackRemotePackages(
+            new DelegatePackages(_ => throw new CallFailed("Bad signature.", "release_invalid")),
+            new DelegatePackages(_ => { fallbackCalls++; return Task.FromResult<IRemotePackage>(fallbackPkg); }));
+        var failed = await Assert.ThrowsAsync<CallFailed>(() => whenInvalid.PrepareAsync(default));
+        Assert.Equal("release_invalid", failed.Reason);
+        Assert.Equal(1, fallbackCalls);
+
+        // 4. RemotePackagesForHost wires FallbackRemotePackages only when fallback checkout is set without dev checkout.
+        var feed = new RemoteReleaseFeed(new HttpClient(new RemoteReleaseFeedTests.Handler([])));
+        var shell = new RemoteReleaseShell();
+        Assert.IsType<FallbackRemotePackages>(Assembly.Infrastructure.Updates.UpdateSources.RemotePackagesForHost(
+            shell, Home, checkout: null, releaseFeed: feed, releaseVersion: "0.1.75", fallbackCheckout: Repository()));
+        Assert.Null(Assembly.Infrastructure.Updates.UpdateSources.RemotePackagesForHost(
+            shell, Home, checkout: Repository(), pushCheckoutRemotes: false, releaseFeed: feed, releaseVersion: "0.1.75", fallbackCheckout: Repository()));
+    }
+
+    private sealed class DelegatePackages(Func<CancellationToken, Task<IRemotePackage>> prepare) : IRemotePackages
+    {
+        public Task<IRemotePackage> PrepareAsync(CancellationToken ct) => prepare(ct);
+    }
+
+    private sealed class StubPackage : IRemotePackage
+    {
+        public Task<ReceivedPackage> ReceiveAsync(string target, string stage, Action<string> phase, CancellationToken ct) => throw new NotImplementedException();
+        public Task<AdapterArguments> InstallAdaptersAsync(string target, string quotedStage, bool keep, Action<string> phase, CancellationToken ct) => throw new NotImplementedException();
+        public Task<AdapterArguments?> UpdateToolsAsync(string target, string quotedStage, Assembly.Infrastructure.Updates.ToolsBehind tools, Action<string> phase, CancellationToken ct) => throw new NotImplementedException();
+    }
+
     private sealed class RecordingUploadShell(string home, string github, string pythonPath, string bin) : RemoteReleaseShell
     {
         internal int Uploads;

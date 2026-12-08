@@ -2,12 +2,19 @@ name: Release Assembly
 
 on:
   workflow_dispatch:
+    inputs:
+      remote_only:
+        description: 'Build & publish signed Linux remote backend only (~2 min, skips macOS app)'
+        type: boolean
+        default: false
   push:
+    branches:
+      - main
     tags:
       - 'assembly-v*'
 
 concurrency:
-  group: assembly-release-${{ github.ref }}
+  group: assembly-release
   cancel-in-progress: false
 
 jobs:
@@ -16,8 +23,10 @@ jobs:
       contents: read
     runs-on: ubuntu-24.04
     outputs:
+      should_release: ${{ steps.release.outputs.should_release }}
       version: ${{ steps.release.outputs.version }}
       tag: ${{ steps.release.outputs.tag }}
+      build_desktop: ${{ steps.release.outputs.build_desktop }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -26,26 +35,39 @@ jobs:
         with:
           node-version: 24
 
-      - name: Refuse a tag that is not the source's version, or a version with no bump
+      - name: Resolve release plan from desktop/Cargo.toml and published releases
         id: release
         env:
           GH_TOKEN: ${{ github.token }}
+          REMOTE_ONLY: ${{ inputs.remote_only == true && 'true' || 'false' }}
         run: node scripts/release-version.ts
 
   desktop:
     needs: version
+    if: needs.version.outputs.should_release == 'true' && needs.version.outputs.build_desktop == 'true'
     runs-on: macos-15
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 10
+
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 24
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
 
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
           dotnet-version: 10.0.x
+
+      - name: Build embedded web bundle
+        run: |
+          pnpm --dir web install --frozen-lockfile
+          pnpm --dir web build
 
       # Installs the toolchain and components desktop/rust-toolchain.toml names.
       - name: Install the desktop's Rust toolchain
@@ -77,6 +99,7 @@ jobs:
 
   remote:
     needs: version
+    if: needs.version.outputs.should_release == 'true'
     runs-on: ubuntu-24.04
 
     steps:
@@ -109,9 +132,10 @@ jobs:
           if-no-files-found: error
           retention-days: 2
 
-  # Runs only when both builds succeeded. The draft stays hidden until every asset is up.
+  # Runs only when all required builds succeeded. The draft stays hidden until every asset is up.
   publish:
     needs: [version, desktop, remote]
+    if: always() && needs.version.outputs.should_release == 'true' && needs.remote.result == 'success' && (needs.version.outputs.build_desktop != 'true' || needs.desktop.result == 'success')
     permissions:
       contents: write
     runs-on: ubuntu-24.04
@@ -137,23 +161,33 @@ jobs:
           ASSEMBLY_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.ASSEMBLY_SIGNING_PRIVATE_KEY_PASSWORD }}
           VERSION: ${{ needs.version.outputs.version }}
           TAG: ${{ needs.version.outputs.tag }}
+          BUILD_DESKTOP: ${{ needs.version.outputs.build_desktop }}
           NOTES: Download the signed Assembly update for macOS.
         run: |
           if [ -z "${ASSEMBLY_SIGNING_PRIVATE_KEY:-}" ]; then
             echo "::error::ASSEMBLY_SIGNING_PRIVATE_KEY secret is missing or empty"
             exit 1
           fi
-          ARCHIVE="release-assets/Assembly_${VERSION}_aarch64.app.tar.gz"
           REMOTE="release-assets/assembly-remote-backend-${VERSION}-x86_64-unknown-linux-gnu.tar.gz"
-          test -f "$ARCHIVE"
           test -f "$REMOTE"
           test -f "$REMOTE.download.json"
-          node scripts/sign-release.ts sign "$ARCHIVE" "$REMOTE" "$REMOTE.download.json"
-          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --draft --latest=false --target "$GITHUB_SHA" --title "Assembly v$VERSION" \
-            --notes "Download the signed Assembly update for macOS and the signed remote backend package for Linux x86-64."
-          gh release upload "$TAG" --clobber release-assets/*
-          URL=$(gh release view "$TAG" --json assets -q ".assets[] | select(.name == \"$(basename "$ARCHIVE")\") | .url")
-          test -n "$URL"
-          node scripts/desktop-release.ts latest-json "$VERSION" "$NOTES" "$ARCHIVE.sig" "$URL" release-assets/latest.json
-          gh release upload "$TAG" --clobber release-assets/latest.json
-          gh release edit "$TAG" --draft=false --latest
+
+          if [ "$BUILD_DESKTOP" = "true" ]; then
+            ARCHIVE="release-assets/Assembly_${VERSION}_aarch64.app.tar.gz"
+            test -f "$ARCHIVE"
+            node scripts/sign-release.ts sign "$ARCHIVE" "$REMOTE" "$REMOTE.download.json"
+            gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --draft --latest=false --target "$GITHUB_SHA" --title "Assembly v$VERSION" \
+              --notes "Download the signed Assembly update for macOS and the signed remote backend package for Linux x86-64."
+            gh release upload "$TAG" --clobber release-assets/*
+            URL=$(gh release view "$TAG" --json assets -q ".assets[] | select(.name == \"$(basename "$ARCHIVE")\") | .url")
+            test -n "$URL"
+            node scripts/desktop-release.ts latest-json "$VERSION" "$NOTES" "$ARCHIVE.sig" "$URL" release-assets/latest.json
+            gh release upload "$TAG" --clobber release-assets/latest.json
+            gh release edit "$TAG" --draft=false --latest
+          else
+            node scripts/sign-release.ts sign "$REMOTE" "$REMOTE.download.json"
+            gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --draft --latest=false --target "$GITHUB_SHA" --title "Assembly Remote Backend v$VERSION" \
+              --notes "Download the signed Assembly remote backend package for Linux x86-64."
+            gh release upload "$TAG" --clobber release-assets/*
+            gh release edit "$TAG" --draft=false --latest=false
+          fi

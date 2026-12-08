@@ -389,7 +389,8 @@ public sealed partial class DesktopBackend : IAsyncDisposable
             var remoteShell = new RemoteReleaseShell();
             var updateProgress = new UpdateProgress(status);
             var remoteReleaseInstall = new RemoteReleaseInstall(releaseFeed, remoteShell, TimeProvider.System, Assembly.Infrastructure.Socket.BackendBuild.Version,
-                UpdateSources.RemotePackagesForHost(remoteShell, home), updateProgress);
+                UpdateSources.RemotePackagesForHost(remoteShell, home, releaseFeed: releaseFeed, releaseVersion: Assembly.Infrastructure.Socket.BackendBuild.Version, updateProgress: updateProgress),
+                updateProgress);
             var localReleaseTools = agentsFile is null ? null : new LocalReleaseTools(releaseFeed, new ThisMachineShell(), agentsFile.Path, Path.Combine(home, "adapters"),
                 () => HasLocalRunOpen(), updateProgress: updateProgress, pinnedBundles: registry.PinnedAdapterPaths, wantProviders: () => providerPolicies.ReadEffectiveProvisionedCsvForMachine("local"));
             remoteReleases = new RemoteReleaseJobs(remoteReleaseInstall,
