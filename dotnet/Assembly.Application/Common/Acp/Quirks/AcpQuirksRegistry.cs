@@ -9,7 +9,7 @@ namespace Assembly.Application.Common.Acp.Quirks;
 /// </summary>
 internal static class AcpQuirksRegistry
 {
-    public static AcpQuirk For(JsonElement normalizedInit, string? vendorHint = null, IAcpPolicyDirectory? policyDirectory = null)
+    public static AcpQuirk For(JsonElement normalizedInit, string? vendorHint = null)
     {
         var wireName = WireInfoName(normalizedInit);
         if (!string.IsNullOrWhiteSpace(wireName))
@@ -18,7 +18,7 @@ internal static class AcpQuirksRegistry
             {
                 "@agentclientprotocol/claude-agent-acp" or "claude-agent-acp" => new ClaudeQuirks(),
                 "@agentclientprotocol/codex-acp" or "codex-acp" => new CodexQuirks(),
-                "antigravity-acp" or "antigravity acp server" => new AntigravityQuirks(policyDirectory),
+                "antigravity-acp" or "antigravity acp server" => new AntigravityQuirks(),
                 "muse" => new MuseQuirks(),
                 _ => AcpQuirk.Default,
             };
@@ -31,7 +31,7 @@ internal static class AcpQuirksRegistry
         {
             "claude" => new ClaudeQuirks(),
             "codex" => new CodexQuirks(),
-            "antigravity" or "agy" => new AntigravityQuirks(policyDirectory),
+            "antigravity" or "agy" => new AntigravityQuirks(),
             "muse" => new MuseQuirks(),
             _ => AcpQuirk.Default,
         };
